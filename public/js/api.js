@@ -310,13 +310,22 @@ const api = {
         return res.json();
     },
     async googleAuth(payload = {}) {
-        const res = await fetch(`${API_BASE}/auth/google`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'same-origin',
-            body: JSON.stringify(payload || {})
-        });
-        return res.json();
+        try {
+            const res = await fetch(`${API_BASE}/auth/google`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify(payload || {})
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok && data && !data.error) {
+                data.error = `Authentication failed (${res.status})`;
+            }
+            return data;
+        } catch (err) {
+            console.error('[API googleAuth Error]:', err);
+            return { error: err.message || 'Network error during Google authentication.' };
+        }
     },
     async getSession() {
         const res = await fetch(`${API_BASE}/auth/session`, {
@@ -1337,21 +1346,6 @@ const api = {
     },
 
     // Authentication & Verification Endpoints
-    async googleAuth(userData = {}) {
-        try {
-            const res = await fetch(`${API_BASE}/auth/google`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'same-origin',
-                body: JSON.stringify(userData || {})
-            });
-            return await res.json();
-        } catch (err) {
-            console.error('[API googleAuth Error]:', err);
-            return { error: err.message };
-        }
-    },
-
     async signIn(email, password) {
         try {
             const res = await fetch(`${API_BASE}/auth/signin`, {

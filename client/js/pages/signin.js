@@ -129,11 +129,14 @@ window.pageInits.signin = function() {
         }
     }
 
+    let isAuthInFlight = false;
     async function handleAuthenticatedUser(userData) {
-        if (!userData || (!userData.credential && !userData.email && !userData.access_token)) {
+        if (!userData || (!userData.credential && !userData.email && !userData.access_token && !userData.code)) {
             resetGoogleButton();
             return;
         }
+        if (isAuthInFlight) return;
+        isAuthInFlight = true;
 
         try {
             let res = null;
@@ -174,23 +177,38 @@ window.pageInits.signin = function() {
                 localStorage.removeItem('lpuquick_redirect');
                 window.postLoginRedirect = null;
 
-                // After sign-in, user confirms their hostel room address
-                if (!window.hasUserConfiguredAddress()) {
+                // After sign-in, safely validate redirect target & open address confirmation if needed
+                if (typeof window.navigateAfterAuth === 'function') {
+                    window.navigateAfterAuth(redirectTarget);
+                } else if (!window.hasUserConfiguredAddress()) {
                     window.openAddressModal(true, () => {
-                        window.location.hash = redirectTarget;
+                        window.location.hash = redirectTarget === '#/signin' ? '#/' : redirectTarget;
                     });
                 } else {
-                    window.location.hash = redirectTarget;
+                    window.location.hash = redirectTarget === '#/signin' ? '#/' : redirectTarget;
                 }
-            } else {
+            } else if (res && res.blacklisted) {
+                isAuthInFlight = false;
                 resetGoogleButton();
-                showStatusMessage((res && res.error) ? res.error : 'Could not verify Google account. Please try again.', true);
+                window.__isUserBlocked = true;
+                window.__blockReason = res.reason || 'Fake Orders';
+                window.location.hash = '#/blocked';
+                return;
+            } else {
+                isAuthInFlight = false;
+                const errMsg = (res && res.error) ? res.error : 'Unable to complete Google sign-in. Please try again.';
+                if (typeof showStatusMessage === 'function') showStatusMessage(errMsg, true);
+                resetGoogleButton();
+                return;
             }
         } catch (err) {
-            console.error('[Google Auth Error]:', err);
+            isAuthInFlight = false;
+            console.error('[SignIn Auth Error]:', err);
+            if (typeof showStatusMessage === 'function') showStatusMessage('Network error during Google sign-in. Please try again.', true);
             resetGoogleButton();
-            showStatusMessage('Sign-in error: ' + (err.message || 'Please check your connection.'), true);
+            return;
         }
+        isAuthInFlight = false;
     }
 
     function initGoogleServices() {
@@ -225,8 +243,18 @@ window.pageInits.signin = function() {
         setTimeout(() => clearInterval(checkInterval), 5000);
     }
 
+    // Display any error passed back from OAuth redirect recovery
+    if (window.__lpuquickAuthError) {
+        const pendingErr = window.__lpuquickAuthError;
+        window.__lpuquickAuthError = null;
+        if (typeof showStatusMessage === 'function') {
+            showStatusMessage(pendingErr, true);
+        }
+    }
+
     // Google Sign-In Button Click Handler
     document.getElementById('btn-google')?.addEventListener('click', async () => {
+        if (isAuthInFlight) return;
         const btn = document.getElementById('btn-google');
         if (btn) {
             btn.disabled = true;
@@ -235,7 +263,9 @@ window.pageInits.signin = function() {
 
         const popupSafetyTimer = setTimeout(() => {
             resetGoogleButton();
-        }, 10000);
+        }, 20000);
+
+        const isInAppWebView = /\bwv\b|FBAN|FBAV|Instagram|Line|MicroMessenger/i.test(navigator.userAgent || '');
 
         // Method 1: Google OAuth 2.0 Token Client (Popup Account Picker)
         if (window.google && window.google.accounts && window.google.accounts.oauth2) {
@@ -247,22 +277,28 @@ window.pageInits.signin = function() {
                         clearTimeout(popupSafetyTimer);
                         if (tokenResponse && tokenResponse.access_token) {
                             try {
-                                if (tokenResponse && tokenResponse.access_token) {
-                                    await handleAuthenticatedUser({
-                                        access_token: tokenResponse.access_token
-                                    });
-                                    return;
-                                }
+                                await handleAuthenticatedUser({
+                                    access_token: tokenResponse.access_token
+                                });
+                                return;
                             } catch (procErr) {
                                 console.error('[Token Processing Error]:', procErr);
                                 showStatusMessage('Failed to authenticate with Google.', true);
                             }
+                        } else {
+                            showStatusMessage('Google sign-in did not return an access token. Please try again.', true);
                         }
                         resetGoogleButton();
                     },
                     error_callback: (err) => {
                         clearTimeout(popupSafetyTimer);
                         console.warn('[Google OAuth Error Callback]:', err);
+                        const errType = err && err.type ? String(err.type) : '';
+                        if (errType === 'popup_failed_to_open' || isInAppWebView) {
+                            showStatusMessage('Popup blocked or in-app browser detected. Allow popups or open LPUQuick in Chrome to continue.', true);
+                        } else if (errType !== 'popup_closed') {
+                            showStatusMessage('Google sign-in could not open. Please try again.', true);
+                        }
                         resetGoogleButton();
                     }
                 });

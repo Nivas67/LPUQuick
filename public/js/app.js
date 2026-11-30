@@ -230,6 +230,242 @@ window.getEffectiveUserId = function () {
     return guestId;
 };
 
+// Global Runtime & Promise Recovery Guard (prevents permanent blank/white screen on unhandled auth/route errors)
+(function installWhiteScreenRecoveryGuard() {
+    if (window.__lpuquickRecoveryGuardInstalled) return;
+    window.__lpuquickRecoveryGuardInstalled = true;
+
+    window.renderLpuquickErrorFallback = function (title, detail) {
+        const appRoot = document.getElementById('app');
+        if (!appRoot) return;
+        const safeTitle = String(title || 'Unable to load LPUQuick').replace(/[<>]/g, '');
+        const safeDetail = String(detail || 'Please retry or return to the home storefront.').replace(/[<>]/g, '');
+        appRoot.innerHTML = `
+            <div class="min-h-[75vh] flex flex-col items-center justify-center p-6 text-center">
+                <div class="w-full max-w-sm bg-white/95 dark:bg-slate-900/95 rounded-3xl p-6 shadow-xl border border-slate-200 dark:border-slate-800 space-y-4">
+                    <div class="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-500 flex items-center justify-center mx-auto">
+                        <span class="material-symbols-outlined text-3xl">refresh</span>
+                    </div>
+                    <h1 class="text-lg font-extrabold text-slate-900 dark:text-white">${safeTitle}</h1>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">${safeDetail}</p>
+                    <div class="flex items-center justify-center gap-2 pt-1">
+                        <button type="button" onclick="window.location.hash='#/'; if (typeof window.router === 'function') window.router(); else window.location.reload();" class="px-5 py-2.5 rounded-full bg-emerald-600 text-white text-xs font-bold shadow cursor-pointer">Try Again</button>
+                        <button type="button" onclick="localStorage.removeItem('lpuquick_redirect'); window.location.href='/#/signin';" class="px-4 py-2.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer">Sign In</button>
+                    </div>
+                </div>
+            </div>
+        `;
+    };
+
+    const handleFatalIfBlank = () => {
+        const appRoot = document.getElementById('app');
+        if (!appRoot) return;
+        const isBlankOrInitialLoader = appRoot.innerHTML.trim() === '' || Boolean(appRoot.querySelector('#initial-boot-loader'));
+        if (isBlankOrInitialLoader) {
+            window.renderLpuquickErrorFallback('Temporarily interrupted', 'A temporary error occurred while restoring the page. Tap Try Again to continue.');
+        }
+    };
+
+    window.addEventListener('error', (ev) => {
+        console.error('[Global Error Boundary]:', ev?.error || ev?.message);
+        handleFatalIfBlank();
+    });
+    window.addEventListener('unhandledrejection', (ev) => {
+        console.error('[Global Rejection Boundary]:', ev?.reason);
+        handleFatalIfBlank();
+    });
+})();
+
+// Canonical Post-Login Redirect Sanitizer (prevents /signin loops, invalid hashes, and same-hash no-ops)
+window.normalizePostLoginRedirect = function (rawTarget) {
+    let target = String(rawTarget || '').trim();
+    if (!target) return '#/';
+    if (target.startsWith('http://') || target.startsWith('https://')) {
+        try {
+            const u = new URL(target);
+            target = u.hash || (u.pathname !== '/' ? '#' + u.pathname : '#/');
+        } catch (_) {
+            return '#/';
+        }
+    }
+    if (!target.startsWith('#')) {
+        target = target.startsWith('/') ? '#' + target : '#/' + target;
+    }
+    if (!target.startsWith('#/')) {
+        return '#/';
+    }
+    const cleanRoute = target.split('?')[0].toLowerCase();
+    if (cleanRoute === '#/signin' || cleanRoute === '#/auth/callback' || cleanRoute === '#/blocked') {
+        return '#/';
+    }
+    return target;
+};
+
+window.navigateToAppHash = function (rawTarget) {
+    const safeTarget = window.normalizePostLoginRedirect(rawTarget);
+    if (window.location.hash === safeTarget) {
+        if (typeof window.router === 'function') window.router();
+    } else {
+        window.location.hash = safeTarget;
+    }
+};
+
+window.navigateAfterAuth = function (rawTarget) {
+    const safeTarget = window.normalizePostLoginRedirect(rawTarget);
+    if (!window.hasUserConfiguredAddress()) {
+        if (typeof window.openAddressModal === 'function') {
+            window.openAddressModal(true, () => {
+                window.navigateToAppHash(safeTarget);
+            });
+            return;
+        }
+    }
+    window.navigateToAppHash(safeTarget);
+};
+
+window.applyAuthenticatedGooglePayload = async function (res) {
+    if (!res || !res.user || !res.user.id) {
+        return { ok: false, error: (res && res.error) ? res.error : 'Could not verify Google account.' };
+    }
+    window.CURRENT_USER_ID = res.user.id;
+    window.CURRENT_USER_NAME = res.user.name;
+    window.CURRENT_USER_EMAIL = res.user.email;
+    window.CURRENT_USER_PICTURE = res.user.picture || '';
+    localStorage.setItem('lpuquick_user', JSON.stringify(res.user));
+    if (res.token) {
+        localStorage.setItem('lpuquick_token', res.token);
+    }
+    localStorage.setItem('lpuquick_last_active', Date.now().toString());
+    if (typeof window.refreshUserActivity === 'function') window.refreshUserActivity();
+
+    const guestId = localStorage.getItem('lpuquick_guest_cart_id');
+    if (guestId && guestId !== res.user.id && typeof window.api?.mergeCart === 'function') {
+        window.api.mergeCart(guestId, res.user.id).catch(() => {});
+        localStorage.removeItem('lpuquick_guest_cart_id');
+    }
+
+    const hId = localStorage.getItem('lpuquick_hostel_id');
+    const block = localStorage.getItem('lpuquick_block');
+    const room = localStorage.getItem('lpuquick_room');
+    const phone = localStorage.getItem('lpuquick_phone');
+    if (hId && window.api?.updateAddress) {
+        window.api.updateAddress(res.user.id, hId, block, room, phone).catch(() => {});
+    }
+    return { ok: true, user: res.user };
+};
+
+// OAuth Redirect & Fragment/Query Callback Recovery Handler
+window.handleOAuthRedirectCallback = async function (appRoot) {
+    if (window.__oauthCallbackInFlight) return window.__oauthCallbackInFlight;
+
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const rawHash = window.location.hash || '';
+    const hashQueryIdx = rawHash.indexOf('?');
+    const hashQueryParams = hashQueryIdx !== -1 ? new URLSearchParams(rawHash.slice(hashQueryIdx + 1)) : new URLSearchParams();
+    const isFragmentTokens = rawHash.startsWith('#') && !rawHash.startsWith('#/') && /(?:^|[&#])(access_token|id_token|error|credential)=/i.test(rawHash);
+    const fragmentParams = isFragmentTokens ? new URLSearchParams(rawHash.slice(1)) : new URLSearchParams();
+
+    const oauthError = searchParams.get('auth_error') || searchParams.get('error_description') || searchParams.get('error')
+        || hashQueryParams.get('auth_error') || hashQueryParams.get('error_description') || hashQueryParams.get('error')
+        || fragmentParams.get('error_description') || fragmentParams.get('error');
+
+    const code = searchParams.get('code') || hashQueryParams.get('code');
+    const credential = searchParams.get('credential') || hashQueryParams.get('credential') || fragmentParams.get('id_token');
+    const accessToken = fragmentParams.get('access_token') || hashQueryParams.get('access_token');
+    const authCallbackFlag = searchParams.get('auth_callback') || hashQueryParams.get('auth_callback');
+    const isCallbackPath = window.location.pathname === '/auth/callback' || rawHash.startsWith('#/auth/callback');
+
+    if (!oauthError && !code && !credential && !accessToken && !authCallbackFlag && !isCallbackPath) {
+        return false;
+    }
+
+    const work = (async () => {
+        if (appRoot) {
+            appRoot.innerHTML = `
+                <div class="min-h-[75vh] flex flex-col items-center justify-center p-6 text-center">
+                    <div class="w-14 h-14 rounded-2xl bg-emerald-500/10 flex items-center justify-center mb-4">
+                        <span class="w-7 h-7 rounded-full border-3 border-emerald-500 border-t-transparent animate-spin"></span>
+                    </div>
+                    <h2 class="text-base font-extrabold text-slate-900 dark:text-white">Completing Google Sign-In...</h2>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Verifying your account and loading campus store</p>
+                </div>
+            `;
+        }
+
+        const redirectTarget = window.normalizePostLoginRedirect(localStorage.getItem('lpuquick_redirect'));
+        const cleanToHash = (hashTarget) => {
+            try {
+                window.history.replaceState(null, '', '/' + hashTarget);
+            } catch (_) {
+                window.location.hash = hashTarget;
+            }
+        };
+
+        if (oauthError) {
+            window.__lpuquickAuthError = String(oauthError).slice(0, 180);
+            cleanToHash('#/signin');
+            return false;
+        }
+
+        try {
+            let res = null;
+            if (authCallbackFlag === 'google' && window.api && typeof window.api.getSession === 'function') {
+                res = await window.api.getSession();
+            } else if (window.api && typeof window.api.googleAuth === 'function') {
+                if (credential) {
+                    res = await window.api.googleAuth({ credential });
+                } else if (accessToken) {
+                    res = await window.api.googleAuth({ access_token: accessToken });
+                } else if (code) {
+                    const redirectUri = hashQueryParams.get('state_ok') === '1'
+                        ? `${window.location.origin}/api/auth/google/callback`
+                        : `${window.location.origin}${window.location.pathname}`;
+                    res = await window.api.googleAuth({ code, redirect_uri: redirectUri });
+                }
+            }
+
+            if (res && res.blacklisted) {
+                window.__isUserBlocked = true;
+                window.__blockReason = res.reason || 'Fake Orders';
+                cleanToHash('#/blocked');
+                return false;
+            }
+
+            if (res && res.user && res.user.id) {
+                await window.applyAuthenticatedGooglePayload(res);
+                localStorage.removeItem('lpuquick_redirect');
+                window.__lpuquickAuthError = null;
+                cleanToHash(redirectTarget);
+                if (!window.hasUserConfiguredAddress()) {
+                    setTimeout(() => {
+                        const modal = document.getElementById('address-modal');
+                        if ((!modal || modal.classList.contains('hidden')) && typeof window.openAddressModal === 'function') {
+                            window.openAddressModal(true, () => window.navigateToAppHash(redirectTarget));
+                        }
+                    }, 120);
+                }
+                return false;
+            }
+
+            window.__lpuquickAuthError = (res && res.error) ? res.error : 'Google authentication could not be verified. Please sign in again.';
+            cleanToHash('#/signin');
+            return false;
+        } catch (err) {
+            console.error('[OAuth Callback Recovery Error]:', err);
+            window.__lpuquickAuthError = 'Unable to complete Google Sign-In. Please try again.';
+            cleanToHash('#/signin');
+            return false;
+        }
+    })();
+
+    window.__oauthCallbackInFlight = work;
+    try {
+        return await work;
+    } finally {
+        window.__oauthCallbackInFlight = null;
+    }
+};
+
 // Global Google Auth Verification Helper (Used for First-Time Order Checkout Verification)
 window.promptGoogleAuth = async function (onSuccess, onError) {
     const clientId = window.GOOGLE_CLIENT_ID || '632433440395-4ph6ghe311niied8h423ki98slbse8d2.apps.googleusercontent.com';
@@ -245,38 +481,20 @@ window.promptGoogleAuth = async function (onSuccess, onError) {
                 console.warn('[Google Auth Network Recovery]:', networkErr.message);
             }
 
-            if (res && res.user && res.user.id) {
-                window.CURRENT_USER_ID = res.user.id;
-                window.CURRENT_USER_NAME = res.user.name;
-                window.CURRENT_USER_EMAIL = res.user.email;
-                window.CURRENT_USER_PICTURE = res.user.picture || '';
-                localStorage.setItem('lpuquick_user', JSON.stringify(res.user));
-                if (res.token) {
-                    localStorage.setItem('lpuquick_token', res.token);
-                }
-                localStorage.setItem('lpuquick_last_active', Date.now().toString());
-                if (typeof window.refreshUserActivity === 'function') window.refreshUserActivity();
+            if (res && res.blacklisted) {
+                window.__isUserBlocked = true;
+                window.__blockReason = res.reason || 'Fake Orders';
+                window.navigateToAppHash('#/blocked');
+                if (typeof onError === 'function') onError(new Error(res.error || 'Account suspended'));
+                return;
+            }
 
-                // Merge guest cart items into authenticated user account
-                const guestId = localStorage.getItem('lpuquick_guest_cart_id');
-                if (guestId && typeof window.api?.mergeCart === 'function') {
-                    window.api.mergeCart(guestId, res.user.id).catch(() => {});
-                    localStorage.removeItem('lpuquick_guest_cart_id');
-                }
-
-                // Attach configured address
-                const hId = localStorage.getItem('lpuquick_hostel_id');
-                const block = localStorage.getItem('lpuquick_block');
-                const room = localStorage.getItem('lpuquick_room');
-                const phone = localStorage.getItem('lpuquick_phone');
-                if (hId && window.api?.updateAddress) {
-                    window.api.updateAddress(res.user.id, hId, block, room, phone).catch(() => {});
-                }
-
-                if (typeof onSuccess === 'function') onSuccess(res.user);
+            const applied = await window.applyAuthenticatedGooglePayload(res);
+            if (applied.ok) {
+                if (typeof onSuccess === 'function') onSuccess(applied.user);
                 return;
             } else {
-                const msg = (res && res.error) ? res.error : 'Could not verify Google account. Please try again.';
+                const msg = applied.error || 'Could not verify Google account. Please try again.';
                 if (typeof onError === 'function') onError(new Error(msg));
             }
         } catch (err) {
@@ -285,12 +503,25 @@ window.promptGoogleAuth = async function (onSuccess, onError) {
         }
     }
 
+    const isInAppWebView = /\bwv\b|FBAN|FBAV|Instagram|Line|MicroMessenger/i.test(navigator.userAgent || '');
+
     if (window.google && window.google.accounts && window.google.accounts.oauth2) {
         try {
+            let settled = false;
+            const safetyTimer = setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    if (typeof onError === 'function') onError(new Error('Google sign-in timed out or popup was closed.'));
+                }
+            }, 30000);
+
             const tokenClient = window.google.accounts.oauth2.initTokenClient({
                 client_id: clientId,
                 scope: 'email profile openid',
                 callback: async (tokenResponse) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(safetyTimer);
                     if (tokenResponse && tokenResponse.access_token) {
                         try {
                             await finishAuth({ access_token: tokenResponse.access_token });
@@ -302,7 +533,15 @@ window.promptGoogleAuth = async function (onSuccess, onError) {
                     }
                 },
                 error_callback: (err) => {
-                    if (typeof onError === 'function') onError(err);
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(safetyTimer);
+                    const errType = err && err.type ? String(err.type) : '';
+                    if ((errType === 'popup_failed_to_open' || isInAppWebView) && typeof onError === 'function') {
+                        onError(new Error('Popup blocked or in-app browser detected. Please allow popups or open in Chrome to continue.'));
+                        return;
+                    }
+                    if (typeof onError === 'function') onError(new Error(errType === 'popup_closed' ? 'Google sign-in cancelled.' : 'Google sign-in failed.'));
                 }
             });
             tokenClient.requestAccessToken({ prompt: 'select_account' });
@@ -312,9 +551,9 @@ window.promptGoogleAuth = async function (onSuccess, onError) {
         }
     }
 
-    // Fallback: If Google GSI library blocked or not loaded, redirect to signin with return to checkout
+    // Fallback: If Google GSI library blocked or not loaded, redirect cleanly to signin with return to checkout
     localStorage.setItem('lpuquick_redirect', '#/checkout');
-    window.location.hash = '#/signin';
+    window.navigateToAppHash('#/signin');
 };
 
 window.cartState = window.cartState || {};
@@ -2658,10 +2897,24 @@ function checkInitialAddressSelection() {
 window.checkInitialAddressSelection = checkInitialAddressSelection;
 
 async function router() {
+    const appRoot = document.getElementById('app');
+
+    // Process OAuth callback parameters (?code=, #access_token=, #id_token=, ?error=, /auth/callback) before routing
+    if (typeof window.handleOAuthRedirectCallback === 'function') {
+        try {
+            await window.handleOAuthRedirectCallback(appRoot);
+        } catch (cbErr) {
+            console.warn('[Router OAuth Callback Warning]:', cbErr);
+        }
+    }
+
     const rawHash = window.location.hash || '';
 
+    // Never treat OAuth fragments as DOM anchor IDs
+    const isOAuthHash = rawHash && !rawHash.startsWith('#/') && /(?:^|[&#])(access_token|id_token|error|state|token_type)=/i.test(rawHash);
+
     // Handle in-page anchor links on currently loaded page (e.g. #shop-catalog-section)
-    if (rawHash && !rawHash.startsWith('#/')) {
+    if (rawHash && !rawHash.startsWith('#/') && !isOAuthHash) {
         const cleanAnchor = rawHash.replace(/^#/, '');
         const anchorEl = document.getElementById(cleanAnchor);
         if (anchorEl) {
@@ -2696,16 +2949,27 @@ async function router() {
     // Allow free store browsing, cart review, and checkout access.
     // Google Auth verification is required upon first order placement on the checkout page.
     if (window.isUserLoggedIn() && path === '/signin') {
+        if (window.__lpuquickAuthError && typeof window.showClientToast === 'function') {
+            window.showClientToast(window.__lpuquickAuthError, 'warning', 'error');
+            window.__lpuquickAuthError = null;
+        }
         // Once logged in, student never needs to see sign-in page again
-        const target = localStorage.getItem('lpuquick_redirect') || '#/';
+        const rawRedirect = localStorage.getItem('lpuquick_redirect');
         localStorage.removeItem('lpuquick_redirect');
-        window.location.hash = target;
-        return;
+        const target = typeof window.normalizePostLoginRedirect === 'function'
+            ? window.normalizePostLoginRedirect(rawRedirect)
+            : '#/';
+        if (window.location.hash === target) {
+            // Re-run into target route if already on target hash
+        } else {
+            window.location.hash = target;
+            return;
+        }
     }
 
-    // Check user block status on route change
+    // Check user block status on route change (never let transient error stall router)
     if (window.isUserLoggedIn()) {
-        window.syncUserBlockStatus();
+        try { window.syncUserBlockStatus(); } catch (_) {}
     }
 
     // Blocked user guard: Prevent checkout navigation
@@ -2724,9 +2988,18 @@ async function router() {
     if (typeof window.syncBottomNavVisualActive === 'function') {
         window.syncBottomNavVisualActive(pageName);
     }
-    const appRoot = document.getElementById('app');
 
     if (!appRoot) return;
+
+    // Show non-blank transitional loader if #app is currently empty or still on initial boot placeholder
+    if (appRoot.innerHTML.trim() === '') {
+        appRoot.innerHTML = `
+            <div class="min-h-[75vh] flex flex-col items-center justify-center p-6 text-center">
+                <div class="w-10 h-10 rounded-full border-3 border-emerald-500 border-t-transparent animate-spin mb-3"></div>
+                <p class="text-xs font-semibold text-slate-500 dark:text-slate-400">Loading page...</p>
+            </div>
+        `;
+    }
 
     try {
         // Non-blocking background cart revalidation with SWR
@@ -2832,6 +3105,9 @@ async function router() {
         }
     } catch (err) {
         console.error('Router error:', err);
+        if (typeof window.renderLpuquickErrorFallback === 'function') {
+            window.renderLpuquickErrorFallback('Unable to display page', 'Something went wrong while opening this screen. Please try again.');
+        }
     }
 }
 

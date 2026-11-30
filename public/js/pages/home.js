@@ -1443,6 +1443,7 @@ window.pages.home = async function () {
                         ${isPersonalizedBuyAgain ? `<span class="liquid-badge text-[10px] font-bold px-2.5 py-0.5">Your Favorites</span>` : `<span class="clay-pill text-[10px] font-bold px-2 py-0.5">Popular</span>`}
                     </h2>
                     <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">1-tap re-add to cart</p>
+                </div>
                 <div class="flex items-center gap-1.5 sm:gap-2">
                     <span class="text-xs text-slate-400 font-semibold hidden sm:inline">Scroll →</span>
                     <button type="button" class="shelf-scroll-btn shelf-scroll-left w-7 h-7 rounded-full clay-card flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-90 shadow-xs cursor-pointer" title="Scroll left">

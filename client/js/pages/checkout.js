@@ -1520,19 +1520,36 @@ window.pageInits.checkout = function () {
 
     // Step 6: Google Sign-In button on Checkout
     document.getElementById('btn-checkout-google-signin')?.addEventListener('click', () => {
+        const btn = document.getElementById('btn-checkout-google-signin');
+        const label = document.getElementById('btn-checkout-google-text');
+        const origLabel = label ? label.textContent : 'Continue with Google';
+        if (btn) btn.disabled = true;
+        if (label) label.textContent = 'Connecting to Google...';
+
+        const restoreBtn = () => {
+            if (btn) btn.disabled = false;
+            if (label) label.textContent = origLabel;
+        };
+
         if (typeof window.promptGoogleAuth === 'function') {
             window.promptGoogleAuth(
                 async (user) => {
+                    restoreBtn();
                     if (typeof window.showClientToast === 'function') {
                         window.showClientToast(`✓ Verified as ${user.name || 'Student'}!`, 'success', 'verified');
                     }
                     if (typeof window.router === 'function') window.router();
                 },
                 (err) => {
+                    restoreBtn();
                     console.warn('[Checkout Google Auth]:', err);
+                    if (typeof window.showClientToast === 'function') {
+                        window.showClientToast((err && err.message) ? err.message : 'Google sign-in was cancelled or blocked. Please try again.', 'warning', 'lock');
+                    }
                 }
             );
         } else {
+            restoreBtn();
             localStorage.setItem('lpuquick_redirect', '#/checkout');
             window.location.hash = '#/signin';
         }

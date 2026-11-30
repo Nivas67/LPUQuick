@@ -184,6 +184,177 @@ router.post('/signin', async (req, res) => {
     }
 });
 
+const nodeCrypto = require('crypto');
+
+const ALLOWED_GOOGLE_REDIRECT_HOSTS = new Set([
+    'www.lpuquick.in',
+    'lpuquick.in'
+]);
+
+function getCanonicalAppOrigin(req) {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    const hostNoPort = rawHost.split(':')[0];
+    if (ALLOWED_GOOGLE_REDIRECT_HOSTS.has(hostNoPort)) {
+        return `https://${rawHost}`;
+    }
+    if (process.env.NODE_ENV !== 'production' && (hostNoPort === 'localhost' || hostNoPort === '127.0.0.1')) {
+        return `${req.protocol || 'http'}://${rawHost}`;
+    }
+    return 'https://www.lpuquick.in';
+}
+
+function isAllowedGoogleRedirectUri(uri) {
+    if (!uri || typeof uri !== 'string') return false;
+    try {
+        const parsed = new URL(uri);
+        const host = parsed.hostname.toLowerCase();
+        const isProdHost = ALLOWED_GOOGLE_REDIRECT_HOSTS.has(host) && parsed.protocol === 'https:';
+        const isDevHost = process.env.NODE_ENV !== 'production' && (host === 'localhost' || host === '127.0.0.1');
+        if (!isProdHost && !isDevHost) return false;
+        const cleanPath = parsed.pathname || '/';
+        return cleanPath === '/' || cleanPath === '/auth/callback' || cleanPath === '/api/auth/google/callback';
+    } catch (_) {
+        return false;
+    }
+}
+
+function getOAuthStateSecret() {
+    return String(process.env.JWT_SECRET || process.env.CUSTOMER_SESSION_SECRET || '').trim();
+}
+
+function signOAuthState(nonce) {
+    const secret = getOAuthStateSecret();
+    if (!secret) return null;
+    const sig = nodeCrypto.createHmac('sha256', secret).update(nonce).digest('hex');
+    return `${nonce}.${sig}`;
+}
+
+function verifySignedOAuthState(stateToken, expectedCookieValue) {
+    const secret = getOAuthStateSecret();
+    if (!secret || !stateToken || !expectedCookieValue || stateToken !== expectedCookieValue) return false;
+    const parts = String(stateToken).split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+    const expectedSig = nodeCrypto.createHmac('sha256', secret).update(parts[0]).digest('hex');
+    const sigBuf = Buffer.from(parts[1]);
+    const expBuf = Buffer.from(expectedSig);
+    return sigBuf.length === expBuf.length && nodeCrypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+function parseCookieHeader(req, name) {
+    const header = String(req.headers.cookie || '');
+    for (const part of header.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        if (part.slice(0, idx).trim() === name) {
+            return decodeURIComponent(part.slice(idx + 1).trim());
+        }
+    }
+    return '';
+}
+
+async function exchangeGoogleAuthCode(code, redirectUri) {
+    const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+    const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+    if (!clientId || !clientSecret) {
+        throw new Error('Google OAuth code exchange is not configured on the server.');
+    }
+    if (!isAllowedGoogleRedirectUri(redirectUri)) {
+        throw new Error('Invalid OAuth redirect URI.');
+    }
+    const bodyParams = new URLSearchParams({
+        code: String(code),
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code'
+    });
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: bodyParams.toString()
+    });
+    const tokenJson = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || (!tokenJson.id_token && !tokenJson.access_token)) {
+        const errMsg = tokenJson.error_description || tokenJson.error || 'Google authorization code exchange failed';
+        throw new Error(errMsg);
+    }
+    return {
+        credential: tokenJson.id_token || null,
+        access_token: tokenJson.access_token || null
+    };
+}
+
+// GET /api/auth/google/redirect-config
+router.get('/google/redirect-config', (req, res) => {
+    const enabled = Boolean(
+        process.env.GOOGLE_CLIENT_ID &&
+        process.env.GOOGLE_CLIENT_SECRET &&
+        process.env.GOOGLE_REDIRECT_AUTH_ENABLED === 'true'
+    );
+    res.json({
+        enabled,
+        callbackPath: '/api/auth/google/callback'
+    });
+});
+
+// GET /api/auth/google/start (Optional redirect-mode OAuth entrypoint for WebViews / popup-blocked contexts)
+router.get('/google/start', (req, res) => {
+    const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+    if (!clientId || !process.env.GOOGLE_CLIENT_SECRET || !getOAuthStateSecret()) {
+        return res.redirect('/#/signin?auth_error=' + encodeURIComponent('Google redirect sign-in is not configured.'));
+    }
+    const nonce = nodeCrypto.randomBytes(16).toString('hex');
+    const signedState = signOAuthState(nonce);
+    const origin = getCanonicalAppOrigin(req);
+    const redirectUri = `${origin}/api/auth/google/callback`;
+
+    res.setHeader('Set-Cookie', `lpuquick_oauth_state=${encodeURIComponent(signedState)}; HttpOnly; SameSite=Lax; Path=/api/auth/google; Max-Age=600${origin.startsWith('https://') ? '; Secure' : ''}`);
+    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authUrl.searchParams.set('client_id', clientId);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('scope', 'email profile openid');
+    authUrl.searchParams.set('prompt', 'select_account');
+    authUrl.searchParams.set('state', signedState);
+    return res.redirect(302, authUrl.toString());
+});
+
+// GET /api/auth/google/callback (Verifies state & forwards validated single-use handoff or sanitized error to SPA)
+router.get('/google/callback', (req, res) => {
+    const { code, state, error, error_description } = req.query || {};
+    res.setHeader('Set-Cookie', 'lpuquick_oauth_state=; HttpOnly; SameSite=Lax; Path=/api/auth/google; Max-Age=0');
+
+    if (error) {
+        const msg = String(error_description || error || 'Google sign-in was cancelled.');
+        return res.redirect(302, `/#/signin?auth_error=${encodeURIComponent(msg.slice(0, 160))}`);
+    }
+    const cookieState = parseCookieHeader(req, 'lpuquick_oauth_state');
+    if (!code || !verifySignedOAuthState(state, cookieState)) {
+        return res.redirect(302, `/#/signin?auth_error=${encodeURIComponent('Google sign-in state verification failed. Please try again.')}`);
+    }
+    return res.redirect(302, `/#/auth/callback?code=${encodeURIComponent(String(code))}&state_ok=1`);
+});
+
+// POST /api/auth/google (Exchange authorization code cleanly into verified credential/access_token before verification)
+router.post('/google', async (req, res, next) => {
+    try {
+        if (req.body && req.body.code && !req.body.credential && !req.body.access_token) {
+            const origin = getCanonicalAppOrigin(req);
+            const fallbackRedirect = `${origin}/api/auth/google/callback`;
+            const requestedRedirect = typeof req.body.redirect_uri === 'string' && req.body.redirect_uri.trim()
+                ? req.body.redirect_uri.trim()
+                : fallbackRedirect;
+            const tokens = await exchangeGoogleAuthCode(req.body.code, requestedRedirect);
+            if (tokens.credential) req.body.credential = tokens.credential;
+            if (tokens.access_token) req.body.access_token = tokens.access_token;
+        }
+        return next();
+    } catch (err) {
+        console.warn('[Google Code Exchange Warning]:', err.message);
+        return res.status(401).json({ error: err.message || 'Could not complete Google authorization.' });
+    }
+});
+
 // POST /api/auth/google
 router.post('/google', async (req, res) => {
     try {

@@ -27,8 +27,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="LPUQuick">
 
-    <!-- Supabase Cloud Realtime Channel Engine -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- Supabase Cloud Realtime Channel Engine (deferred to prevent render blocking) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
 
     <!-- Immediate Theme Initializer (Zero Flash) -->
     <script>
@@ -372,7 +372,25 @@
         </defs>
     </svg>
 
-    <div id="app" class="relative z-10"></div>
+    <div id="app" class="relative z-10">
+        <div id="initial-boot-loader" style="min-height: 85vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; font-family: 'Inter', sans-serif;">
+            <div style="width: 48px; height: 48px; border-radius: 16px; background: rgba(16, 185, 129, 0.12); display: flex; align-items: center; justify-content: center; margin-bottom: 14px; border: 1px solid rgba(16, 185, 129, 0.25);">
+                <div style="width: 24px; height: 24px; border-radius: 9999px; border: 3px solid #10b981; border-top-color: transparent; animation: lpuBootSpin 0.8s linear infinite;"></div>
+            </div>
+            <div style="font-weight: 800; font-size: 16px; color: #059669; letter-spacing: -0.01em;">LPUQuick</div>
+            <div id="initial-boot-subtitle" style="font-size: 12px; color: #64748b; margin-top: 4px;">Preparing campus storefront...</div>
+            <button id="initial-boot-retry" type="button" onclick="window.location.replace('/#/')" style="display: none; margin-top: 16px; background: #10b981; color: #ffffff; border: none; padding: 10px 20px; border-radius: 9999px; font-weight: 700; font-size: 12px; cursor: pointer;">Reload LPUQuick</button>
+        </div>
+        <style>@keyframes lpuBootSpin { to { transform: rotate(360deg); } }</style>
+        <script>
+            setTimeout(function () {
+                var sub = document.getElementById('initial-boot-subtitle');
+                var btn = document.getElementById('initial-boot-retry');
+                if (sub) sub.textContent = 'Taking longer than expected. Tap below to reload.';
+                if (btn) btn.style.display = 'inline-block';
+            }, 10000);
+        </script>
+    </div>
 
     <!-- Global Floating Live Delivery Notification Bar (Blinkit / Swiggy-Style Live Activity) -->
     <div id="global-live-delivery-bar"
@@ -579,14 +597,14 @@
     </script>
 
     <!-- API Client -->
-    <script defer src="/js/api.js?v=20261127_clean1"></script>
+    <script defer src="/js/api.js?v=20261130_authfix1"></script>
 
     <!-- Page Templates -->
-    <script defer src="/js/pages/signin.js?v=20261127_clean1"></script>
-    <script defer src="/js/pages/home.js?v=20261127_clean1"></script>
+    <script defer src="/js/pages/signin.js?v=20261130_authfix1"></script>
+    <script defer src="/js/pages/home.js?v=20261130_authfix1"></script>
     <script defer src="/js/pages/categories.js?v=20261128_modal_fix2"></script>
     <script defer src="/js/pages/cart.js?v=20261121_takeaway_v3"></script>
-    <script defer src="/js/pages/checkout.js?v=20261127_clean1"></script>
+    <script defer src="/js/pages/checkout.js?v=20261130_authfix1"></script>
     <script defer src="/js/pages/sandbox_payment.js?v=20261125_sbx1"></script>
     <script defer src="/js/pages/flowassist.js?v=20261106_blocks_order_v15"></script>
     <script defer src="/js/pages/orders.js?v=20261125_free_opt1"></script>
@@ -598,7 +616,7 @@
     <script defer src="/js/pwa-install.js?v=20261106_blocks_order_v15"></script>
 
     <!-- App Router & Real-Time Sync Hub -->
-    <script defer src="/js/app.js?v=20261128_modal_fix2"></script>
+    <script defer src="/js/app.js?v=20261130_authfix1"></script>
 
 </body>
 
