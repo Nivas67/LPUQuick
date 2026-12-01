@@ -12386,6 +12386,21 @@ let currentLoadedBackupZip = null;
 let currentLoadedBackupManifest = null;
 let currentBackupStatus = null;
 
+async function parseBackupResponseJson(res) {
+    const rawText = await res.text();
+    let data = null;
+    try {
+        data = rawText ? JSON.parse(rawText) : {};
+    } catch (_) {
+        const snippet = String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        throw new Error(`Server returned invalid response (HTTP ${res.status}): ${snippet || 'Empty body'}`);
+    }
+    if (!res.ok) {
+        throw new Error((data && data.error) ? data.error : `Server error (HTTP ${res.status})`);
+    }
+    return data;
+}
+
 /**
  * Fetch and display current live system snapshot metrics
  */
@@ -12397,7 +12412,7 @@ async function loadBackupDashboard() {
                 'Authorization': `Bearer ${token}`
             }
         });
-        const data = await res.json();
+        const data = await parseBackupResponseJson(res);
         if (!data.success) {
             showToast(data.error || 'Failed to fetch backup status', 'error');
             return;
@@ -12433,7 +12448,8 @@ async function loadBackupDashboard() {
 
 /**
  * 1-Click System Export (0 - 100):
- * Queries DB + configs, downloads all images via CDN, and bundles into a standard .ZIP client-side.
+ * Queries metadata + cursor-paginated table slices (Vercel 4.5MB safe), downloads images via CDN,
+ * and bundles everything into a standard .ZIP archive client-side.
  */
 async function startFullSystemExport() {
     if (typeof JSZip === 'undefined') {
@@ -12458,37 +12474,94 @@ async function startFullSystemExport() {
     }
 
     try {
-        updateExportProgress(10, 'Extracting database tables & server configs...');
-        const res = await fetchWithTimeout('/api/admin/backup/export-data', {
+        updateExportProgress(5, 'Reading backup manifest & server configurations...');
+        const metaRes = await fetchWithTimeout('/api/admin/backup/export-meta', {
             headers: { 'Authorization': `Bearer ${token}` }
-        }, 60000);
-        const payload = await res.json();
+        }, 30000);
+        const metaPayload = await parseBackupResponseJson(metaRes);
 
-        if (!payload.success) {
-            throw new Error(payload.error || 'Server rejected export request');
+        if (!metaPayload.success) {
+            throw new Error(metaPayload.error || 'Server rejected export request');
         }
 
-        const { manifest, database, configs, uploads } = payload;
-        const zip = new JSZip();
+        const { manifest, configs, uploads } = metaPayload;
+        const tableOrder = manifest.table_order || [
+            'users',
+            'products',
+            'app_availability',
+            'blacklisted_users',
+            'orders',
+            'order_items',
+            'cart_items',
+            'audit_logs'
+        ];
+        const totalExpectedRows = Math.max(
+            1,
+            tableOrder.reduce((sum, t) => sum + Number((manifest.tables && manifest.tables[t]) || 0), 0)
+        );
 
-        // 1. Add Manifest
+        const zip = new JSZip();
+        const dbFolder = zip.folder('database');
+        const exportedCounts = {};
+        let totalFetchedRows = 0;
+
+        // 1. Export each database table in Vercel-safe cursor chunks
+        for (const tableName of tableOrder) {
+            const tableRows = [];
+            let cursor = null;
+            let hasMore = true;
+
+            while (hasMore) {
+                const qs = new URLSearchParams({
+                    table: tableName,
+                    limit: '900'
+                });
+                if (cursor !== null) qs.set('cursor', cursor);
+
+                const chunkRes = await fetchWithTimeout(`/api/admin/backup/export-table?${qs.toString()}`, {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                }, 30000);
+                const chunk = await parseBackupResponseJson(chunkRes);
+                if (!chunk.success) {
+                    throw new Error(chunk.error || `Failed exporting table ${tableName}`);
+                }
+
+                const batchRows = Array.isArray(chunk.rows) ? chunk.rows : [];
+                for (let i = 0; i < batchRows.length; i++) {
+                    tableRows.push(batchRows[i]);
+                }
+                totalFetchedRows += batchRows.length;
+
+                const pct = Math.min(45, 5 + Math.round((totalFetchedRows / totalExpectedRows) * 40));
+                updateExportProgress(pct, `Extracting ${tableName} (${tableRows.length.toLocaleString()} rows)...`);
+
+                const nextCursor = chunk.nextCursor || null;
+                if (!chunk.hasMore || !nextCursor || nextCursor === cursor) {
+                    hasMore = false;
+                } else {
+                    cursor = nextCursor;
+                }
+            }
+
+            exportedCounts[tableName] = tableRows.length;
+            const serialized = tableRows.length > 5000
+                ? JSON.stringify(tableRows)
+                : JSON.stringify(tableRows, null, 2);
+            dbFolder.file(`${tableName}.json`, serialized);
+        }
+
+        manifest.tables = exportedCounts;
         zip.file('manifest.json', JSON.stringify(manifest, null, 2));
 
-        // 2. Add Database Tables
-        const dbFolder = zip.folder('database');
-        for (const [tableName, rows] of Object.entries(database)) {
-            dbFolder.file(`${tableName}.json`, JSON.stringify(rows, null, 2));
-        }
-
-        // 3. Add Server Configs
+        // 2. Add Server Configs
         const configFolder = zip.folder('config');
-        for (const [cfgKey, cfgData] of Object.entries(configs)) {
+        for (const [cfgKey, cfgData] of Object.entries(configs || {})) {
             if (cfgData !== null && cfgData !== undefined) {
                 configFolder.file(`${cfgKey}.json`, JSON.stringify(cfgData, null, 2));
             }
         }
 
-        // 4. Download and Add Images via CDN
+        // 3. Download and Add Images via CDN
         const uploadsFolder = zip.folder('uploads');
         const totalImages = (uploads || []).length;
         let downloadedCount = 0;
@@ -12504,11 +12577,11 @@ async function startFullSystemExport() {
                 console.warn(`[Export Warning] Failed to bundle image ${img.filename}:`, imgErr.message);
             }
             downloadedCount++;
-            const pct = Math.min(80, 20 + Math.round((downloadedCount / Math.max(1, totalImages)) * 60));
+            const pct = Math.min(85, 45 + Math.round((downloadedCount / Math.max(1, totalImages)) * 40));
             updateExportProgress(pct, `Packaging images (${downloadedCount}/${totalImages})...`);
         }
 
-        // 5. Compress Archive
+        // 4. Compress Archive
         updateExportProgress(85, 'Compressing 0-100 system archive...');
         const zipBlob = await zip.generateAsync({
             type: 'blob',
@@ -12521,7 +12594,7 @@ async function startFullSystemExport() {
 
         updateExportProgress(100, 'Download starting...');
 
-        // 6. Trigger Browser Download
+        // 5. Trigger Browser Download
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
         const filename = `LPUQuick_Full_Backup_${timestamp}.zip`;
         const blobUrl = URL.createObjectURL(zipBlob);
@@ -12580,8 +12653,9 @@ async function handleBackupFileSelect(event) {
         if (elApp) elApp.textContent = `${manifest.app || 'LPUQuick'} Backup v${manifest.version || '1.0'}`;
 
         const elDate = document.getElementById('inspect-backup-date');
-        if (elDate && manifest.created_at) {
-            elDate.textContent = `Created: ${new Date(manifest.created_at).toLocaleString()}`;
+        const exportDate = manifest.exported_at || manifest.created_at;
+        if (elDate && exportDate) {
+            elDate.textContent = `Created: ${new Date(exportDate).toLocaleString()}`;
         }
 
         const tables = manifest.tables || {};
@@ -12679,19 +12753,48 @@ async function confirmAndExecuteRestore() {
             }
         }
 
-        // 3. Send Database + Configs to Server
-        updateRestoreProgress(30, `Restoring database in [${mode.toUpperCase()}] mode...`);
-        const dbRestoreRes = await fetchWithTimeout('/api/admin/backup/restore-data', {
+        // 3. Send Database + Configs in Vercel-safe chunks
+        updateRestoreProgress(25, `Preparing restore (${mode.toUpperCase()} mode)...`);
+        const prepRes = await fetchWithTimeout('/api/admin/backup/restore-prepare', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${token}`
             },
-            body: JSON.stringify({ tables, configs, mode })
-        }, 60000);
-        const dbData = await dbRestoreRes.json();
-        if (!dbData.success) {
-            throw new Error(dbData.error || 'Database restoration failed on server');
+            body: JSON.stringify({ configs, mode })
+        }, 30000);
+        const prepData = await parseBackupResponseJson(prepRes);
+        if (!prepData.success) {
+            throw new Error(prepData.error || 'Failed preparing system restore');
+        }
+
+        const totalRestoreRows = Math.max(
+            1,
+            expectedTables.reduce((sum, t) => sum + ((tables[t] && tables[t].length) || 0), 0)
+        );
+        let uploadedRows = 0;
+        const dbBatchSize = 400;
+
+        for (const tableName of expectedTables) {
+            const tableRows = Array.isArray(tables[tableName]) ? tables[tableName] : [];
+            for (let i = 0; i < tableRows.length; i += dbBatchSize) {
+                const batchRows = tableRows.slice(i, i + dbBatchSize);
+                const batchRes = await fetchWithTimeout('/api/admin/backup/restore-table-batch', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({ table: tableName, rows: batchRows })
+                }, 30000);
+                const batchData = await parseBackupResponseJson(batchRes);
+                if (!batchData.success) {
+                    throw new Error(batchData.error || `Failed restoring batch for ${tableName}`);
+                }
+                uploadedRows += batchRows.length;
+                const pct = Math.min(50, 25 + Math.round((uploadedRows / totalRestoreRows) * 25));
+                updateRestoreProgress(pct, `Restoring ${tableName} (${Math.min(i + batchRows.length, tableRows.length).toLocaleString()}/${tableRows.length.toLocaleString()})...`);
+            }
         }
 
         // 4. Extract and Batch Upload Images (Vercel-Safe Chunks of 6 images)
@@ -12722,7 +12825,7 @@ async function confirmAndExecuteRestore() {
                 },
                 body: JSON.stringify({ files: batch })
             }, 60000);
-            const imgData = await imgRes.json();
+            const imgData = await parseBackupResponseJson(imgRes);
             if (!imgData.success) {
                 console.warn('[Restore Image Batch Warning]:', imgData.error);
             }
@@ -12739,7 +12842,7 @@ async function confirmAndExecuteRestore() {
             },
             body: JSON.stringify({ manifest: currentLoadedBackupManifest })
         }, 60000);
-        const verifyData = await verifyRes.json();
+        const verifyData = await parseBackupResponseJson(verifyRes);
 
         updateRestoreProgress(100, 'Restoration complete!');
 

@@ -139,6 +139,55 @@ const backupService = {
     },
 
     /**
+     * Export a single table slice using keyset cursor pagination (O(1) index scan, Vercel 4.5MB safe).
+     * Requests (limit + 1) rows with limit <= 950 so Supabase max_rows=1000 never truncates hasMore detection.
+     */
+    async exportTableChunk(tableName, { cursor = null, limit = 900, maxBytes = 3 * 1024 * 1024 } = {}) {
+        if (!TABLES_DEPENDENCY_ORDER.includes(tableName)) {
+            throw new Error(`Invalid backup table: ${tableName}`);
+        }
+        const supabase = getSupabaseClient();
+        if (!supabase) throw new Error('Database client not connected.');
+
+        const safeLimit = Math.max(1, Math.min(950, Number(limit) || 900));
+        const result = await fetchWithRetry(async () => {
+            let query = supabase
+                .from(tableName)
+                .select('*')
+                .order('id', { ascending: true })
+                .limit(safeLimit + 1);
+
+            if (cursor !== null && cursor !== undefined && String(cursor).length > 0) {
+                query = query.gt('id', String(cursor));
+            }
+
+            const res = await query;
+            if (res.error) throw new Error(`[${tableName}] chunk query error: ${res.error.message}`);
+            return res.data || [];
+        });
+
+        let hasMore = result.length > safeLimit;
+        let rows = hasMore ? result.slice(0, safeLimit) : result;
+
+        // Enforce strict serialized byte budget well below Vercel's 4.5 MB serverless response limit
+        if (rows.length > 1 && Buffer.byteLength(JSON.stringify(rows), 'utf8') > maxBytes) {
+            while (rows.length > 1 && Buffer.byteLength(JSON.stringify(rows), 'utf8') > maxBytes) {
+                rows = rows.slice(0, Math.max(1, Math.floor(rows.length / 2)));
+                hasMore = true;
+            }
+        }
+
+        const nextCursor = rows.length > 0 ? String(rows[rows.length - 1].id) : cursor;
+        return {
+            table: tableName,
+            rows,
+            count: rows.length,
+            hasMore,
+            nextCursor: hasMore ? nextCursor : null
+        };
+    },
+
+    /**
      * Export all 8 database tables with complete rows and column values.
      */
     async exportAllDatabaseTables() {
@@ -225,6 +274,73 @@ const backupService = {
     },
 
     /**
+     * Clean existing records in reverse dependency order before chunked or full restore.
+     */
+    async prepareCleanRestore({ preserveAdminId = null } = {}) {
+        const supabase = getSupabaseClient();
+        if (!supabase) throw new Error('Database client not connected.');
+
+        const cleared = {};
+        const errors = [];
+        for (const table of TABLES_REVERSE_ORDER) {
+            try {
+                await fetchWithRetry(async () => {
+                    let query = supabase.from(table).delete();
+                    if (table === 'users' && preserveAdminId) {
+                        query = query.neq('id', preserveAdminId);
+                    } else if (table === 'app_availability') {
+                        return;
+                    } else {
+                        query = query.neq('id', '__never_match_placeholder_xyz__');
+                    }
+                    const { error } = await query;
+                    if (error && !error.message.includes('0 rows')) {
+                        throw new Error(`Failed to clean table ${table}: ${error.message}`);
+                    }
+                });
+                cleared[table] = true;
+            } catch (cleanErr) {
+                cleared[table] = false;
+                errors.push(`Clean error on [${table}]: ${cleanErr.message}`);
+            }
+        }
+        return { cleared, errors };
+    },
+
+    /**
+     * Upsert a single table batch (Vercel 4.5MB / 10s safe) during chunked restoration.
+     */
+    async restoreTableBatch(tableName, rows = []) {
+        if (!TABLES_DEPENDENCY_ORDER.includes(tableName)) {
+            throw new Error(`Invalid backup table: ${tableName}`);
+        }
+        const supabase = getSupabaseClient();
+        if (!supabase) throw new Error('Database client not connected.');
+        if (!Array.isArray(rows) || rows.length === 0) {
+            return { table: tableName, inserted: 0, errors: [] };
+        }
+
+        const batchSize = 250;
+        let inserted = 0;
+        const errors = [];
+        for (let i = 0; i < rows.length; i += batchSize) {
+            const batch = rows.slice(i, i + batchSize);
+            try {
+                await fetchWithRetry(async () => {
+                    const { error } = await supabase
+                        .from(tableName)
+                        .upsert(batch, { onConflict: 'id', ignoreDuplicates: false });
+                    if (error) throw new Error(`[${tableName}] batch insert error: ${error.message}`);
+                });
+                inserted += batch.length;
+            } catch (batchErr) {
+                errors.push(`Insert failed on [${tableName}] batch ${i}-${i + batch.length}: ${batchErr.message}`);
+            }
+        }
+        return { table: tableName, inserted, errors };
+    },
+
+    /**
      * Restore all database tables with foreign-key safety.
      * 
      * @param {Object} tablesData - Object containing arrays of rows per table name.
@@ -233,9 +349,6 @@ const backupService = {
      * @param {string} options.preserveAdminId - Admin ID to preserve during clean wipe
      */
     async restoreDatabaseTables(tablesData, { mode = 'clean', preserveAdminId = null } = {}) {
-        const supabase = getSupabaseClient();
-        if (!supabase) throw new Error('Database client not connected.');
-
         const results = {
             mode,
             cleared: {},
@@ -245,58 +358,21 @@ const backupService = {
 
         // 1. If CLEAN mode, delete existing records in reverse dependency order
         if (mode === 'clean') {
-            for (const table of TABLES_REVERSE_ORDER) {
-                try {
-                    await fetchWithRetry(async () => {
-                        let query = supabase.from(table).delete();
-                        if (table === 'users' && preserveAdminId) {
-                            // Don't delete the acting administrator
-                            query = query.neq('id', preserveAdminId);
-                        } else if (table === 'app_availability') {
-                            // Keep store_main container row, just reset fields
-                            return;
-                        } else {
-                            // Target all rows
-                            query = query.neq('id', '__never_match_placeholder_xyz__');
-                        }
-                        const { error } = await query;
-                        if (error && !error.message.includes('0 rows')) {
-                            throw new Error(`Failed to clean table ${table}: ${error.message}`);
-                        }
-                    });
-                    results.cleared[table] = true;
-                } catch (cleanErr) {
-                    results.cleared[table] = false;
-                    results.errors.push(`Clean error on [${table}]: ${cleanErr.message}`);
-                }
-            }
+            const cleanRes = await this.prepareCleanRestore({ preserveAdminId });
+            results.cleared = cleanRes.cleared;
+            results.errors.push(...cleanRes.errors);
         }
 
         // 2. Insert records in strict forward dependency order in batches of 250
-        const batchSize = 250;
         for (const table of TABLES_DEPENDENCY_ORDER) {
             const rows = tablesData[table] || [];
             if (!Array.isArray(rows) || rows.length === 0) {
                 results.inserted[table] = 0;
                 continue;
             }
-
-            let insertedCount = 0;
-            for (let i = 0; i < rows.length; i += batchSize) {
-                const batch = rows.slice(i, i + batchSize);
-                try {
-                    await fetchWithRetry(async () => {
-                        const { error } = await supabase
-                            .from(table)
-                            .upsert(batch, { onConflict: 'id', ignoreDuplicates: false });
-                        if (error) throw new Error(`[${table}] batch insert error: ${error.message}`);
-                    });
-                    insertedCount += batch.length;
-                } catch (batchErr) {
-                    results.errors.push(`Insert failed on [${table}] batch ${i}-${i + batch.length}: ${batchErr.message}`);
-                }
-            }
-            results.inserted[table] = insertedCount;
+            const batchRes = await this.restoreTableBatch(table, rows);
+            results.inserted[table] = batchRes.inserted;
+            results.errors.push(...batchRes.errors);
         }
 
         return results;
