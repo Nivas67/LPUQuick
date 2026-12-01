@@ -5,6 +5,8 @@ node_modules/
 server/data/backups/
 server/backups/
 .env
+.env.local
+.env.*.local
 .DS_Store
 scripts/debug_*.js
 scripts/test_*.js
