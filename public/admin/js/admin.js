@@ -680,7 +680,17 @@ function handleAdminAuthError(res) {
     }
 
     function performLogout() {
-        try { localStorage.removeItem('lpuquick_admin_token'); sessionStorage.removeItem('lpuquick_admin_token'); adminToken = ''; } catch (e) {}
+        try {
+            localStorage.removeItem('lpuquick_admin_token');
+            sessionStorage.removeItem('lpuquick_admin_token');
+            localStorage.removeItem('lpuquick_admin_products_cache');
+            localStorage.removeItem('lpuquick_admin_orders_cache');
+            adminToken = '';
+            productsCache = [];
+            ordersCache = [];
+            if (typeof recentStockUpdates !== 'undefined') recentStockUpdates.clear();
+            if (typeof inflightStockMutations !== 'undefined') inflightStockMutations.clear();
+        } catch (e) {}
         updateConnectionStatus(false, 'Auth Required');
         showToast('⚠️ Admin session authorization required. Please sign in.', 'error');
         setTimeout(() => {
@@ -1109,15 +1119,15 @@ async function loadDashboard() {
             try { localStorage.setItem('lpuquick_admin_orders_cache', JSON.stringify(ordersCache)); } catch (e) { }
         }
 
-        // Ensure productsCache is populated cleanly (reuse cached catalog unless empty)
+        // Ensure productsCache is populated freshly from server (never overwrite with stale non-forced fetch)
         try {
-            const needForceProd = !Array.isArray(productsCache) || productsCache.length === 0;
-            const prodRes = await fetchWithTimeout(`/api/products?includeInactive=true${hostelParam}${needForceProd ? '&force=true' : ''}`, { headers: getAuthHeaders() }, 8000);
-            if (prodRes && prodRes.ok) {
+            const prodReqSeq = ++currentProductRequestSeq;
+            const prodRes = await fetchWithTimeout(`/api/products?includeInactive=true${hostelParam ? hostelParam.replace(/^\?/, '&') : ''}&force=true&_t=${Date.now()}`, { headers: getAuthHeaders() }, 8000);
+            if (prodReqSeq === currentProductRequestSeq && prodRes && prodRes.ok) {
                 const prodJson = await prodRes.json();
                 const list = Array.isArray(prodJson) ? prodJson : (prodJson.products || prodJson.data || []);
-                if (list.length > 0) {
-                    productsCache = list;
+                if (Array.isArray(list) && prodReqSeq === currentProductRequestSeq) {
+                    productsCache = reconcileWithRecentStockUpdates(list, hostelId, Date.now());
                     try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
                 }
             }
@@ -1999,40 +2009,53 @@ function reconcileWithRecentOrderUpdates(orders) {
 }
 
 // ================= 2. PRODUCTS LOAD =================
-const recentStockUpdates = new Map(); // `${hostelId}:${productId}` -> { stock_left, in_stock, timestamp }
+const recentStockUpdates = new Map(); // `${hostelId}:${productId}` -> { stock_left, in_stock, stock_updated_at, pending, startedAt, confirmedAt }
+const inflightStockMutations = new Set(); // `${hostelId}:${productId}` duplicate request guard
 
 function getRecentStockKey(productId, hostelId) {
     const h = (hostelId || (typeof getActiveAdminHostelFilter === 'function' ? getActiveAdminHostelFilter('products') : null) || 'BH-13').toUpperCase().replace(/[^A-Z0-9]/g, '');
     return `${h}:${productId}`;
 }
 
-function registerRecentStockUpdate(productId, stock_left, in_stock, hostelId = null) {
+function registerRecentStockUpdate(productId, stock_left, in_stock, hostelId = null, opts = {}) {
     if (!productId) return;
     const key = getRecentStockKey(productId, hostelId);
+    const now = Date.now();
     recentStockUpdates.set(key, {
         stock_left: Math.max(0, Number(stock_left) || 0),
         in_stock: Boolean(in_stock && Number(stock_left) > 0),
-        timestamp: Date.now()
+        stock_updated_at: opts.stock_updated_at || null,
+        pending: Boolean(opts.pending),
+        startedAt: opts.startedAt || now,
+        confirmedAt: opts.pending ? 0 : (opts.confirmedAt || now)
     });
 }
 
-function reconcileWithRecentStockUpdates(products, hostelId = null) {
+function clearRecentStockUpdate(productId, hostelId = null) {
+    if (!productId) return;
+    recentStockUpdates.delete(getRecentStockKey(productId, hostelId));
+}
+
+function reconcileWithRecentStockUpdates(products, hostelId = null, fetchStartedAt = Date.now()) {
     if (!Array.isArray(products)) return products;
     const now = Date.now();
-    // Retain updates within 30 seconds
     for (const [key, info] of recentStockUpdates.entries()) {
-        if (now - info.timestamp > 30000) {
+        if (info.pending && (now - info.startedAt > 20000)) {
+            recentStockUpdates.delete(key);
+        } else if (!info.pending && (now - (info.confirmedAt || info.startedAt) > 5000)) {
             recentStockUpdates.delete(key);
         }
     }
     return products.map(p => {
         const key = getRecentStockKey(p.id, hostelId || p.hostel_id);
         const recent = recentStockUpdates.get(key);
-        if (recent && (now - recent.timestamp <= 30000)) {
+        // Only overlay if mutation is still in-flight OR completed AFTER this fetch began
+        if (recent && (recent.pending || (recent.confirmedAt && recent.confirmedAt > fetchStartedAt))) {
             return {
                 ...p,
                 stock_left: recent.stock_left,
-                in_stock: recent.in_stock
+                in_stock: recent.in_stock,
+                stock_updated_at: recent.stock_updated_at || p.stock_updated_at
             };
         }
         return p;
@@ -2042,6 +2065,7 @@ function reconcileWithRecentStockUpdates(products, hostelId = null) {
 let currentProductRequestSeq = 0;
 async function loadProducts(force = true) {
     const reqSeq = ++currentProductRequestSeq;
+    const fetchStartedAt = Date.now();
     try {
         const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('products') : null;
         const hostelParam = hostelId ? `&hostel_id=${encodeURIComponent(hostelId)}` : '';
@@ -2052,9 +2076,12 @@ async function loadProducts(force = true) {
             const data = await res.json();
             if (reqSeq !== currentProductRequestSeq) return;
             if (data.products && Array.isArray(data.products)) {
-                productsCache = reconcileWithRecentStockUpdates(data.products, hostelId);
+                productsCache = reconcileWithRecentStockUpdates(data.products, hostelId, fetchStartedAt);
                 try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
             }
+        } else if (res.status === 401) {
+            handleAdminAuthError(res);
+            return;
         }
         filterProducts();
     } catch (err) {
@@ -2197,6 +2224,7 @@ function filterProducts() {
 let currentInventoryRequestSeq = 0;
 async function loadInventory(force = true) {
     const reqSeq = ++currentInventoryRequestSeq;
+    const fetchStartedAt = Date.now();
     try {
         const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('inventory') : null;
         const hostelParam = hostelId ? `&hostel_id=${encodeURIComponent(hostelId)}` : '';
@@ -2207,9 +2235,12 @@ async function loadInventory(force = true) {
             const data = await res.json();
             if (reqSeq !== currentInventoryRequestSeq) return;
             if (data.products && Array.isArray(data.products)) {
-                productsCache = reconcileWithRecentStockUpdates(data.products, hostelId);
+                productsCache = reconcileWithRecentStockUpdates(data.products, hostelId, fetchStartedAt);
                 try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
             }
+        } else if (res.status === 401) {
+            handleAdminAuthError(res);
+            return;
         }
         filterInventory();
     } catch (err) {
@@ -2322,69 +2353,123 @@ function filterInventory() {
     }).join('');
 }
 
-async function adjustStock(productId, delta) {
+async function executeStockMutation({ productId, targetHostel, optimisticStock, bodyPayload, successToastMsg }) {
     const p = productsCache.find(x => x.id === productId);
-    const prevStock = p ? (p.stock_left !== undefined ? p.stock_left : 0) : 0;
+    const mutationKey = getRecentStockKey(productId, targetHostel);
+    if (inflightStockMutations.has(mutationKey)) {
+        if (typeof showToast === 'function') {
+            showToast('Stock update already in progress for this product...', 'info');
+        }
+        return false;
+    }
+    inflightStockMutations.add(mutationKey);
+
+    const prevStock = p ? (p.stock_left !== undefined ? Number(p.stock_left) : 0) : 0;
     const prevInStock = p ? Boolean(p.in_stock) : false;
-    const newStock = Math.max(0, prevStock + Number(delta));
+    const prevStockUpdatedAt = p ? (p.stock_updated_at || null) : null;
+    const optimisticInStock = optimisticStock > 0;
 
-    const hostelId = (typeof getActiveAdminHostelFilter === 'function')
-        ? (getActiveAdminHostelFilter('inventory') || getActiveAdminHostelFilter('products'))
-        : null;
-    const targetHostel = hostelId || (p && (p.origin_hostel || p.hostel_id)) || 'BH-13';
-
-    // Optimistic UI update
     if (p) {
-        p.stock_left = newStock;
-        p.in_stock = newStock > 0;
-        registerRecentStockUpdate(productId, newStock, newStock > 0, targetHostel);
+        p.stock_left = optimisticStock;
+        p.in_stock = optimisticInStock;
+        registerRecentStockUpdate(productId, optimisticStock, optimisticInStock, targetHostel, { pending: true });
         try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
     }
     filterProducts();
     if (typeof filterInventory === 'function') filterInventory();
 
     try {
-        const res = await fetch('/api/products/admin/adjust-stock', {
+        const res = await fetchWithTimeout('/api/products/admin/adjust-stock', {
             method: 'POST',
             headers: getAuthHeaders(),
-            body: JSON.stringify({ productId, delta, hostel_id: targetHostel })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-            if (p) {
-                p.stock_left = data.stock_left;
-                p.in_stock = data.in_stock;
-                registerRecentStockUpdate(productId, data.stock_left, data.in_stock, targetHostel);
-                try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
-                filterProducts();
-                if (typeof filterInventory === 'function') filterInventory();
-            }
-        } else {
-            throw new Error(data.error || 'Failed to adjust stock');
+            body: JSON.stringify(bodyPayload)
+        }, 12000);
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+            handleAdminAuthError(res);
+            return false;
         }
+        if (res.status === 409 || data.code === 'CONFLICT') {
+            clearRecentStockUpdate(productId, targetHostel);
+            if (p && data.latestStock) {
+                p.stock_left = Number(data.latestStock.stock_left) || 0;
+                p.in_stock = Boolean(data.latestStock.in_stock);
+                p.stock_updated_at = data.latestStock.updated_at || p.stock_updated_at;
+                try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
+            }
+            if (typeof loadProducts === 'function') await loadProducts(true);
+            if (typeof loadInventory === 'function') await loadInventory(true);
+            const conflictMsg = data.error || 'Another admin updated this product stock just before you. Latest stock loaded.';
+            if (typeof showToast === 'function') showToast(conflictMsg, 'warning');
+            alert(conflictMsg);
+            return false;
+        }
+        if (!res.ok || !data.success) {
+            throw new Error(data.error || `Server error (${res.status}) updating stock`);
+        }
+
+        if (p) {
+            p.stock_left = data.stock_left;
+            p.in_stock = data.in_stock;
+            p.stock_updated_at = data.stock_updated_at || p.stock_updated_at;
+            registerRecentStockUpdate(productId, data.stock_left, data.in_stock, targetHostel, {
+                pending: false,
+                confirmedAt: Date.now(),
+                stock_updated_at: data.stock_updated_at || null
+            });
+            try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
+        }
+        filterProducts();
+        if (typeof filterInventory === 'function') filterInventory();
+        if (successToastMsg && typeof showToast === 'function') {
+            showToast(typeof successToastMsg === 'function' ? successToastMsg(data) : successToastMsg, 'success');
+        }
+        return true;
     } catch (err) {
-        // Rollback to confirmed previous values
+        clearRecentStockUpdate(productId, targetHostel);
         if (p) {
             p.stock_left = prevStock;
             p.in_stock = prevInStock;
-            registerRecentStockUpdate(productId, prevStock, prevInStock, targetHostel);
+            p.stock_updated_at = prevStockUpdatedAt;
             try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
             filterProducts();
             if (typeof filterInventory === 'function') filterInventory();
         }
-        alert('Stock update failed: ' + err.message);
+        const errMsg = 'Stock update failed: ' + err.message;
+        if (typeof showToast === 'function') showToast(errMsg, 'error');
+        alert(errMsg);
+        return false;
+    } finally {
+        inflightStockMutations.delete(mutationKey);
     }
+}
+
+async function adjustStock(productId, delta) {
+    const p = productsCache.find(x => x.id === productId);
+    const prevStock = p ? (p.stock_left !== undefined ? Number(p.stock_left) : 0) : 0;
+    const newStock = Math.max(0, prevStock + Number(delta));
+
+    const hostelId = (typeof getActiveAdminHostelFilter === 'function')
+        ? (getActiveAdminHostelFilter('inventory') || getActiveAdminHostelFilter('products'))
+        : null;
+    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p && (p.hostel_id || p.origin_hostel)) || 'BH-13');
+
+    await executeStockMutation({
+        productId,
+        targetHostel,
+        optimisticStock: newStock,
+        bodyPayload: { productId, delta: Number(delta), hostel_id: targetHostel }
+    });
 }
 
 async function promptCustomStock(productId, name, current) {
     const p = productsCache.find(x => x.id === productId);
-    const prevStock = p ? (p.stock_left !== undefined ? p.stock_left : 0) : 0;
-    const prevInStock = p ? Boolean(p.in_stock) : false;
+    const prevStock = p ? (p.stock_left !== undefined ? Number(p.stock_left) : 0) : 0;
 
     const input = prompt(`Enter exact stock quantity for "${name}":`, current !== undefined ? current : prevStock);
     if (input === null) return;
     const parsed = parseInt(input, 10);
-    if (isNaN(parsed) || parsed < 0) {
+    if (isNaN(parsed) || parsed < 0 || String(parsed) !== String(input).trim()) {
         alert('Please enter a valid non-negative integer.');
         return;
     }
@@ -2392,70 +2477,38 @@ async function promptCustomStock(productId, name, current) {
     const hostelId = (typeof getActiveAdminHostelFilter === 'function')
         ? (getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products'))
         : null;
-    const targetHostel = hostelId || (p && (p.origin_hostel || p.hostel_id)) || 'BH-13';
+    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p && (p.hostel_id || p.origin_hostel)) || 'BH-13');
 
-    // Optimistic UI update
-    if (p) {
-        p.stock_left = parsed;
-        p.in_stock = parsed > 0;
-        registerRecentStockUpdate(productId, parsed, parsed > 0, targetHostel);
-        try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
-    }
-    filterProducts();
-    if (typeof filterInventory === 'function') filterInventory();
-
-    try {
-        const res = await fetch('/api/products/admin/adjust-stock', {
-            method: 'POST',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({ productId, stock: parsed, hostel_id: targetHostel })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-            if (p) {
-                p.stock_left = data.stock_left;
-                p.in_stock = data.in_stock;
-                registerRecentStockUpdate(productId, data.stock_left, data.in_stock, targetHostel);
-                try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
-                filterProducts();
-                if (typeof filterInventory === 'function') filterInventory();
-            }
-            showToast(`Updated "${name}" stock to ${parsed}`, 'success');
-        } else {
-            throw new Error(data.error || 'Server error updating stock');
-        }
-    } catch (err) {
-        // Rollback to confirmed previous values
-        if (p) {
-            p.stock_left = prevStock;
-            p.in_stock = prevInStock;
-            registerRecentStockUpdate(productId, prevStock, prevInStock, targetHostel);
-            try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
-            filterProducts();
-            if (typeof filterInventory === 'function') filterInventory();
-        }
-        alert('Stock update failed: ' + err.message);
-    }
+    await executeStockMutation({
+        productId,
+        targetHostel,
+        optimisticStock: parsed,
+        bodyPayload: {
+            productId,
+            stock: parsed,
+            hostel_id: targetHostel,
+            expected_stock_updated_at: p?.stock_updated_at || null
+        },
+        successToastMsg: (data) => `Updated "${name}" stock to ${data.stock_left}`
+    });
 }
 
 async function toggleProductStock(productId, inStock) {
     const p = productsCache.find(x => x.id === productId);
     if (!p) return;
-    const prevStock = p.stock_left !== undefined ? p.stock_left : 0;
-    const prevInStock = Boolean(p.in_stock);
 
     const hostelId = (typeof getActiveAdminHostelFilter === 'function')
         ? (getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products'))
         : null;
-    const targetHostel = hostelId || (p.origin_hostel || p.hostel_id) || 'BH-13';
+    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p.hostel_id || p.origin_hostel) || 'BH-13');
 
     let targetStock = 0;
     if (inStock) {
         const input = prompt(`Enter exact stock quantity for "${p.name}":`, p.stock_left > 0 ? p.stock_left : '1');
         if (input === null) return;
         targetStock = parseInt(input, 10);
-        if (isNaN(targetStock) || targetStock < 0) {
-            alert('Please enter a valid non-negative integer.');
+        if (isNaN(targetStock) || targetStock <= 0) {
+            alert('Please enter a positive integer (> 0) to mark this product In Stock.');
             return;
         }
     } else {
@@ -2463,41 +2516,18 @@ async function toggleProductStock(productId, inStock) {
         targetStock = 0;
     }
 
-    p.in_stock = targetStock > 0;
-    p.stock_left = targetStock;
-    registerRecentStockUpdate(productId, targetStock, targetStock > 0, targetHostel);
-    try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
-    filterProducts();
-    if (typeof filterInventory === 'function') filterInventory();
-
-    try {
-        const res = await fetch('/api/products/admin/adjust-stock', {
-            method: 'POST',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({ productId, stock: targetStock, hostel_id: targetHostel })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-            p.stock_left = data.stock_left;
-            p.in_stock = data.in_stock;
-            registerRecentStockUpdate(productId, data.stock_left, data.in_stock, targetHostel);
-            try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
-            filterProducts();
-            if (typeof filterInventory === 'function') filterInventory();
-            showToast(targetStock > 0 ? `Set "${p.name}" stock to ${targetStock}` : `Marked "${p.name}" Out of Stock`, 'success');
-        } else {
-            throw new Error(data.error || 'Failed to update stock');
-        }
-    } catch (err) {
-        // Rollback to confirmed previous values
-        p.stock_left = prevStock;
-        p.in_stock = prevInStock;
-        registerRecentStockUpdate(productId, prevStock, prevInStock, targetHostel);
-        try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
-        filterProducts();
-        if (typeof filterInventory === 'function') filterInventory();
-        alert('Stock update failed: ' + err.message);
-    }
+    await executeStockMutation({
+        productId,
+        targetHostel,
+        optimisticStock: targetStock,
+        bodyPayload: {
+            productId,
+            stock: targetStock,
+            hostel_id: targetHostel,
+            expected_stock_updated_at: p.stock_updated_at || null
+        },
+        successToastMsg: (data) => data.stock_left > 0 ? `Set "${p.name}" stock to ${data.stock_left}` : `Marked "${p.name}" Out of Stock`
+    });
 }
 
 // ================= 4. ORDERS LOAD =================
@@ -4907,13 +4937,17 @@ function openProductModal(product = null) {
             name: product.name || '',
             category: product.category || '',
             subcategory: product.subcategory || '',
-            cost_price: product.cost_price !== undefined ? product.cost_price : (product.cost || 0),
+            cost_price: product.cost_price !== undefined ? Number(product.cost_price) || 0 : (Number(product.cost) || 0),
             price: Number(product.price) || 0,
             mrp: Number(product.mrp) || Number(product.price) || 0,
             stock_left: product.stock_left !== undefined ? Number(product.stock_left) : 0,
             image_url: product.image_url || '',
             description: product.description || '',
-            hostel_id: product.hostel_id || 'BH-13'
+            hostel_id: product.hostel_id || 'BH-13',
+            origin_hostel: product.origin_hostel || product.hostel_id || 'BH-13',
+            is_campus_baseline: Boolean(product.is_campus_baseline),
+            version: Number(product.version) || 1,
+            stock_updated_at: product.stock_updated_at || null
         };
 
         document.getElementById('modal-product-title').textContent = 'Edit Product';
@@ -5010,9 +5044,9 @@ async function onModalHostelChange() {
     if (!productId || !hostelVal) return;
 
     try {
-        const res = await fetch(`/api/products/${productId}?hostel_id=${encodeURIComponent(hostelVal)}&force=true&_t=${Date.now()}`, {
+        const res = await fetchWithTimeout(`/api/products/${productId}?hostel_id=${encodeURIComponent(hostelVal)}&force=true&_t=${Date.now()}`, {
             headers: getAuthHeaders()
-        });
+        }, 8000);
         if (res.ok) {
             const data = await res.json();
             const stockInput = document.getElementById('form-product-stock');
@@ -5021,6 +5055,10 @@ async function onModalHostelChange() {
                 if (window.modalInitialProductValues && window.modalInitialProductValues.id === productId) {
                     window.modalInitialProductValues.stock_left = Number(data.stock_left);
                     window.modalInitialProductValues.hostel_id = hostelVal;
+                    window.modalInitialProductValues.stock_updated_at = data.stock_updated_at || null;
+                    if (data.version !== undefined) {
+                        window.modalInitialProductValues.version = Number(data.version) || 1;
+                    }
                 }
             }
         }
@@ -5052,24 +5090,34 @@ async function editProduct(id) {
     const activeFilter = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('products') : null;
     const hostelId = (!isOwner && myHostels.length === 1)
         ? myHostels[0]
-        : (activeFilter || currentAdminProfile?.assigned_hostel_id || null);
+        : (activeFilter && activeFilter !== 'ALL' ? activeFilter : (currentAdminProfile?.assigned_hostel_id || null));
     const hostelParam = hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}&force=true` : '?force=true';
     try {
-        const res = await fetch(`/api/products/${id}${hostelParam}&_t=${Date.now()}`, {
+        const res = await fetchWithTimeout(`/api/products/${id}${hostelParam}&_t=${Date.now()}`, {
             headers: getAuthHeaders()
-        });
-        if (res.ok) {
-            const freshProd = await res.json();
-            if (freshProd && freshProd.id) {
-                openProductModal(freshProd);
-                return;
-            }
+        }, 10000);
+        if (res.status === 401) {
+            handleAdminAuthError(res);
+            return;
         }
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data && data.id) {
+            const idx = productsCache.findIndex(x => x.id === data.id);
+            if (idx >= 0) {
+                productsCache[idx] = { ...productsCache[idx], ...data };
+            } else {
+                productsCache.unshift(data);
+            }
+            openProductModal(data);
+            return;
+        }
+        throw new Error(data.error || `Failed to load latest product details (HTTP ${res.status})`);
     } catch (e) {
-        console.warn('Could not fetch fresh product details for edit, falling back to cache:', e);
+        console.error('Could not fetch fresh product details for edit:', e);
+        const msg = 'Unable to load latest product data from database: ' + e.message;
+        if (typeof showToast === 'function') showToast(msg, 'error');
+        alert(msg);
     }
-    const p = productsCache.find(x => x.id === id);
-    if (p) openProductModal(p);
 }
 
 async function handleProductSubmit(e) {
@@ -5088,29 +5136,30 @@ async function handleProductSubmit(e) {
         const stockVal = Number(document.getElementById('form-product-stock').value) || 0;
         let imageUrl = document.getElementById('form-product-image').value.trim();
 
-        // If a photo was selected as a local file (base64 Data URL), upload it to Supabase Storage
+        // If a photo was selected as a local file (base64 Data URL), upload it to Supabase Storage first
         if (imageUrl.startsWith('data:image/')) {
             setProductImageUploadState('uploading');
             try {
-                const uploadRes = await fetch('/api/products/admin/upload-image', {
+                const uploadRes = await fetchWithTimeout('/api/products/admin/upload-image', {
                     method: 'POST',
                     headers: getAuthHeaders(),
                     body: JSON.stringify({
                         image_data: imageUrl,
                         filename: document.getElementById('form-product-name').value.trim()
                     })
-                });
-                const uploadData = await uploadRes.json();
-                if (uploadData.success && uploadData.image_url) {
+                }, 20000);
+                const uploadData = await uploadRes.json().catch(() => ({}));
+                if (uploadRes.ok && uploadData.success && uploadData.image_url) {
                     imageUrl = uploadData.image_url;
                     document.getElementById('form-product-image').value = imageUrl;
                     setProductImageUploadState('success');
                 } else {
                     setProductImageUploadState('error');
+                    throw new Error(uploadData.error || `Image upload failed (${uploadRes.status})`);
                 }
             } catch (upErr) {
-                console.warn('[Image Upload Notice]:', upErr);
                 setProductImageUploadState('error');
+                throw new Error('Image upload failed: ' + upErr.message);
             }
         }
 
@@ -5140,21 +5189,35 @@ async function handleProductSubmit(e) {
         let payload;
         if (id && window.modalInitialProductValues && window.modalInitialProductValues.id === id) {
             const init = window.modalInitialProductValues;
-            payload = { id, hostel_id: hostelVal };
+            const initCost = Number(init.cost_price) || 0;
+            payload = {
+                id,
+                hostel_id: hostelVal,
+                expected_version: init.version || 1,
+                expected_stock_updated_at: init.stock_updated_at || null
+            };
 
-            if (currentName !== init.name) payload.name = currentName;
-            if (currentCategory !== init.category) payload.category = currentCategory;
-            if (currentSubcategory !== (init.subcategory || '')) payload.subcategory = currentSubcategory;
-            if (currentPrice !== init.price) payload.price = currentPrice;
-            if (currentMrp !== init.mrp) payload.mrp = currentMrp;
-            if (currentDesc !== (init.description || '')) payload.description = currentDesc;
-            if (imageUrl && imageUrl !== (init.image_url || '')) payload.image_url = imageUrl;
-            payload.cost_price = currentCost;
+            let hasFieldChanges = false;
+            if (currentName !== init.name) { payload.name = currentName; hasFieldChanges = true; }
+            if (currentCategory !== init.category) { payload.category = currentCategory; hasFieldChanges = true; }
+            if (currentSubcategory !== (init.subcategory || '')) { payload.subcategory = currentSubcategory; hasFieldChanges = true; }
+            if (currentPrice !== init.price) { payload.price = currentPrice; hasFieldChanges = true; }
+            if (currentMrp !== init.mrp) { payload.mrp = currentMrp; hasFieldChanges = true; }
+            if (currentDesc !== (init.description || '')) { payload.description = currentDesc; hasFieldChanges = true; }
+            if (imageUrl && imageUrl !== (init.image_url || '')) { payload.image_url = imageUrl; hasFieldChanges = true; }
+            if (currentCost !== initCost) { payload.cost_price = currentCost; hasFieldChanges = true; }
 
             // Only send stock if stock actually changed from what was loaded into modal
             if (stockVal !== init.stock_left) {
                 payload.stock_left = stockVal;
                 payload.in_stock = stockVal > 0;
+                hasFieldChanges = true;
+            }
+
+            if (!hasFieldChanges) {
+                closeProductModal();
+                if (typeof showToast === 'function') showToast('No product changes to save.', 'info');
+                return;
             }
         } else {
             payload = {
@@ -5175,25 +5238,60 @@ async function handleProductSubmit(e) {
         const url = id ? `/api/products/admin/update/${id}` : '/api/products/admin/create';
         const method = id ? 'PUT' : 'POST';
 
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
             method,
             headers: getAuthHeaders(),
             body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        if (data.success) {
+        }, 15000);
+
+        if (res.status === 401) {
+            handleAdminAuthError(res);
+            return;
+        }
+
+        const data = await res.json().catch(() => ({}));
+
+        if (res.status === 409 || data.code === 'CONFLICT') {
+            const conflictMsg = data.error || 'Conflict: This product was updated by another admin while you were editing. Latest values loaded.';
+            if (typeof showToast === 'function') showToast(conflictMsg, 'warning');
+            alert(conflictMsg);
+            if (data.latestProduct && data.latestProduct.id) {
+                const idx = productsCache.findIndex(x => x.id === data.latestProduct.id);
+                if (idx >= 0) productsCache[idx] = { ...productsCache[idx], ...data.latestProduct };
+                try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (errCache) { }
+                openProductModal(data.latestProduct);
+            }
+            if (typeof loadProducts === 'function') loadProducts(true);
+            return;
+        }
+
+        if (res.ok && data.success) {
+            if (data.product && data.product.id) {
+                const idx = productsCache.findIndex(x => x.id === data.product.id);
+                if (idx >= 0) {
+                    productsCache[idx] = { ...productsCache[idx], ...data.product };
+                } else {
+                    productsCache.unshift(data.product);
+                }
+                clearRecentStockUpdate(data.product.id, hostelVal);
+                try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (errCache) { }
+            }
             closeProductModal();
             await loadProducts(true);
-            await loadInventory(true);
-            await loadDashboard();
+            if (typeof loadInventory === 'function') await loadInventory(true);
+            if (typeof loadDashboard === 'function') await loadDashboard();
             if (typeof showToast === 'function') {
-                showToast(`Product "${payload.name || currentName}" saved successfully!`, 'success');
+                showToast(`Product "${data.product?.name || payload.name || currentName}" saved successfully!`, 'success');
             }
         } else {
-            alert('Error saving product: ' + (data.error || 'Unknown error'));
+            const errMsg = data.error || `Server returned error (${res.status})`;
+            if (typeof showToast === 'function') showToast(errMsg, 'error');
+            alert('Error saving product: ' + errMsg);
         }
     } catch (err) {
-        alert('Save failed: ' + err.message);
+        const errMsg = err.message || 'Network error while saving product.';
+        if (typeof showToast === 'function') showToast(errMsg, 'error');
+        alert('Save failed: ' + errMsg);
     } finally {
         window.__isSavingProduct = false;
         if (saveBtn) {
@@ -5206,22 +5304,41 @@ async function handleProductSubmit(e) {
 async function deactivateProduct(id, name) {
     if (!confirm(`Are you sure you want to deactivate "${name}"? It will become unavailable to students while preserving historical orders.`)) return;
 
+    const hostelId = (typeof getActiveAdminHostelFilter === 'function')
+        ? (getActiveAdminHostelFilter('products') || getActiveAdminHostelFilter('inventory'))
+        : null;
+    const p = productsCache.find(x => x.id === id);
+    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : (p?.hostel_id || p?.origin_hostel || 'BH-13');
+    const mutationKey = getRecentStockKey(id, targetHostel);
+    if (inflightStockMutations.has(mutationKey)) return;
+    inflightStockMutations.add(mutationKey);
+
     try {
-        const hostelId = (typeof getActiveAdminHostelFilter === 'function')
-            ? (getActiveAdminHostelFilter('products') || getActiveAdminHostelFilter('inventory'))
-            : null;
-        const hostelParam = hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}` : '';
-        const res = await fetch(`/api/products/admin/deactivate/${id}${hostelParam}`, {
+        const hostelParam = targetHostel ? `?hostel_id=${encodeURIComponent(targetHostel)}` : '';
+        const res = await fetchWithTimeout(`/api/products/admin/deactivate/${id}${hostelParam}`, {
             method: 'DELETE',
             headers: getAuthHeaders()
-        });
-        const data = await res.json();
-        if (data.success) {
-            loadProducts(true);
-            if (typeof loadInventory === 'function') loadInventory(true);
+        }, 12000);
+        if (res.status === 401) {
+            handleAdminAuthError(res);
+            return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+            clearRecentStockUpdate(id, targetHostel);
+            await loadProducts(true);
+            if (typeof loadInventory === 'function') await loadInventory(true);
+            if (typeof showToast === 'function') {
+                showToast(`"${name}" marked Out of Stock in ${targetHostel}`, 'success');
+            }
+        } else {
+            throw new Error(data.error || `Failed to deactivate (${res.status})`);
         }
     } catch (err) {
+        if (typeof showToast === 'function') showToast('Deactivation failed: ' + err.message, 'error');
         alert('Deactivation failed: ' + err.message);
+    } finally {
+        inflightStockMutations.delete(mutationKey);
     }
 }
 
@@ -6390,7 +6507,7 @@ function handleAdminRealtimePacket(data) {
     if (!data || !data.type) return;
 
     // Fast deduplication guard across dual transports (WebSocket + Supabase Broadcast)
-    const sig = `${data.type}:${data.orderId || data.order?.id || data.productId || ''}:${data.status || data.stock_left || ''}`;
+    const sig = `${data.type}:${data.orderId || data.order?.id || data.productId || ''}:${data.status || (data.stock_left !== undefined ? data.stock_left : '')}:${data.product?.version || data.action || data.timestamp || ''}`;
     const now = Date.now();
     const lastSeen = recentAdminProcessedPackets.get(sig);
     if (lastSeen && (now - lastSeen < 1200)) {
@@ -6437,8 +6554,7 @@ function handleAdminRealtimePacket(data) {
     } else if (data.type === 'INVENTORY_UPDATE') {
         handleRealtimeInventoryUpdate(data);
     } else if (data.type === 'CATALOG_UPDATE') {
-        if (typeof loadProducts === 'function') loadProducts(true);
-        if (typeof loadInventory === 'function') loadInventory(true);
+        handleRealtimeCatalogUpdate(data);
     } else if (data.type === 'ORDER_CLAIMED') {
         handleRealtimeOrderClaimed(data);
     } else if (data.type === 'TRANSFER_REQUESTED') {
@@ -6611,6 +6727,56 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     });
 }
 
+// Handle real-time catalog update from another admin or tab
+function handleRealtimeCatalogUpdate(data) {
+    if (!data || !data.productId) return;
+    if (data.action === 'delete') {
+        productsCache = productsCache.filter(x => x.id !== data.productId);
+        try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
+    } else if (data.product && data.product.id) {
+        const currentFilter = (typeof getActiveAdminHostelFilter === 'function')
+            ? getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products')
+            : null;
+        const idx = productsCache.findIndex(x => x.id === data.product.id);
+        if (idx >= 0) {
+            const existingCached = productsCache[idx];
+            const normFilter = currentFilter ? String(currentFilter).toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+            const normEvHostel = data.hostel_id ? String(data.hostel_id).toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+            const sameHostelStock = !normEvHostel || normEvHostel === 'ALL' || !normFilter || normFilter === 'ALL' || normEvHostel === normFilter;
+            productsCache[idx] = {
+                ...existingCached,
+                name: data.product.name ?? existingCached.name,
+                category: data.product.category ?? existingCached.category,
+                subcategory: data.product.subcategory ?? existingCached.subcategory,
+                price: data.product.price !== undefined ? data.product.price : existingCached.price,
+                mrp: data.product.mrp !== undefined ? data.product.mrp : existingCached.mrp,
+                description: data.product.description ?? existingCached.description,
+                size: data.product.size ?? existingCached.size,
+                image_url: data.product.image_url || existingCached.image_url,
+                version: data.product.version || existingCached.version,
+                updated_at: data.product.updated_at || existingCached.updated_at,
+                ...(sameHostelStock && data.product.stock_left !== undefined ? {
+                    stock_left: data.product.stock_left,
+                    in_stock: data.product.in_stock
+                } : {})
+            };
+            try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
+        }
+    }
+
+    // Warn if the admin currently has this exact product open in the Edit modal
+    const modalEl = document.getElementById('product-modal');
+    const editingId = document.getElementById('form-product-id')?.value;
+    if (modalEl && !modalEl.classList.contains('hidden') && editingId === data.productId && !window.__isSavingProduct) {
+        if (typeof showToast === 'function') {
+            showToast('Notice: This product was just updated by another admin. Save will check for conflicts.', 'warning');
+        }
+    }
+
+    if (typeof loadProducts === 'function') loadProducts(true);
+    if (typeof loadInventory === 'function') loadInventory(true);
+}
+
 // Handle real-time inventory update
 function handleRealtimeInventoryUpdate(data) {
     if (!data) return;
@@ -6621,7 +6787,7 @@ function handleRealtimeInventoryUpdate(data) {
         ? getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products')
         : null;
 
-    if (hostel_id && currentFilter) {
+    if (hostel_id && currentFilter && String(currentFilter).toUpperCase() !== 'ALL') {
         const normEvent = String(hostel_id).toLowerCase().replace(/[^a-z0-9]/g, '');
         const normFilter = String(currentFilter).toLowerCase().replace(/[^a-z0-9]/g, '');
         if (normEvent !== normFilter) {
@@ -6630,14 +6796,19 @@ function handleRealtimeInventoryUpdate(data) {
         }
     }
 
-    // Register recent update to guard against subsequent delayed in-flight queries
-    registerRecentStockUpdate(productId, stock_left, in_stock, hostel_id);
+    // Record as confirmed realtime server state (only supersedes fetches older than now)
+    registerRecentStockUpdate(productId, stock_left, in_stock, hostel_id, {
+        pending: false,
+        confirmedAt: Date.now(),
+        stock_updated_at: data.timestamp || null
+    });
 
     // Update products cache in-place
     const p = productsCache.find(x => x.id === productId);
     if (p) {
         p.stock_left = stock_left;
         p.in_stock = in_stock;
+        if (data.timestamp) p.stock_updated_at = data.timestamp;
         try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
     } else {
         if (typeof loadProducts === 'function') loadProducts(true);
@@ -7220,8 +7391,14 @@ function logoutAdmin() {
     localStorage.removeItem('lpuquick_admin_token');
     sessionStorage.removeItem('lpuquick_admin_token');
     localStorage.removeItem('lpuquick_admin_profile');
+    localStorage.removeItem('lpuquick_admin_products_cache');
+    localStorage.removeItem('lpuquick_admin_orders_cache');
     adminToken = '';
     currentAdminProfile = null;
+    productsCache = [];
+    ordersCache = [];
+    if (typeof recentStockUpdates !== 'undefined') recentStockUpdates.clear();
+    if (typeof inflightStockMutations !== 'undefined') inflightStockMutations.clear();
     if (realtimeWs) {
         try { realtimeWs.close(); } catch (e) { }
     }

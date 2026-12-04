@@ -113,6 +113,9 @@ window.logoutUser = function () {
     if (window.api && typeof window.api.logout === 'function') {
         window.api.logout().catch(() => {});
     }
+    if (window.api && typeof window.api.clearProductsCache === 'function') {
+        window.api.clearProductsCache();
+    }
     try {
         localStorage.removeItem('lpuquick_user');
         localStorage.removeItem('lpuquick_token');
@@ -336,6 +339,9 @@ window.applyAuthenticatedGooglePayload = async function (res) {
         localStorage.setItem('lpuquick_token', res.token);
     }
     localStorage.setItem('lpuquick_last_active', Date.now().toString());
+    if (window.api && typeof window.api.clearProductsCache === 'function') {
+        window.api.clearProductsCache();
+    }
     if (typeof window.refreshUserActivity === 'function') window.refreshUserActivity();
 
     const guestId = localStorage.getItem('lpuquick_guest_cart_id');
@@ -3319,7 +3325,7 @@ function dispatchClientRealtimeEvent(data) {
     if (!data || !data.type) return;
 
     // Deduplication check across dual transports (WebSocket + Supabase broadcast)
-    const sig = `${data.type}:${data.orderId || data.order?.id || data.productId || ''}:${data.status || data.stock_left || ''}`;
+    const sig = `${data.type}:${data.orderId || data.order?.id || data.productId || ''}:${data.status || (data.stock_left !== undefined ? data.stock_left : '')}:${data.product?.version || data.action || data.timestamp || ''}`;
     const now = Date.now();
     const lastSeen = recentClientProcessedPackets.get(sig);
     if (lastSeen && (now - lastSeen < 1200)) {
@@ -3335,6 +3341,10 @@ function dispatchClientRealtimeEvent(data) {
     // 1. Live Inventory & Stock Updates from Admin
     if (data.type === 'INVENTORY_UPDATE') {
         handleLiveInventoryChange(data);
+    }
+    // 1b. Live Product Catalog Updates (Name, Price, MRP, Description, Image, Category, Create, Delete)
+    else if (data.type === 'CATALOG_UPDATE') {
+        handleLiveCatalogChange(data);
     }
     // 2. Live Order Status Updates from Admin
     else if (data.type === 'STATUS_UPDATE' || data.type === 'ORDER_STATUS_UPDATE') {
@@ -3506,7 +3516,7 @@ async function initClientSupabaseRealtime() {
         clientSupabaseChannel = clientSupabaseClient.channel('lpuquick_global_realtime');
 
         const events = [
-            'INVENTORY_UPDATE', 'STATUS_UPDATE', 'ORDER_STATUS_UPDATE', 'NEW_ORDER',
+            'INVENTORY_UPDATE', 'CATALOG_UPDATE', 'STATUS_UPDATE', 'ORDER_STATUS_UPDATE', 'NEW_ORDER',
             'ORDER_DELETED', 'CLIENT_LOCK_UPDATE', 'USER_BLOCKED', 'USER_UNBLOCKED',
             'ADVERTISEMENTS_UPDATED', 'ORDER_CLAIMED', 'HOSTEL_STATUS_CHANGED'
         ];
@@ -3714,8 +3724,14 @@ function handleLiveInventoryChange(data) {
 
     const isOut = !in_stock || stock_left <= 0;
 
-    // 0. Update authoritative in-memory product cache immediately
-    if (window.__cachedProducts) {
+    // 0. Update authoritative in-memory product cache immediately (including homeFeedCache & productsMemoryCache)
+    if (window.api && typeof window.api.patchCachedProduct === 'function') {
+        window.api.patchCachedProduct(productId, {
+            stock_left: stock_left,
+            in_stock: Boolean(in_stock && stock_left > 0),
+            ...(data.timestamp ? { stock_updated_at: data.timestamp } : {})
+        });
+    } else if (window.__cachedProducts) {
         let cached = window.__cachedProducts.get(productId);
         if (cached) {
             cached.stock_left = stock_left;
@@ -3809,6 +3825,64 @@ function handleLiveInventoryChange(data) {
             bt.style.display = 'inline-block';
         } else {
             bt.style.display = 'none';
+        }
+    });
+}
+
+// Live Product Catalog Sync (Name, Price, MRP, Description, Image, Category, Create, Delete)
+function handleLiveCatalogChange(data) {
+    if (!data || !data.productId) return;
+
+    // Respect dark-store hostel isolation when event targets a specific hostel
+    if (data.hostel_id && String(data.hostel_id).toUpperCase() !== 'ALL') {
+        const clientHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        const normClient = clientHostel.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const normData = String(data.hostel_id).toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (normClient !== normData && !data.product?.is_campus_baseline) {
+            return;
+        }
+    }
+
+    if (window.api && typeof window.api.clearProductsCache === 'function') {
+        window.api.clearProductsCache();
+    }
+
+    const modalEl = document.getElementById('product-modal');
+    if (modalEl && modalEl.dataset.productId === data.productId) {
+        if (data.action === 'delete') {
+            modalEl.remove();
+            showClientToast('This item was removed from the store.', 'info', 'info');
+        } else if (typeof window.openProductModal === 'function') {
+            window.openProductModal(data.productId);
+        }
+    }
+
+    const hash = window.location.hash || '#/';
+    const isBrowsingCatalog = !hash || hash === '#/' || hash === '#/home' || hash.includes('categories');
+    const activeTag = document.activeElement?.tagName;
+    const isTypingSearch = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
+
+    if (isBrowsingCatalog && !isTypingSearch && typeof window.renderPage === 'function') {
+        if (window.__catalogRerenderTimer) clearTimeout(window.__catalogRerenderTimer);
+        window.__catalogRerenderTimer = setTimeout(() => {
+            window.renderPage();
+        }, 120);
+    } else if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('lpuquick:catalog-refreshed', { detail: data }));
+    }
+}
+
+if (typeof window !== 'undefined' && !window.__homeCatalogRefreshListenerBound) {
+    window.__homeCatalogRefreshListenerBound = true;
+    window.addEventListener('lpuquick:catalog-refreshed', () => {
+        const hash = window.location.hash || '#/';
+        const activeTag = document.activeElement?.tagName;
+        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
+        if (!isTyping && (!hash || hash === '#/' || hash === '#/home') && typeof window.renderPage === 'function') {
+            if (window.__catalogRerenderTimer) clearTimeout(window.__catalogRerenderTimer);
+            window.__catalogRerenderTimer = setTimeout(() => {
+                window.renderPage();
+            }, 120);
         }
     });
 }

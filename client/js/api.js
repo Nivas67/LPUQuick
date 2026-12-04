@@ -4,19 +4,28 @@ const API_BASE = (typeof window !== 'undefined' && window.location && window.loc
 const searchCache = new Map();
 let categoriesCache = null;
 let categoriesCacheTime = 0;
+let categoriesCacheHostel = null;
 let homeFeedCache = null;
 let homeFeedCacheTime = 0;
 let homeFeedCacheUserId = null;
 
 window.__cachedProducts = window.__cachedProducts || new Map();
 
-function indexProducts(items) {
+function indexProducts(items, markFullCatalog = false) {
     if (!Array.isArray(items)) return;
     items.forEach(p => {
         if (p && p.id) {
             window.__cachedProducts.set(p.id, p);
         }
     });
+    if (markFullCatalog && items.length > 0) {
+        window.__fullCatalogIndexed = true;
+    }
+}
+
+function getCatalogSignature(items) {
+    if (!Array.isArray(items)) return '';
+    return items.map(p => `${p.id}:${p.name}:${p.price}:${p.mrp}:${p.stock_left}:${p.in_stock}:${p.version || 1}:${p.deleted ? 1 : 0}`).join('|');
 }
 
 window.__pendingCartSync = window.__pendingCartSync || {};
@@ -434,8 +443,8 @@ const api = {
         const now = Date.now();
         const homeCacheKey = `${uid}:${targetHostel}`;
 
-        // 1. Instant 0ms Memory Cache if fresh (< 45s)
-        if (homeFeedCache && (now - homeFeedCacheTime < 45000)) {
+        // 1. Instant 0ms Memory Cache only if same user+hostel key AND fresh (< 15s)
+        if (homeFeedCache && homeFeedCacheUserId === homeCacheKey && (now - homeFeedCacheTime < 15000)) {
             return homeFeedCache;
         }
 
@@ -445,7 +454,8 @@ const api = {
             try {
                 const res = await fetch(`${API_BASE}/home/user-buy-again?userId=${encodeURIComponent(uid)}`, {
                     headers: getCustomerAuthHeaders(),
-                    credentials: 'same-origin'
+                    credentials: 'same-origin',
+                    cache: 'no-store'
                 });
                 const personal = await res.json();
                 if (personal && personal.success && Array.isArray(personal.buy_again) && personal.buy_again.length > 0) {
@@ -456,9 +466,10 @@ const api = {
             return feedData;
         };
 
-        // 2. If stale cache exists, return it immediately (0ms) and revalidate silently in background
-        if (homeFeedCache) {
-            fetch(url)
+        // 2. If stale cache for the SAME hostel/user exists, return immediately (0ms) and revalidate in background
+        if (homeFeedCache && homeFeedCacheUserId === homeCacheKey) {
+            const prevSig = getCatalogSignature(homeFeedCache.all_products);
+            fetch(`${url}&_t=${Date.now()}`, { cache: 'no-store' })
                 .then(res => res.json())
                 .then(async data => {
                     if (data) {
@@ -472,20 +483,26 @@ const api = {
                         indexProducts(data.dormBeverages);
                         indexProducts(data.buy_again);
                         if (Array.isArray(data.all_products) && data.all_products.length > 0) {
-                            indexProducts(data.all_products);
-                            productsMemoryCache.set('__all__', { products: data.all_products });
-                            productsMemoryCacheTime.set('__all__', Date.now());
+                            indexProducts(data.all_products, true);
+                            productsMemoryCache.set(`${targetHostel}:__all__`, { products: data.all_products });
+                            productsMemoryCacheTime.set(`${targetHostel}:__all__`, Date.now());
                         }
                         homeFeedCache = data;
                         homeFeedCacheTime = Date.now();
                         homeFeedCacheUserId = homeCacheKey;
+                        const nextSig = getCatalogSignature(data.all_products);
+                        if (nextSig !== prevSig && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                            window.dispatchEvent(new CustomEvent('lpuquick:catalog-refreshed', {
+                                detail: { hostelId: targetHostel, products: data.all_products }
+                            }));
+                        }
                     }
                 })
                 .catch(() => {});
             return homeFeedCache;
         }
 
-        const res = await fetch(url);
+        const res = await fetch(`${url}&_t=${Date.now()}`, { cache: 'no-store' });
         const data = await res.json();
         
         // Index all loaded products for instant modal & search lookups
@@ -499,9 +516,9 @@ const api = {
             indexProducts(data.dormBeverages);
             indexProducts(data.buy_again);
             if (Array.isArray(data.all_products) && data.all_products.length > 0) {
-                indexProducts(data.all_products);
-                productsMemoryCache.set('__all__', { products: data.all_products });
-                productsMemoryCacheTime.set('__all__', Date.now());
+                indexProducts(data.all_products, true);
+                productsMemoryCache.set(`${targetHostel}:__all__`, { products: data.all_products });
+                productsMemoryCacheTime.set(`${targetHostel}:__all__`, Date.now());
             }
             homeFeedCache = data;
             homeFeedCacheTime = Date.now();
@@ -518,15 +535,17 @@ const api = {
         return data;
     },
 
-    // Search with 0ms In-Memory Fast-Path + 60s Query Cache
-    async searchProducts(query) {
+    // Search with 0ms In-Memory Fast-Path + Hostel-Aware API Fallback
+    async searchProducts(query, hostelId = null) {
         const q = (query || '').trim().toLowerCase();
         if (!q) return { results: [], suggestions: [] };
+        const targetHostel = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
 
-        // Fast-path: Search local memory cache instantly
-        if (window.__cachedProducts && window.__cachedProducts.size > 0) {
+        // Fast-path: Search local memory cache only when full catalog is indexed
+        if (window.__fullCatalogIndexed && window.__cachedProducts && window.__cachedProducts.size > 0) {
             const localMatches = [];
             for (const product of window.__cachedProducts.values()) {
+                if (product.deleted) continue;
                 const name = (product.name || '').toLowerCase();
                 const cat = (product.category || '').toLowerCase();
                 const brand = (product.brand || '').toLowerCase();
@@ -544,67 +563,74 @@ const api = {
             }
         }
 
-        const cached = searchCache.get(q);
-        if (cached && (Date.now() - cached.time < 60000)) {
+        const searchKey = `${targetHostel}:${q}`;
+        const cached = searchCache.get(searchKey);
+        if (cached && (Date.now() - cached.time < 15000)) {
             return cached.data;
         }
 
-        const res = await fetch(`${API_BASE}/search?q=${encodeURIComponent(q)}`);
+        const res = await fetch(`${API_BASE}/search?q=${encodeURIComponent(q)}&hostel_id=${encodeURIComponent(targetHostel)}&_t=${Date.now()}`, { cache: 'no-store' });
         const data = await res.json();
         if (data && Array.isArray(data.results)) {
             indexProducts(data.results);
         }
-        searchCache.set(q, { time: Date.now(), data });
+        searchCache.set(searchKey, { time: Date.now(), data });
         if (searchCache.size > 50) {
             searchCache.delete(searchCache.keys().next().value);
         }
         return data;
     },
 
-    // Products List with 0ms SWR Memory Cache (Zero-lag navigation across catalog)
-    async getProducts(category = null, hostelId = null) {
+    // Products List with Hostel-Isolated SWR Memory Cache
+    async getProducts(category = null, hostelId = null, force = false) {
         const targetHostel = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         const cacheKey = `${targetHostel}:${category || '__all__'}`;
         const now = Date.now();
-        const cached = productsMemoryCache.get(cacheKey);
-        const cachedTime = productsMemoryCacheTime.get(cacheKey) || 0;
+        const cached = force ? null : productsMemoryCache.get(cacheKey);
+        const cachedTime = force ? 0 : (productsMemoryCacheTime.get(cacheKey) || 0);
 
         const baseParams = new URLSearchParams();
         if (category && category !== 'All' && category !== '__all__') baseParams.set('category', category);
         if (targetHostel) baseParams.set('hostel_id', targetHostel);
-        const url = `${API_BASE}/products?${baseParams.toString()}`;
+        const url = `${API_BASE}/products?${baseParams.toString()}&_t=${Date.now()}`;
 
-        // Return immediately if fresh (< 45s)
-        if (cached && (now - cachedTime < 45000)) {
+        // Return immediately if fresh (< 15s)
+        if (!force && cached && (now - cachedTime < 15000)) {
             return cached;
         }
 
         // If stale cache exists, return it immediately (0ms) and revalidate in background
-        if (cached) {
-            fetch(url)
+        if (!force && cached) {
+            const prevSig = getCatalogSignature(cached.products);
+            fetch(url, { cache: 'no-store' })
                 .then(res => res.json())
                 .then(data => {
                     if (data && Array.isArray(data.products)) {
-                        indexProducts(data.products);
+                        indexProducts(data.products, !category || category === 'All' || category === '__all__');
                         productsMemoryCache.set(cacheKey, data);
                         productsMemoryCacheTime.set(cacheKey, Date.now());
+                        if (getCatalogSignature(data.products) !== prevSig && typeof window !== 'undefined') {
+                            window.dispatchEvent(new CustomEvent('lpuquick:catalog-refreshed', {
+                                detail: { hostelId: targetHostel, products: data.products }
+                            }));
+                        }
                     }
                 })
                 .catch(() => {});
             return cached;
         }
 
-        const res = await fetch(url);
+        const res = await fetch(url, { cache: 'no-store' });
         const data = await res.json();
         if (data && Array.isArray(data.products)) {
-            indexProducts(data.products);
+            indexProducts(data.products, !category || category === 'All' || category === '__all__');
             productsMemoryCache.set(cacheKey, data);
             productsMemoryCacheTime.set(cacheKey, Date.now());
         }
         return data;
     },
-    async fetchProducts(category = null, hostelId = null) {
-        return this.getProducts(category, hostelId);
+    async fetchProducts(category = null, hostelId = null, force = false) {
+        return this.getProducts(category, hostelId, force);
     },
 
     // Single Product Details (0ms in-memory fast path, with force option)
@@ -617,8 +643,7 @@ const api = {
             }
         }
         try {
-            const timeParam = force ? `&_t=${Date.now()}` : '';
-            const res = await fetch(`${API_BASE}/products/${id}?hostel_id=${encodeURIComponent(targetHostel)}${timeParam}`);
+            const res = await fetch(`${API_BASE}/products/${id}?hostel_id=${encodeURIComponent(targetHostel)}&_t=${Date.now()}`, { cache: 'no-store' });
             const data = await res.json();
             if (data && data.product) {
                 indexProducts([data.product]);
@@ -1092,6 +1117,10 @@ const api = {
         homeFeedCache = null;
         homeFeedCacheTime = 0;
         homeFeedCacheUserId = null;
+        categoriesCache = null;
+        categoriesCacheTime = 0;
+        categoriesCacheHostel = null;
+        window.__fullCatalogIndexed = false;
         if (productsMemoryCache && typeof productsMemoryCache.clear === 'function') {
             productsMemoryCache.clear();
         }
@@ -1103,6 +1132,36 @@ const api = {
         }
         if (window.__cachedProducts && typeof window.__cachedProducts.clear === 'function') {
             window.__cachedProducts.clear();
+        }
+        if (typeof caches !== 'undefined' && caches.delete) {
+            caches.delete('lpuquick-api-cache-v2').catch(() => {});
+            caches.delete('lpuquick-api-cache-v3').catch(() => {});
+        }
+    },
+
+    patchCachedProduct(productId, patch = {}) {
+        if (!productId || !patch) return;
+        if (window.__cachedProducts && window.__cachedProducts.has(productId)) {
+            window.__cachedProducts.set(productId, { ...window.__cachedProducts.get(productId), ...patch });
+        }
+        if (homeFeedCache) {
+            ['all_products', 'deals', 'bestSellers', 'recommended', 'quickBreakfast', 'midnightSnacks', 'studyEssentials', 'dormBeverages', 'buy_again', 'default_buy_again'].forEach(listKey => {
+                if (Array.isArray(homeFeedCache[listKey])) {
+                    homeFeedCache[listKey] = homeFeedCache[listKey].map(item =>
+                        item && item.id === productId ? { ...item, ...patch } : item
+                    );
+                }
+            });
+        }
+        if (productsMemoryCache) {
+            for (const [key, val] of productsMemoryCache.entries()) {
+                if (val && Array.isArray(val.products)) {
+                    val.products = val.products.map(item =>
+                        item && item.id === productId ? { ...item, ...patch } : item
+                    );
+                    productsMemoryCache.set(key, val);
+                }
+            }
         }
     },
 
@@ -1247,18 +1306,21 @@ const api = {
         return res.json();
     },
 
-    // Categories with 60s memory caching
-    async getCategories() {
-        if (categoriesCache && (Date.now() - categoriesCacheTime < 60000)) {
+    // Categories with 15s hostel-isolated memory caching
+    async getCategories(hostelId = null, force = false) {
+        const targetHostel = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        if (!force && categoriesCache && categoriesCacheHostel === targetHostel && (Date.now() - categoriesCacheTime < 15000)) {
             return categoriesCache;
         }
-        const res = await fetch(`${API_BASE}/categories`);
+        const res = await fetch(`${API_BASE}/categories?hostel_id=${encodeURIComponent(targetHostel)}&_t=${Date.now()}`, { cache: 'no-store' });
         categoriesCache = await res.json();
         categoriesCacheTime = Date.now();
+        categoriesCacheHostel = targetHostel;
         return categoriesCache;
     },
-    async getCategoryProducts(name) {
-        const res = await fetch(`${API_BASE}/categories/${encodeURIComponent(name)}`);
+    async getCategoryProducts(name, hostelId = null) {
+        const targetHostel = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        const res = await fetch(`${API_BASE}/categories/${encodeURIComponent(name)}?hostel_id=${encodeURIComponent(targetHostel)}&_t=${Date.now()}`, { cache: 'no-store' });
         return res.json();
     },
 

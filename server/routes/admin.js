@@ -1899,7 +1899,9 @@ router.get('/hostel-overview', requireRole('owner'), async (req, res) => {
                 const hostelInv = await supabaseDb.inventory.getHostelInventory(hId);
                 allProducts.forEach(prod => {
                     const customStock = hostelInv[prod.id];
-                    const stock = customStock !== undefined ? Number(customStock) : (Number(prod.stock_left) || 0);
+                    const stock = customStock !== undefined
+                        ? (typeof customStock === 'object' ? (customStock.deleted ? 0 : (Number(customStock.stock_left) || 0)) : (Number(customStock) || 0))
+                        : (Number(prod.stock_left) || 0);
                     totalHostelProducts++;
                     if (stock <= 0) {
                         outOfStockCount++;

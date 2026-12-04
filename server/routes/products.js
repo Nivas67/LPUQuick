@@ -41,6 +41,170 @@ function isAdminToken(tokenString) {
 const { getSupabaseClient } = require('../supabase');
 const { validateBase64Image, sanitizeFileName } = require('../services/securityService');
 
+function normalizeHostelCode(hostelId) {
+    if (supabaseDb.products && typeof supabaseDb.products._normalizeHostelCode === 'function') {
+        return supabaseDb.products._normalizeHostelCode(hostelId);
+    }
+    if (!hostelId || hostelId === 'all' || hostelId === 'ALL') return 'BH-13';
+    const str = String(hostelId).trim().toUpperCase();
+    const match = str.match(/^(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i) || str.match(/(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i);
+    if (match) return `${match[1].toUpperCase()}-${match[2]}`;
+    return str === 'CAMPUS' ? 'BH-13' : str.replace(/\s+/g, '-');
+}
+
+function isOwnerAdminUser(adminUser) {
+    return Boolean(
+        adminUser &&
+        (
+            adminUser.is_owner ||
+            adminUser.id === 'nivas_naidu_ad' ||
+            adminUser.role === 'owner' ||
+            (Array.isArray(adminUser.roles) && adminUser.roles.includes('owner'))
+        )
+    );
+}
+
+async function resolveAssignedHostelsForAdmin(verifiedAdmin) {
+    let cached = staffUserCache && staffUserCache.get(verifiedAdmin.sub);
+    let user = cached?.user || cached || (KNOWN_STAFF_FALLBACKS && KNOWN_STAFF_FALLBACKS[verifiedAdmin.sub]);
+    if (!user) {
+        try {
+            user = await supabaseDb.users.getUserById(verifiedAdmin.sub);
+            if (user && staffUserCache) staffUserCache.set(user.id, { user, cachedAt: Date.now() });
+        } catch (e) {}
+    }
+
+    let assignedHostels = (user?.assigned_hostels && Array.isArray(user.assigned_hostels) && user.assigned_hostels.length > 0)
+        ? [...user.assigned_hostels]
+        : (user?.assigned_hostel_id ? [user.assigned_hostel_id] : []);
+
+    if (user?.dob && typeof user.dob === 'string' && user.dob.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(user.dob);
+            if (Array.isArray(parsed.assigned_hostels) && parsed.assigned_hostels.length > 0) {
+                assignedHostels = [...parsed.assigned_hostels];
+            } else if (parsed.assigned_hostel_id && !assignedHostels.includes(parsed.assigned_hostel_id)) {
+                assignedHostels.push(parsed.assigned_hostel_id);
+            }
+        } catch (e) {}
+    }
+
+    if (user?.assigned_hostel_id && !assignedHostels.includes(user.assigned_hostel_id)) {
+        assignedHostels.unshift(user.assigned_hostel_id);
+    }
+
+    const normalizedList = Array.from(new Set(assignedHostels.map(h => normalizeHostelCode(h)).filter(Boolean)));
+    const normSet = new Set(normalizedList.map(h => h.toUpperCase().replace(/[^A-Z0-9]/g, '')));
+    return { user, assignedHostels: normalizedList, normSet };
+}
+
+function resolveTargetHostelForMutation(req, explicitHostel = null) {
+    const isOwner = isOwnerAdminUser(req.admin);
+    const rawHostel = explicitHostel !== null && explicitHostel !== undefined ? String(explicitHostel).trim() : '';
+
+    if (isOwner) {
+        if (rawHostel && rawHostel.toUpperCase() === 'ALL') {
+            return { allowed: true, isOwner: true, targetHostel: 'BH-13' };
+        }
+        return { allowed: true, isOwner: true, targetHostel: normalizeHostelCode(rawHostel || 'BH-13') };
+    }
+
+    if (rawHostel) {
+        if (rawHostel.toUpperCase() === 'ALL' || (req.admin?.canAccessHostel && !req.admin.canAccessHostel(rawHostel))) {
+            return {
+                allowed: false,
+                status: 403,
+                code: 'FORBIDDEN',
+                error: 'Forbidden: You only have access to manage products in your assigned hostels.'
+            };
+        }
+        return { allowed: true, isOwner: false, targetHostel: normalizeHostelCode(rawHostel) };
+    }
+
+    const fallbackHostel = req.admin?.assigned_hostel_id || (Array.isArray(req.admin?.assigned_hostels) && req.admin.assigned_hostels[0]) || null;
+    if (!fallbackHostel) {
+        return {
+            allowed: false,
+            status: 403,
+            code: 'FORBIDDEN',
+            error: 'Forbidden: No assigned hostel found for store manager.'
+        };
+    }
+    return { allowed: true, isOwner: false, targetHostel: normalizeHostelCode(fallbackHostel) };
+}
+
+function analyzeProductOwnership(existing, targetHostel) {
+    const originRaw = existing?.origin_hostel || existing?.hostel_id || 'BH-13';
+    const originNorm = String(originRaw).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const targetNorm = normalizeHostelCode(targetHostel).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const isCampusBaseline = Boolean(existing?.is_campus_baseline) || originNorm === 'BH13' || originNorm === 'ALL' || originNorm === 'CAMPUS';
+
+    let isSharedSibling = false;
+    try {
+        const hostelGroupService = require('../services/hostelGroupService');
+        const siblings = hostelGroupService.getSiblingHostels(targetHostel);
+        isSharedSibling = siblings.some(s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '') === originNorm);
+    } catch (e) {}
+
+    const isCustomForThisHostel = !isCampusBaseline && (originNorm === targetNorm || isSharedSibling);
+    const belongsToOtherHostel = !isCampusBaseline && !isCustomForThisHostel;
+    return { isCampusBaseline, isCustomForThisHostel, belongsToOtherHostel, originRaw };
+}
+
+function findUnauthorizedCatalogDiffs(existing, bodyUpdates) {
+    const diffs = [];
+    const checkStr = (field, nextVal, currVal) => {
+        if (nextVal !== undefined && String(nextVal).trim() !== String(currVal || '').trim()) {
+            diffs.push(field);
+        }
+    };
+    const checkNum = (field, nextVal, currVal) => {
+        if (nextVal !== undefined && nextVal !== '' && Number(nextVal) !== Number(currVal || 0)) {
+            diffs.push(field);
+        }
+    };
+    checkStr('name', bodyUpdates.name, existing.name);
+    checkStr('category', bodyUpdates.category, existing.category);
+    checkStr('subcategory', bodyUpdates.subcategory, existing.subcategory);
+    checkNum('price', bodyUpdates.price, existing.price);
+    checkNum('mrp', bodyUpdates.mrp, existing.mrp);
+    checkNum('cost_price', bodyUpdates.cost_price !== undefined ? bodyUpdates.cost_price : bodyUpdates.cost, existing.cost_price);
+    checkStr('unit', bodyUpdates.unit, existing.unit);
+    checkStr('size', bodyUpdates.size, existing.size);
+    checkStr('description', bodyUpdates.description, existing.description || existing.size);
+    checkStr('image_url', bodyUpdates.image_url, existing.image_url);
+    checkStr('image_alt', bodyUpdates.image_alt, existing.image_alt);
+    checkStr('tags', bodyUpdates.tags, existing.tags);
+    if (bodyUpdates.bestseller !== undefined && Boolean(bodyUpdates.bestseller) !== Boolean(existing.bestseller)) diffs.push('bestseller');
+    if (bodyUpdates.is_new !== undefined && Boolean(bodyUpdates.is_new) !== Boolean(existing.is_new)) diffs.push('is_new');
+    return diffs;
+}
+
+function invalidateAllProductCaches() {
+    cache.invalidateProducts();
+    cache.clearByPrefix('home:');
+    cache.clearByPrefix('products:');
+    cache.clearByPrefix('categories:');
+    cache.clearByPrefix('search:');
+    cache.clearByPrefix('inventory:');
+}
+
+function broadcastSiblingInventory(productId, stockLeft, inStock, targetHostel) {
+    if (typeof broadcastInventoryUpdate !== 'function') return;
+    try {
+        const hostelGroupService = require('../services/hostelGroupService');
+        const siblings = hostelGroupService.getSiblingHostels(targetHostel);
+        for (const sib of siblings) {
+            broadcastInventoryUpdate(productId, stockLeft, inStock, sib);
+        }
+    } catch (e) {
+        broadcastInventoryUpdate(productId, stockLeft, inStock, targetHostel);
+    }
+    if (normalizeHostelCode(targetHostel) === 'BH-13') {
+        broadcastInventoryUpdate(productId, stockLeft, inStock, 'ALL');
+    }
+}
+
 /**
  * Uploads a base64 image data URL directly to Supabase Object Storage ('products' bucket)
  * and returns the permanent public CDN URL. Validates magic bytes, mime type, and 5MB max size.
@@ -51,7 +215,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
 
     const validation = validateBase64Image(base64Data);
     if (!validation.valid) {
-        throw new Error(validation.error);
+        const err = new Error(validation.error);
+        err.status = 400;
+        throw err;
     }
 
     const { buffer, mimeType, ext } = validation;
@@ -75,7 +241,12 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
     }
 
     const supabase = getSupabaseClient();
-    if (!supabase) return `/uploads/${cleanFileName}`;
+    if (!supabase) {
+        if (process.env.VERCEL) {
+            throw new Error('Cloud storage unavailable for image upload.');
+        }
+        return `/uploads/${cleanFileName}`;
+    }
 
     try {
         await supabase.storage.createBucket('products', { public: true, fileSizeLimit: 5242880 });
@@ -90,6 +261,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
 
     if (uploadErr) {
         console.warn('[Supabase Storage Upload Notice]:', uploadErr.message);
+        if (process.env.VERCEL) {
+            throw new Error(`Cloud image upload failed: ${uploadErr.message}`);
+        }
         return `/uploads/${cleanFileName}`;
     }
 
@@ -102,7 +276,7 @@ router.post('/admin/upload-image', requireAdmin, async (req, res) => {
     try {
         const { image_data, filename } = req.body;
         if (!image_data) {
-            return res.status(400).json({ error: 'Image data is required' });
+            return res.status(400).json({ success: false, error: 'Image data is required' });
         }
 
         if (image_data.startsWith('data:image/')) {
@@ -119,15 +293,18 @@ router.post('/admin/upload-image', requireAdmin, async (req, res) => {
         return res.json({ success: true, image_url: image_data });
     } catch (err) {
         console.error('[Upload Image Error]:', err.message);
-        res.status(500).json({ error: 'Failed to upload image. Please try again.' });
+        res.status(err.status || 500).json({ success: false, error: err.message || 'Failed to upload image. Please try again.' });
     }
 });
 
 // POST /api/products/admin/invalidate-cache (Admin manual refresh cache burst)
-router.post('/admin/invalidate-cache', requireAdmin, (req, res) => {
-    cache.invalidateProducts();
+router.post('/admin/invalidate-cache', requireAdmin, async (req, res) => {
+    invalidateAllProductCaches();
     if (supabaseDb.inventory && supabaseDb.inventory._memoryHostelInventory) {
         supabaseDb.inventory._memoryHostelInventory.clear();
+    }
+    if (supabaseDb.products && typeof supabaseDb.products.bumpCatalogVersion === 'function') {
+        await supabaseDb.products.bumpCatalogVersion().catch(() => {});
     }
     res.json({ success: true, message: 'Products and inventory cache cleared' });
 });
@@ -137,20 +314,33 @@ router.get('/:id', async (req, res) => {
     const { id } = req.params;
     try {
         const hostelId = req.query.hostel_id || req.query.hostel;
-        const cleanHostel = (hostelId && hostelId !== 'all' && hostelId !== 'ALL') ? String(hostelId).trim().toUpperCase() : null;
+        const cleanHostel = (hostelId && hostelId !== 'all' && hostelId !== 'ALL') ? normalizeHostelCode(hostelId) : null;
 
         const authHeader = req.headers['x-admin-token'] || req.headers.authorization || '';
-        const isOwner = isPlatformOwnerToken(authHeader);
-        const isAdmin = isAdminToken(authHeader);
-        const forceFresh = req.query.force === 'true' || Boolean(req.query._t) || isAdmin;
+        const adminTokenStr = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
+        const verifiedAdmin = adminTokenStr ? verifyAdminToken(adminTokenStr) : null;
+        const isOwner = isPlatformOwnerToken(authHeader) || isOwnerAdminUser(verifiedAdmin);
+        const isAdmin = Boolean(verifiedAdmin) || isAdminToken(authHeader);
 
+        // Enforce hostel read isolation for authenticated non-owner admins
+        if (verifiedAdmin && !isOwner) {
+            const { normSet } = await resolveAssignedHostelsForAdmin(verifiedAdmin);
+            if (cleanHostel) {
+                const normReq = cleanHostel.toUpperCase().replace(/[^A-Z0-9]/g, '');
+                if (!normSet.has(normReq)) {
+                    return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You do not have access to view products for this hostel.' });
+                }
+            }
+        }
+
+        const forceFresh = req.query.force === 'true' || Boolean(req.query._t) || isAdmin;
         const cacheKey = `products:detail:${id}:${cleanHostel || 'all'}`;
         if (forceFresh) {
             cache.delete(cacheKey);
         }
 
         const details = await cache.wrap(cacheKey, async () => {
-            const product = await supabaseDb.products.getById(id, cleanHostel);
+            const product = await supabaseDb.products.getById(id, cleanHostel, forceFresh);
             if (!product) return null;
 
             return {
@@ -171,6 +361,20 @@ router.get('/:id', async (req, res) => {
 
         if (!details) {
             return res.status(404).json({ error: 'Product not found' });
+        }
+
+        if (verifiedAdmin && !isOwner && !details.is_campus_baseline) {
+            const { normSet } = await resolveAssignedHostelsForAdmin(verifiedAdmin);
+            const originNorm = normalizeHostelCode(details.origin_hostel || 'BH-13').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const checkHostel = cleanHostel || Array.from(normSet)[0] || '';
+            let isSibling = false;
+            try {
+                const hostelGroupService = require('../services/hostelGroupService');
+                isSibling = checkHostel ? hostelGroupService.getSiblingHostels(checkHostel).some(s => normalizeHostelCode(s).replace(/[^A-Z0-9]/g, '') === originNorm) : false;
+            } catch (e) {}
+            if (!normSet.has(originNorm) && !isSibling) {
+                return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: This product belongs to another hostel store.' });
+            }
         }
 
         // Security: Verified Admins (Owner & Store Managers) can view cost to estimate profits.
@@ -203,53 +407,32 @@ router.get('/', async (req, res) => {
         let hostelId = req.query.hostel_id || req.query.hostel || '';
         let isNonOwnerAdmin = false;
         let nonOwnerNormSet = null;
+        let nonOwnerAssignedList = [];
         
-        const isOwnerAdmin = verifiedAdmin && (
-            verifiedAdmin.role === 'owner' ||
-            verifiedAdmin.is_owner ||
-            verifiedAdmin.sub === 'nivas_naidu_ad' ||
-            (Array.isArray(verifiedAdmin.roles) && verifiedAdmin.roles.includes('owner'))
-        );
+        const isOwnerAdmin = isOwnerAdminUser(verifiedAdmin);
 
-        // If an authenticated admin has assigned hostel(s) (Store Manager / Staff), strictly scope to their assigned hostel
+        // If an authenticated admin has assigned hostel(s) (Store Manager / Staff), strictly scope to their assigned hostel(s)
         if (verifiedAdmin && !isOwnerAdmin) {
             isNonOwnerAdmin = true;
-            let cached = staffUserCache && staffUserCache.get(verifiedAdmin.sub);
-            let user = cached?.user || cached || (KNOWN_STAFF_FALLBACKS && KNOWN_STAFF_FALLBACKS[verifiedAdmin.sub]);
-            if (!user) {
-                try {
-                    user = await supabaseDb.users.getUserById(verifiedAdmin.sub);
-                    if (user) staffUserCache.set(user.id, { user, cachedAt: Date.now() });
-                } catch (e) {}
-            }
-            let assignedHostels = (user?.assigned_hostels && Array.isArray(user.assigned_hostels) && user.assigned_hostels.length > 0)
-                ? [...user.assigned_hostels]
-                : (user?.assigned_hostel_id ? [user.assigned_hostel_id] : []);
-            if (user?.dob && typeof user.dob === 'string' && user.dob.startsWith('{')) {
-                try {
-                    const parsed = JSON.parse(user.dob);
-                    if (Array.isArray(parsed.assigned_hostels) && parsed.assigned_hostels.length > 0) {
-                        assignedHostels = [...parsed.assigned_hostels];
-                    } else if (parsed.assigned_hostel_id && !assignedHostels.includes(parsed.assigned_hostel_id)) {
-                        assignedHostels.push(parsed.assigned_hostel_id);
-                    }
-                } catch(e) {}
-            }
-            if (user?.assigned_hostel_id && !assignedHostels.includes(user.assigned_hostel_id)) {
-                assignedHostels.unshift(user.assigned_hostel_id);
-            }
-
-            nonOwnerNormSet = new Set(assignedHostels.map(h => (h || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')));
+            const resolved = await resolveAssignedHostelsForAdmin(verifiedAdmin);
+            nonOwnerAssignedList = resolved.assignedHostels;
+            nonOwnerNormSet = resolved.normSet;
 
             const reqHostel = (req.query.hostel_id || req.query.hostel || '').trim().toUpperCase();
             if (reqHostel && reqHostel !== 'ALL' && reqHostel !== 'all') {
-                const normReq = reqHostel.replace(/[^A-Z0-9]/g, '');
+                const normHostel = normalizeHostelCode(reqHostel);
+                const normReq = normHostel.toUpperCase().replace(/[^A-Z0-9]/g, '');
                 if (!nonOwnerNormSet.has(normReq)) {
                     return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You do not have access to view or manage products for this hostel.' });
                 }
-                hostelId = reqHostel;
+                hostelId = normHostel;
+            } else if (nonOwnerAssignedList.length >= 1) {
+                // Scope baseline stock strictly to the manager's primary assigned hostel rather than leaking BH-13 stock
+                hostelId = reqHostel === 'ALL' && nonOwnerAssignedList.length > 1
+                    ? 'ALL'
+                    : nonOwnerAssignedList[0];
             } else {
-                hostelId = assignedHostels.length === 1 ? assignedHostels[0] : (reqHostel || 'ALL');
+                return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: No hostel assigned to your admin account.' });
             }
         }
 
@@ -257,13 +440,21 @@ router.get('/', async (req, res) => {
         const category = req.query.category || '';
         const subcategory = req.query.subcategory || '';
         const sort = req.query.sort || '';
-        const forceFresh = req.query.force === 'true' || isAdmin || includeInactive;
+        const forceFresh = req.query.force === 'true' || isAdmin || includeInactive || Boolean(req.query._t);
 
-        if (!isAdmin && !includeInactive && !forceFresh) {
-            res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=120');
-        } else {
-            res.setHeader('Cache-Control', 'no-cache, no-store');
+        // Never cache live catalog behind Edge CDN for stale durations; ensure immediate update propagation
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+
+        if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+            await supabaseDb.products.ensureFreshCache(forceFresh);
         }
+
+        const effectiveQueryHostel = (isNonOwnerAdmin && hostelId === 'ALL' && nonOwnerAssignedList.length > 0)
+            ? nonOwnerAssignedList[0]
+            : hostelId;
+
         const cacheKey = isNonOwnerAdmin
             ? `products:list:user_${verifiedAdmin.sub}:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`
             : `products:list:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`;
@@ -276,7 +467,7 @@ router.get('/', async (req, res) => {
             let products = null;
             let dbUnavailable = false;
             try {
-                const queryPromise = supabaseDb.products.getAll({ hostel_id: hostelId, includeInactive, category, subcategory, sort, force: forceFresh });
+                const queryPromise = supabaseDb.products.getAll({ hostel_id: effectiveQueryHostel, includeInactive, category, subcategory, sort, force: forceFresh });
                 products = await Promise.race([
                     queryPromise,
                     new Promise((_, reject) => setTimeout(() => reject(new Error('DATABASE_TIMEOUT')), 10000))
@@ -291,7 +482,7 @@ router.get('/', async (req, res) => {
             }
 
             return { products: null, dbUnavailable: true, isFallback: false };
-        }, forceFresh ? 0 : 300000);
+        }, forceFresh ? 0 : 15000);
 
         if (!payload || payload.dbUnavailable || !Array.isArray(payload.products)) {
             cache.delete(cacheKey);
@@ -311,7 +502,7 @@ router.get('/', async (req, res) => {
         // Security: Verified Admins (Owner & Store Managers) can view cost to estimate profits.
         // Public storefront customers MUST NOT see admin cost or profit margins
         const authHeader = req.headers['x-admin-token'] || req.headers.authorization || '';
-        const isOwner = isPlatformOwnerToken(authHeader);
+        const isOwner = isOwnerAdmin || isPlatformOwnerToken(authHeader);
         const canViewCost = isOwner || isAdmin || isAdminToken(authHeader);
 
         // Filter out deleted items for hostel stores and store managers
@@ -320,15 +511,25 @@ router.get('/', async (req, res) => {
             sanitizedList = sanitizedList.filter(p => !p.deleted);
         }
 
-        // Strict non-owner isolation: never expose products or stock from unassigned hostels (e.g. BH-13)
+        // Strict non-owner isolation: never expose custom products from unassigned hostels
         if (isNonOwnerAdmin && nonOwnerNormSet) {
             sanitizedList = sanitizedList.filter(p => {
-                const pHostel = (p.hostel_id || 'BH-13').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-                return nonOwnerNormSet.has(pHostel);
+                const originNorm = normalizeHostelCode(p.origin_hostel || p.hostel_id || 'BH-13').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                const viewHostelNorm = normalizeHostelCode(p.hostel_id || effectiveQueryHostel || 'BH-13').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                if (!nonOwnerNormSet.has(viewHostelNorm)) return false;
+                if (p.is_campus_baseline) return true;
+                if (nonOwnerNormSet.has(originNorm)) return true;
+                try {
+                    const hostelGroupService = require('../services/hostelGroupService');
+                    const sibs = hostelGroupService.getSiblingHostels(viewHostelNorm);
+                    return sibs.some(s => normalizeHostelCode(s).replace(/[^A-Z0-9]/g, '') === originNorm);
+                } catch (e) {
+                    return false;
+                }
             });
             if (hostelId && hostelId !== 'ALL' && hostelId !== 'all') {
-                const normTarget = hostelId.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-                sanitizedList = sanitizedList.filter(p => (p.hostel_id || 'BH-13').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === normTarget);
+                const normTarget = normalizeHostelCode(hostelId).toUpperCase().replace(/[^A-Z0-9]/g, '');
+                sanitizedList = sanitizedList.filter(p => normalizeHostelCode(p.hostel_id || 'BH-13').toUpperCase().replace(/[^A-Z0-9]/g, '') === normTarget);
             }
         }
 
@@ -353,41 +554,43 @@ router.get('/', async (req, res) => {
 router.post('/admin/create', requireAdmin, async (req, res) => {
     const { name, category, subcategory, price, mrp, cost_price, cost, unit, size, image_url, description, tags, bestseller, is_new, stock_left, hostel_id } = req.body;
 
-    if (!name || !category || price === undefined) {
-        return res.status(400).json({ error: 'Name, category, and price are required' });
+    if (!name || !String(name).trim() || !category || !String(category).trim() || price === undefined || price === '') {
+        return res.status(400).json({ success: false, error: 'Name, category, and price are required' });
+    }
+
+    const numericPrice = Number(price);
+    const numericMrp = (mrp !== undefined && mrp !== null && mrp !== '') ? Number(mrp) : numericPrice;
+    const numericCost = Number(cost_price !== undefined ? cost_price : (cost !== undefined ? cost : 0));
+    const numericStock = stock_left !== undefined && stock_left !== '' ? Number(stock_left) : 0;
+
+    if (isNaN(numericPrice) || numericPrice < 0 || isNaN(numericMrp) || numericMrp < 0 || isNaN(numericCost) || numericCost < 0 || isNaN(numericStock) || numericStock < 0) {
+        return res.status(400).json({ success: false, error: 'Price, MRP, cost, and stock must be valid non-negative numbers.' });
     }
 
     try {
+        const hostelScope = resolveTargetHostelForMutation(req, hostel_id || req.body.hostel || null);
+        if (!hostelScope.allowed) {
+            return res.status(hostelScope.status).json({ success: false, code: hostelScope.code, error: hostelScope.error });
+        }
+        const targetHostel = hostelScope.targetHostel;
+
         let finalImageUrl = image_url;
         if (finalImageUrl && finalImageUrl.startsWith('data:image/')) {
-            finalImageUrl = await uploadBase64ToSupabaseStorage(finalImageUrl, `prod_${name.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`);
+            finalImageUrl = await uploadBase64ToSupabaseStorage(finalImageUrl, `prod_${String(name).replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`);
         }
 
-        const isOwner = Boolean(req.admin && (req.admin.is_owner || req.admin.id === 'nivas_naidu_ad' || (Array.isArray(req.admin.roles) && req.admin.roles.includes('owner')) || req.admin.role === 'owner'));
-        let targetHostel = hostel_id || 'BH-13';
-        if (!isOwner && req.admin) {
-            if (hostel_id && req.admin.canAccessHostel && req.admin.canAccessHostel(hostel_id)) {
-                targetHostel = hostel_id;
-            } else if (req.admin.assigned_hostel_id) {
-                targetHostel = req.admin.assigned_hostel_id;
-            } else if (req.admin.assigned_hostels && req.admin.assigned_hostels.length > 0) {
-                targetHostel = req.admin.assigned_hostels[0];
-            }
-        }
-
-        const normTarget = targetHostel.toUpperCase().replace(/[^A-Z0-9]/g, '');
-        const targetStock = stock_left !== undefined ? Math.max(0, Number(stock_left)) : 0;
+        const targetStock = Math.max(0, Math.floor(numericStock));
         const targetInStock = targetStock > 0;
 
         // When creating a product for targetHostel, pass actual stock and in_stock so tags encode stock:<num>, hostel:<hostel>
         const created = await supabaseDb.products.create({
-            name,
+            name: String(name).trim(),
             hostel_id: targetHostel,
-            category,
-            subcategory,
-            price: Number(price),
-            mrp: mrp ? Number(mrp) : Number(price),
-            cost_price: Number(cost_price !== undefined ? cost_price : (cost !== undefined ? cost : 0)) || 0,
+            category: String(category).trim(),
+            subcategory: subcategory || '',
+            price: numericPrice,
+            mrp: numericMrp,
+            cost_price: numericCost,
             stock_left: targetStock,
             unit,
             size,
@@ -408,17 +611,13 @@ router.post('/admin/create', requireAdmin, async (req, res) => {
             });
         }
 
-        cache.invalidateProducts();
-        cache.clearByPrefix('home:base:');
-        cache.clearByPrefix('products:');
-        if (typeof broadcastInventoryUpdate === 'function') {
-            broadcastInventoryUpdate(created.id, targetStock, targetInStock, targetHostel);
-        }
-        if (typeof broadcastCatalogUpdate === 'function') {
-            broadcastCatalogUpdate(created.id, targetHostel, 'create');
-        }
+        invalidateAllProductCaches();
+        const freshProduct = await supabaseDb.products.getById(created.id, targetHostel, true);
 
-        const freshProduct = await supabaseDb.products.getById(created.id, targetHostel);
+        broadcastSiblingInventory(created.id, targetStock, targetInStock, targetHostel);
+        if (typeof broadcastCatalogUpdate === 'function') {
+            broadcastCatalogUpdate(created.id, targetHostel, 'create', freshProduct || created);
+        }
 
         res.json({
             success: true,
@@ -427,147 +626,199 @@ router.post('/admin/create', requireAdmin, async (req, res) => {
         });
     } catch (err) {
         console.error('[Create Product Error]:', err.message);
-        res.status(500).json({ error: 'Failed to create product.' });
+        res.status(err.status || 500).json({ success: false, error: err.message || 'Failed to create product.' });
     }
 });
 
-// PUT /api/products/admin/update/:id (Edit existing product in Supabase)
+// PUT /api/products/admin/update/:id (Edit existing product in Supabase with optimistic locking)
 router.put('/admin/update/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
         const updateData = { ...req.body };
-        const isOwner = Boolean(req.admin && (req.admin.is_owner || req.admin.id === 'nivas_naidu_ad' || (Array.isArray(req.admin.roles) && req.admin.roles.includes('owner')) || req.admin.role === 'owner'));
-        const assignedHostel = req.admin?.assigned_hostel_id || null;
+        const hostelScope = resolveTargetHostelForMutation(req, updateData.hostel_id || updateData.hostel || null);
+        if (!hostelScope.allowed) {
+            return res.status(hostelScope.status).json({ success: false, code: hostelScope.code, error: hostelScope.error });
+        }
+        const { isOwner, targetHostel } = hostelScope;
 
-        let targetHostel = 'BH-13';
-        if (!isOwner) {
-            const reqHostel = req.body.hostel_id || req.body.hostel;
-            if (reqHostel) {
-                if (req.admin?.canAccessHostel && !req.admin.canAccessHostel(reqHostel)) {
-                    return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You only have access to manage products in your assigned hostels.' });
-                }
-                targetHostel = reqHostel;
-            } else if (assignedHostel) {
-                targetHostel = assignedHostel;
-            } else if (req.admin?.assigned_hostels && req.admin.assigned_hostels.length > 0) {
-                targetHostel = req.admin.assigned_hostels[0];
-            } else {
-                return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: No assigned hostel found for store manager.' });
-            }
-        } else {
-            targetHostel = req.body.hostel_id || req.body.hostel || 'BH-13';
+        const existing = await supabaseDb.products.getById(id, targetHostel, true);
+        if (!existing) {
+            return res.status(404).json({ success: false, code: 'NOT_FOUND', error: 'Product not found.' });
         }
 
-        const normTarget = targetHostel.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const { isCustomForThisHostel, belongsToOtherHostel } = analyzeProductOwnership(existing, targetHostel);
 
-        // Handle image upload if a base64 data URL was supplied
-        if (updateData.image_url && updateData.image_url.startsWith('data:image/')) {
-            updateData.image_url = await uploadBase64ToSupabaseStorage(updateData.image_url, `prod_${id}`);
+        // Strict Hostel Ownership Enforcement on Backend
+        if (!isOwner && belongsToOtherHostel) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                error: `Forbidden: This custom product belongs to ${existing.origin_hostel} and cannot be modified from ${targetHostel}.`
+            });
+        }
+
+        // Validate numeric inputs if provided
+        if (updateData.price !== undefined && (isNaN(Number(updateData.price)) || Number(updateData.price) < 0)) {
+            return res.status(400).json({ success: false, error: 'Price must be a valid non-negative number.' });
+        }
+        if (updateData.mrp !== undefined && updateData.mrp !== '' && (isNaN(Number(updateData.mrp)) || Number(updateData.mrp) < 0)) {
+            return res.status(400).json({ success: false, error: 'MRP must be a valid non-negative number.' });
+        }
+        if (updateData.stock_left !== undefined && (isNaN(Number(updateData.stock_left)) || Number(updateData.stock_left) < 0)) {
+            return res.status(400).json({ success: false, error: 'Stock quantity must be a valid non-negative integer.' });
         }
 
         // Determine stock updates if provided
         let targetStock = undefined;
         let targetInStock = undefined;
         if (updateData.stock_left !== undefined || updateData.in_stock !== undefined) {
-            targetStock = updateData.stock_left !== undefined 
-                ? Math.max(0, Number(updateData.stock_left)) 
-                : (updateData.in_stock ? (existing.stock_left > 0 ? existing.stock_left : 0) : 0);
+            if (updateData.stock_left !== undefined) {
+                targetStock = Math.max(0, Math.floor(Number(updateData.stock_left)));
+            } else {
+                targetStock = updateData.in_stock ? (existing.stock_left > 0 ? existing.stock_left : 0) : 0;
+            }
+            if (updateData.in_stock === true && targetStock <= 0) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'STOCK_REQUIRED',
+                    error: 'Cannot mark product In Stock while stock quantity is 0. Please specify a positive stock count.'
+                });
+            }
             targetInStock = updateData.in_stock !== undefined ? Boolean(updateData.in_stock && targetStock > 0) : targetStock > 0;
         }
 
-        if (!isOwner) {
-            // Store Manager:
-            if (isCustomForThisHostel) {
-                // Store manager completely owns this custom hostel product!
-                // Full editing rights: name, category, subcategory, price, mrp, unit, size, image_url, description, tags, stock
-                const productUpdates = { ...updateData };
-                delete productUpdates.id;
-                delete productUpdates.hostel_id;
-                delete productUpdates.stock_left;
-                delete productUpdates.in_stock;
-                if (Object.keys(productUpdates).length > 0) {
-                    await supabaseDb.products.update(id, productUpdates);
-                }
+        const expectedVersion = updateData.expected_version !== undefined
+            ? updateData.expected_version
+            : (updateData.version !== undefined ? updateData.version : undefined);
+        const hasExpectedStockToken = Object.prototype.hasOwnProperty.call(updateData, 'expected_stock_updated_at')
+            || Object.prototype.hasOwnProperty.call(updateData, 'stock_updated_at');
+        const expectedStockUpdatedAt = Object.prototype.hasOwnProperty.call(updateData, 'expected_stock_updated_at')
+            ? updateData.expected_stock_updated_at
+            : (Object.prototype.hasOwnProperty.call(updateData, 'stock_updated_at') ? updateData.stock_updated_at : undefined);
 
-                if (targetStock !== undefined) {
-                    await supabaseDb.inventory.setProductStock(targetHostel, id, {
-                        stock_left: targetStock,
-                        in_stock: targetInStock,
-                        deleted: false
-                    });
-                }
-            } else {
-                // Baseline product: Store manager can only adjust stock/in_stock in their local store
-                if (targetStock === undefined && targetInStock === undefined) {
-                    return res.status(403).json({ error: 'Forbidden: Only the platform owner can edit global campus product catalog details.' });
-                }
-                await supabaseDb.inventory.setProductStock(targetHostel, id, {
-                    stock_left: targetStock,
-                    in_stock: targetInStock,
-                    deleted: false
-                });
-            }
-
-            cache.invalidateProducts();
-        cache.clearByPrefix('home:base:');
-        cache.clearByPrefix('products:');
-            if (targetStock !== undefined && typeof broadcastInventoryUpdate === 'function') {
-                broadcastInventoryUpdate(id, targetStock, targetInStock, targetHostel);
-            }
-            if (typeof broadcastCatalogUpdate === 'function') {
-                broadcastCatalogUpdate(id, targetHostel, 'update');
-            }
-
-            const fresh = await supabaseDb.products.getById(id, targetHostel);
-            return res.json({
-                success: true,
-                message: `Product updated successfully for ${targetHostel}`,
-                product: fresh || { ...existing, ...(targetStock !== undefined ? { stock_left: targetStock, in_stock: targetInStock } : {}), hostel_id: targetHostel }
-            });
-        }
-
-        // Platform Owner:
-        if (targetStock !== undefined) {
-            await supabaseDb.inventory.setProductStock(targetHostel, id, {
-                stock_left: targetStock,
-                in_stock: targetInStock,
-                deleted: false
-            });
-            if (typeof broadcastInventoryUpdate === 'function') {
-                broadcastInventoryUpdate(id, targetStock, targetInStock, targetHostel);
-            }
-        }
-
-        // Update catalog details on the master record (metadata only, stock is 100% store-isolated)
+        // Build clean catalog update fields (strip concurrency & hostel-routing control keys)
         const catalogUpdates = { ...updateData };
         delete catalogUpdates.id;
         delete catalogUpdates.hostel_id;
+        delete catalogUpdates.hostel;
         delete catalogUpdates.stock_left;
         delete catalogUpdates.in_stock;
+        delete catalogUpdates.version;
+        delete catalogUpdates.expected_version;
+        delete catalogUpdates.updated_at;
+        delete catalogUpdates.stock_updated_at;
+        delete catalogUpdates.expected_stock_updated_at;
+        delete catalogUpdates.origin_hostel;
+        delete catalogUpdates.is_campus_baseline;
 
-        if (Object.keys(catalogUpdates).length > 0) {
-            await supabaseDb.products.update(id, catalogUpdates);
+        // Store manager baseline check BEFORE uploading or mutating anything
+        if (!isOwner && !isCustomForThisHostel) {
+            const unauthorizedDiffs = findUnauthorizedCatalogDiffs(existing, catalogUpdates);
+            if (unauthorizedDiffs.length > 0) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN',
+                    error: 'Forbidden: Only the platform owner can edit global campus product catalog details.'
+                });
+            }
+            if (targetStock === undefined && targetInStock === undefined) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN',
+                    error: 'Forbidden: Only the platform owner can edit global campus product catalog details.'
+                });
+            }
         }
 
-        cache.invalidateProducts();
-        cache.clearByPrefix('home:base:');
-        cache.clearByPrefix('products:');
+        // Optimistic Locking Pre-Check against fresh DB state (prevents stale overwrites across admins)
+        if (expectedVersion !== undefined && expectedVersion !== null && expectedVersion !== '') {
+            if (Number(existing.version ?? 1) !== Number(expectedVersion)) {
+                return res.status(409).json({
+                    success: false,
+                    code: 'CONFLICT',
+                    error: `Conflict: "${existing.name}" was updated by another administrator (v${existing.version}). Latest data has been loaded — please review before saving.`,
+                    latestProduct: existing
+                });
+            }
+        }
+        if (hasExpectedStockToken && targetStock !== undefined && (existing.stock_updated_at || null) !== (expectedStockUpdatedAt || null)) {
+            return res.status(409).json({
+                success: false,
+                code: 'CONFLICT',
+                error: `Conflict: Stock for "${existing.name}" was updated by another admin to ${existing.stock_left}. Latest data has been loaded — please review before saving.`,
+                latestProduct: existing
+            });
+        }
+
+        // Handle image upload if a base64 data URL was supplied (only after auth & conflict checks pass!)
+        if (catalogUpdates.image_url && catalogUpdates.image_url.startsWith('data:image/')) {
+            catalogUpdates.image_url = await uploadBase64ToSupabaseStorage(catalogUpdates.image_url, `prod_${id}`);
+        }
+
+        if (!isOwner) {
+            if (isCustomForThisHostel && Object.keys(catalogUpdates).length > 0) {
+                await supabaseDb.products.update(id, catalogUpdates, { expectedVersion, hostelId: targetHostel });
+            }
+            if (targetStock !== undefined && supabaseDb.inventory) {
+                await supabaseDb.inventory.setProductStock(targetHostel, id, {
+                    stock_left: targetStock,
+                    in_stock: targetInStock,
+                    deleted: false,
+                    expected_stock_updated_at: expectedStockUpdatedAt
+                });
+            }
+        } else {
+            // Platform Owner: update catalog metadata first (so version CAS runs before stock write), then stock
+            if (Object.keys(catalogUpdates).length > 0) {
+                await supabaseDb.products.update(id, catalogUpdates, { expectedVersion, hostelId: targetHostel });
+            }
+            if (targetStock !== undefined && supabaseDb.inventory) {
+                await supabaseDb.inventory.setProductStock(targetHostel, id, {
+                    stock_left: targetStock,
+                    in_stock: targetInStock,
+                    deleted: false,
+                    expected_stock_updated_at: expectedStockUpdatedAt
+                });
+            }
+        }
+
+        invalidateAllProductCaches();
+        const fresh = await supabaseDb.products.getById(id, targetHostel, true);
+
+        if (targetStock !== undefined) {
+            broadcastSiblingInventory(id, fresh?.stock_left ?? targetStock, fresh?.in_stock ?? targetInStock, targetHostel);
+        }
         if (typeof broadcastCatalogUpdate === 'function') {
-            broadcastCatalogUpdate(id, targetHostel, 'update');
+            broadcastCatalogUpdate(id, isOwner && existing.is_campus_baseline ? 'ALL' : targetHostel, 'update', fresh);
         }
-        const fresh = await supabaseDb.products.getById(id, targetHostel);
-        res.json({
+
+        return res.json({
             success: true,
             message: `Product updated successfully for ${targetHostel}`,
             product: fresh || {
                 ...existing,
+                ...catalogUpdates,
                 ...(targetStock !== undefined ? { stock_left: targetStock, in_stock: targetInStock } : {}),
                 hostel_id: targetHostel
             }
         });
     } catch (err) {
+        if (err.status === 409 || err.code === 'CONFLICT') {
+            return res.status(409).json({
+                success: false,
+                code: 'CONFLICT',
+                error: err.message,
+                latestProduct: err.latestProduct || null
+            });
+        }
+        if (err.status === 404 || err.code === 'NOT_FOUND') {
+            return res.status(404).json({ success: false, code: 'NOT_FOUND', error: err.message });
+        }
+        if (err.status === 400) {
+            return res.status(400).json({ success: false, error: err.message });
+        }
         console.error('[Update Product Error]:', err.message);
-        res.status(500).json({ error: 'Failed to update product.' });
+        res.status(500).json({ success: false, error: err.message || 'Failed to update product.' });
     }
 });
 
@@ -575,37 +826,41 @@ router.put('/admin/update/:id', requireAdmin, async (req, res) => {
 router.delete('/admin/deactivate/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
-        const isOwner = Boolean(req.admin && (req.admin.is_owner || req.admin.id === 'nivas_naidu_ad' || (Array.isArray(req.admin.roles) && req.admin.roles.includes('owner')) || req.admin.role === 'owner'));
-        const reqHostel = req.query.hostel_id || req.body?.hostel_id;
-        let storeToDeactivate = reqHostel || 'BH-13';
-        if (!isOwner) {
-            if (reqHostel && req.admin?.canAccessHostel && req.admin.canAccessHostel(reqHostel)) {
-                storeToDeactivate = reqHostel;
-            } else if (req.admin?.assigned_hostel_id) {
-                storeToDeactivate = req.admin.assigned_hostel_id;
-            } else if (req.admin?.assigned_hostels && req.admin.assigned_hostels.length > 0) {
-                storeToDeactivate = req.admin.assigned_hostels[0];
-            }
+        const reqHostel = req.query.hostel_id || req.body?.hostel_id || null;
+        const hostelScope = resolveTargetHostelForMutation(req, reqHostel);
+        if (!hostelScope.allowed) {
+            return res.status(hostelScope.status).json({ success: false, code: hostelScope.code, error: hostelScope.error });
         }
-        const targetHostel = storeToDeactivate;
+        const { isOwner, targetHostel: storeToDeactivate } = hostelScope;
+
+        const existing = await supabaseDb.products.getById(id, storeToDeactivate, true);
+        if (!existing) {
+            return res.status(404).json({ success: false, code: 'NOT_FOUND', error: 'Product not found.' });
+        }
+        const { belongsToOtherHostel } = analyzeProductOwnership(existing, storeToDeactivate);
+        if (!isOwner && belongsToOtherHostel) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                error: `Forbidden: This custom product belongs to ${existing.origin_hostel} and cannot be deactivated from ${storeToDeactivate}.`
+            });
+        }
 
         const updatedStock = await supabaseDb.inventory.setProductStock(storeToDeactivate, id, {
             in_stock: false,
             stock_left: 0
         });
-        cache.invalidateProducts();
-        cache.clearByPrefix('home:base:');
-        cache.clearByPrefix('products:');
-        if (typeof broadcastInventoryUpdate === 'function') {
-            broadcastInventoryUpdate(id, 0, false, storeToDeactivate);
-        }
+        invalidateAllProductCaches();
+        const fresh = await supabaseDb.products.getById(id, storeToDeactivate, true);
+
+        broadcastSiblingInventory(id, 0, false, storeToDeactivate);
         if (typeof broadcastCatalogUpdate === 'function') {
-            broadcastCatalogUpdate(id, storeToDeactivate, 'deactivate');
+            broadcastCatalogUpdate(id, storeToDeactivate, 'deactivate', fresh);
         }
-        return res.json({ success: true, message: `Product marked out of stock in ${storeToDeactivate}`, product: updatedStock });
+        return res.json({ success: true, message: `Product marked out of stock in ${storeToDeactivate}`, product: fresh || updatedStock });
     } catch (err) {
         console.error('[Deactivate Product Error]:', err.message);
-        res.status(500).json({ error: 'Failed to deactivate product.' });
+        res.status(err.status || 500).json({ success: false, error: err.message || 'Failed to deactivate product.' });
     }
 });
 
@@ -613,7 +868,7 @@ router.delete('/admin/deactivate/:id', requireAdmin, async (req, res) => {
 router.delete('/admin/delete/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
-        const isOwner = Boolean(req.admin && (req.admin.is_owner || req.admin.id === 'nivas_naidu_ad' || (Array.isArray(req.admin.roles) && req.admin.roles.includes('owner')) || req.admin.role === 'owner'));
+        const isOwner = isOwnerAdminUser(req.admin);
 
         // STRICT SECURITY ENFORCEMENT: ONLY Main Admin (Owner) can delete products
         if (!isOwner) {
@@ -625,7 +880,7 @@ router.delete('/admin/delete/:id', requireAdmin, async (req, res) => {
         }
 
         // Verify product exists prior to deletion
-        const existing = await supabaseDb.products.getById(id);
+        const existing = await supabaseDb.products.getById(id, null, true);
         if (!existing) {
             return res.status(404).json({ success: false, error: 'Product not found.' });
         }
@@ -633,10 +888,7 @@ router.delete('/admin/delete/:id', requireAdmin, async (req, res) => {
         // Perform genuine, permanent database deletion
         await supabaseDb.products.delete(id);
 
-        cache.invalidateProducts();
-        cache.clearByPrefix('home:base:');
-        cache.clearByPrefix('products:');
-        cache.clearByPrefix('home:base:');
+        invalidateAllProductCaches();
 
         if (typeof broadcastCatalogUpdate === 'function') {
             broadcastCatalogUpdate(id, 'ALL', 'delete');
@@ -657,58 +909,76 @@ router.delete('/admin/delete/:id', requireAdmin, async (req, res) => {
 router.post('/admin/toggle-stock', requireAdmin, async (req, res) => {
     const { productId, inStock } = req.body;
     if (!productId || inStock === undefined) {
-        return res.status(400).json({ error: 'productId and inStock are required' });
+        return res.status(400).json({ success: false, error: 'productId and inStock are required' });
     }
 
     try {
-        const isOwner = Boolean(req.admin && (req.admin.is_owner || req.admin.id === 'nivas_naidu_ad' || (Array.isArray(req.admin.roles) && req.admin.roles.includes('owner')) || req.admin.role === 'owner'));
-        let targetHostel = 'BH-13';
-        if (!isOwner) {
-            const reqHostel = req.body.hostel_id || req.body.hostel || req.admin?.assigned_hostel_id;
-            const canAccess = req.admin?.canAccessHostel ? req.admin.canAccessHostel(reqHostel) : (reqHostel === req.admin?.assigned_hostel_id);
-            if (!canAccess) {
-                return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You do not have access to manage stock in this hostel.' });
-            }
-            targetHostel = reqHostel;
-        } else {
-            targetHostel = req.body.hostel_id || req.body.hostel || 'BH-13';
+        const reqHostel = req.body.hostel_id || req.body.hostel || null;
+        const hostelScope = resolveTargetHostelForMutation(req, reqHostel);
+        if (!hostelScope.allowed) {
+            return res.status(hostelScope.status).json({ success: false, code: hostelScope.code, error: hostelScope.error });
+        }
+        const { isOwner, targetHostel } = hostelScope;
+
+        const existing = await supabaseDb.products.getById(productId, targetHostel, true);
+        if (!existing) return res.status(404).json({ success: false, error: 'Product not found' });
+
+        const { belongsToOtherHostel } = analyzeProductOwnership(existing, targetHostel);
+        if (!isOwner && belongsToOtherHostel) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                error: `Forbidden: This product belongs to ${existing.origin_hostel} and cannot be modified from ${targetHostel}.`
+            });
         }
 
-        const existing = await supabaseDb.products.getById(productId, targetHostel);
-        if (!existing) return res.status(404).json({ error: 'Product not found' });
-
         const targetInStock = Boolean(inStock);
-        let newStock = targetInStock 
-            ? (req.body.stock !== undefined ? Math.max(0, Number(req.body.stock)) : (existing.stock_left > 0 ? existing.stock_left : 0)) 
+        if (targetInStock && req.body.stock !== undefined && (isNaN(Number(req.body.stock)) || Number(req.body.stock) < 0)) {
+            return res.status(400).json({ success: false, error: 'Stock quantity must be a valid non-negative number.' });
+        }
+        const newStock = targetInStock
+            ? (req.body.stock !== undefined ? Math.max(0, Math.floor(Number(req.body.stock))) : (existing.stock_left > 0 ? existing.stock_left : 0))
             : 0;
 
+        if (targetInStock && newStock <= 0) {
+            return res.status(400).json({
+                success: false,
+                code: 'STOCK_REQUIRED',
+                error: 'Cannot mark product In Stock while stock quantity is 0. Provide a positive stock amount.'
+            });
+        }
+
+        const expectedStockUpdatedAt = Object.prototype.hasOwnProperty.call(req.body, 'expected_stock_updated_at')
+            ? req.body.expected_stock_updated_at
+            : undefined;
         const updated = await supabaseDb.inventory.setProductStock(targetHostel, productId, {
             stock_left: newStock,
             in_stock: targetInStock && newStock > 0,
-            deleted: false
+            deleted: false,
+            expected_stock_updated_at: expectedStockUpdatedAt
         });
 
-        cache.invalidateProducts();
-        cache.clearByPrefix('home:base:');
-        cache.clearByPrefix('products:');
-        if (typeof broadcastInventoryUpdate === 'function') {
-            try {
-                const hostelGroupService = require('../services/hostelGroupService');
-                const siblings = hostelGroupService.getSiblingHostels(targetHostel);
-                for (const sib of siblings) {
-                    broadcastInventoryUpdate(productId, updated.stock_left, updated.in_stock, sib);
-                }
-            } catch (e) {
-                broadcastInventoryUpdate(productId, updated.stock_left, updated.in_stock, targetHostel);
-            }
-            if (targetHostel === 'BH-13') {
-                broadcastInventoryUpdate(productId, updated.stock_left, updated.in_stock, 'ALL');
-            }
-        }
-        res.json({ success: true, message: `Stock updated for ${targetHostel}`, in_stock: updated.in_stock, stock_left: updated.stock_left, hostel_id: targetHostel });
+        invalidateAllProductCaches();
+        broadcastSiblingInventory(productId, updated.stock_left, updated.in_stock, targetHostel);
+        res.json({
+            success: true,
+            message: `Stock updated for ${targetHostel}`,
+            in_stock: updated.in_stock,
+            stock_left: updated.stock_left,
+            stock_updated_at: updated.stock_updated_at || null,
+            hostel_id: targetHostel
+        });
     } catch (err) {
+        if (err.status === 409 || err.code === 'CONFLICT') {
+            return res.status(409).json({
+                success: false,
+                code: 'CONFLICT',
+                error: err.message,
+                latestStock: err.latestStock || null
+            });
+        }
         console.error('[Toggle Stock Error]:', err.message);
-        res.status(500).json({ error: 'Failed to update stock.' });
+        res.status(500).json({ success: false, error: err.message || 'Failed to update stock.' });
     }
 });
 
@@ -716,68 +986,83 @@ router.post('/admin/toggle-stock', requireAdmin, async (req, res) => {
 router.post('/admin/adjust-stock', requireAdmin, async (req, res) => {
     const { productId, delta, stock } = req.body;
     if (!productId) {
-        return res.status(400).json({ error: 'productId is required' });
+        return res.status(400).json({ success: false, error: 'productId is required' });
+    }
+    if (stock === undefined && delta === undefined) {
+        return res.status(400).json({ success: false, error: 'Either stock or delta is required' });
+    }
+    if (stock !== undefined && (isNaN(Number(stock)) || Number(stock) < 0)) {
+        return res.status(400).json({ success: false, error: 'Stock quantity must be a valid non-negative integer.' });
+    }
+    if (delta !== undefined && isNaN(Number(delta))) {
+        return res.status(400).json({ success: false, error: 'Stock delta must be a valid number.' });
     }
 
     try {
-        const isOwner = Boolean(req.admin && (req.admin.is_owner || req.admin.id === 'nivas_naidu_ad' || (Array.isArray(req.admin.roles) && req.admin.roles.includes('owner')) || req.admin.role === 'owner'));
-        let targetHostel = 'BH-13';
-        if (!isOwner) {
-            const reqHostel = req.body.hostel_id || req.body.hostel || req.admin?.assigned_hostel_id;
-            const canAccess = req.admin?.canAccessHostel ? req.admin.canAccessHostel(reqHostel) : (reqHostel === req.admin?.assigned_hostel_id);
-            if (!canAccess) {
-                return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You do not have access to manage stock in this hostel.' });
-            }
-            targetHostel = reqHostel;
-        } else {
-            targetHostel = req.body.hostel_id || req.body.hostel || 'BH-13';
+        const reqHostel = req.body.hostel_id || req.body.hostel || null;
+        const hostelScope = resolveTargetHostelForMutation(req, reqHostel);
+        if (!hostelScope.allowed) {
+            return res.status(hostelScope.status).json({ success: false, code: hostelScope.code, error: hostelScope.error });
+        }
+        const { isOwner, targetHostel } = hostelScope;
+
+        const product = await supabaseDb.products.getById(productId, targetHostel, true);
+        if (!product) return res.status(404).json({ success: false, error: 'Product not found' });
+
+        const { belongsToOtherHostel } = analyzeProductOwnership(product, targetHostel);
+        if (!isOwner && belongsToOtherHostel) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                error: `Forbidden: This product belongs to ${product.origin_hostel} and cannot be modified from ${targetHostel}.`
+            });
         }
 
-        const product = await supabaseDb.products.getById(productId, targetHostel);
-        if (!product) return res.status(404).json({ error: 'Product not found' });
-
-        let newStock = product.stock_left || 0;
+        const expectedStockUpdatedAt = Object.prototype.hasOwnProperty.call(req.body, 'expected_stock_updated_at')
+            ? req.body.expected_stock_updated_at
+            : undefined;
+        let updated;
         if (stock !== undefined) {
-            newStock = Math.max(0, Number(stock));
-        } else if (delta !== undefined) {
-            newStock = Math.max(0, newStock + Number(delta));
+            const newStock = Math.max(0, Math.floor(Number(stock)));
+            updated = await supabaseDb.inventory.setProductStock(targetHostel, productId, {
+                stock_left: newStock,
+                in_stock: newStock > 0,
+                deleted: false,
+                expected_stock_updated_at: expectedStockUpdatedAt
+            });
+        } else {
+            updated = typeof supabaseDb.inventory.adjustProductStock === 'function'
+                ? await supabaseDb.inventory.adjustProductStock(targetHostel, productId, Number(delta), { expected_stock_updated_at: expectedStockUpdatedAt })
+                : await supabaseDb.inventory.setProductStock(targetHostel, productId, {
+                    stock_left: Math.max(0, (product.stock_left || 0) + Number(delta)),
+                    in_stock: Math.max(0, (product.stock_left || 0) + Number(delta)) > 0,
+                    deleted: false
+                });
         }
 
-        const updated = await supabaseDb.inventory.setProductStock(targetHostel, productId, {
-            stock_left: newStock,
-            in_stock: newStock > 0,
-            deleted: false
-        });
-
-        cache.invalidateProducts();
-        cache.clearByPrefix('home:base:');
-        cache.clearByPrefix('products:');
-        if (typeof broadcastInventoryUpdate === 'function') {
-            try {
-                const hostelGroupService = require('../services/hostelGroupService');
-                const siblings = hostelGroupService.getSiblingHostels(targetHostel);
-                for (const sib of siblings) {
-                    broadcastInventoryUpdate(productId, updated.stock_left, updated.in_stock, sib);
-                }
-            } catch (e) {
-                broadcastInventoryUpdate(productId, updated.stock_left, updated.in_stock, targetHostel);
-            }
-            if (targetHostel === 'BH-13') {
-                broadcastInventoryUpdate(productId, updated.stock_left, updated.in_stock, 'ALL');
-            }
-        }
+        invalidateAllProductCaches();
+        broadcastSiblingInventory(productId, updated.stock_left, updated.in_stock, targetHostel);
 
         res.json({
             success: true,
             productId,
             stock_left: updated.stock_left,
             in_stock: updated.in_stock,
+            stock_updated_at: updated.stock_updated_at || null,
             hostel_id: targetHostel,
             status: updated.in_stock ? 'In Stock' : 'Out of Stock'
         });
     } catch (err) {
+        if (err.status === 409 || err.code === 'CONFLICT') {
+            return res.status(409).json({
+                success: false,
+                code: 'CONFLICT',
+                error: err.message,
+                latestStock: err.latestStock || null
+            });
+        }
         console.error('[Adjust Stock Error]:', err.message);
-        res.status(500).json({ error: 'Failed to adjust stock.' });
+        res.status(500).json({ success: false, error: err.message || 'Failed to adjust stock.' });
     }
 });
 

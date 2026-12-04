@@ -462,12 +462,39 @@ function broadcastInventoryUpdate(productId, stockLeft, inStock, hostelId = null
 }
 
 // Broadcast general catalog modification (name, price, mrp, addition, deletion)
-function broadcastCatalogUpdate(productId, hostelId = null, action = 'update') {
+function broadcastCatalogUpdate(productId, hostelId = null, action = 'update', product = null) {
+    let summary = null;
+    if (product && typeof product === 'object') {
+        const img = typeof product.image_url === 'string' && !product.image_url.startsWith('data:image/')
+            ? product.image_url
+            : undefined;
+        summary = {
+            id: product.id || productId,
+            name: product.name,
+            category: product.category,
+            subcategory: product.subcategory,
+            price: product.price,
+            mrp: product.mrp,
+            description: product.description,
+            size: product.size,
+            unit: product.unit,
+            image_url: img,
+            stock_left: product.stock_left,
+            in_stock: product.in_stock,
+            version: product.version,
+            updated_at: product.updated_at,
+            hostel_id: product.hostel_id || hostelId || null,
+            origin_hostel: product.origin_hostel || null,
+            is_campus_baseline: product.is_campus_baseline
+        };
+    }
+
     const payload = JSON.stringify({
         type: 'CATALOG_UPDATE',
         productId,
         action,
         hostel_id: hostelId || null,
+        product: summary,
         timestamp: new Date().toISOString()
     });
 

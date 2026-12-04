@@ -1,6 +1,6 @@
-// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.11.28-V36)
-const CACHE_NAME = 'lpuquick-pwa-v37-auth-fix';
-const API_CACHE_NAME = 'lpuquick-api-cache-v2';
+// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.04-V38)
+const CACHE_NAME = 'lpuquick-pwa-v38-product-sync-fix';
+const API_CACHE_NAME = 'lpuquick-api-cache-v3';
 
 // Core shell assets only; notification GIFs are cached on demand when shown to avoid wasting bandwidth on install
 const STATIC_ASSETS = [
@@ -26,7 +26,7 @@ function fetchWithTimeout(request, timeoutMs = 2500) {
             reject(new Error('NETWORK_TIMEOUT'));
         }, timeoutMs);
 
-        fetch(request, { signal: controller.signal })
+        fetch(request, { cache: 'no-store', signal: controller.signal })
             .then((res) => {
                 clearTimeout(timer);
                 resolve(res);

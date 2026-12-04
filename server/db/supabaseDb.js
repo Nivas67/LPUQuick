@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { getSupabaseClient } = require('../supabase');
+const { getSupabaseClient, isServerlessRuntime } = require('../supabase');
 const { v4: uuidv4 } = require('uuid');
 const cache = require('../cache');
 
@@ -287,11 +287,79 @@ const supabaseDb = {
     // PRODUCTS
     // ==========================================
     products: {
+        _localCatalogVersion: null,
+        _lastCatalogVersionCheck: 0,
+
+        _normalizeHostelCode(hostelId) {
+            if (!hostelId || hostelId === 'all' || hostelId === 'ALL') return 'BH-13';
+            const str = String(hostelId).trim().toUpperCase();
+            const match = str.match(/^(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i) || str.match(/(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i);
+            if (match) {
+                return `${match[1].toUpperCase()}-${match[2]}`;
+            }
+            return str === 'CAMPUS' ? 'BH-13' : str.replace(/\s+/g, '-');
+        },
+
+        async ensureFreshCache(force = false) {
+            const now = Date.now();
+            if (!force && (now - this._lastCatalogVersionCheck < 1500)) {
+                return;
+            }
+            this._lastCatalogVersionCheck = now;
+            try {
+                const supabase = getSupabaseClient();
+                if (!supabase) return;
+                const { data, error } = await supabase
+                    .from('app_availability')
+                    .select('message')
+                    .eq('id', 'catalog_version')
+                    .maybeSingle();
+                if (!error && data && data.message) {
+                    const remoteVer = String(data.message);
+                    if (this._localCatalogVersion && this._localCatalogVersion !== remoteVer) {
+                        cache.invalidateProducts();
+                        if (supabaseDb.inventory && supabaseDb.inventory._memoryHostelInventory) {
+                            supabaseDb.inventory._memoryHostelInventory.clear();
+                        }
+                    }
+                    this._localCatalogVersion = remoteVer;
+                }
+            } catch (e) {}
+        },
+
+        async bumpCatalogVersion() {
+            const nextVer = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            this._localCatalogVersion = nextVer;
+            this._lastCatalogVersionCheck = Date.now();
+            cache.invalidateProducts();
+            if (supabaseDb.inventory && supabaseDb.inventory._memoryHostelInventory) {
+                // Keep freshly updated entries, only purge stale cached search/list snapshots
+                cache.delete('inventory:all');
+            }
+            try {
+                const supabase = getSupabaseClient();
+                if (supabase) {
+                    await supabase.from('app_availability').upsert([{
+                        id: 'catalog_version',
+                        is_locked: false,
+                        lock_type: 'NONE',
+                        message: nextVer,
+                        updated_at: new Date().toISOString()
+                    }]);
+                }
+            } catch (e) {}
+            return nextVer;
+        },
+
         _extractProductHostel(p) {
             if (!p) return 'BH-13';
-            if (p.hostel_id && p.hostel_id !== 'all' && p.hostel_id !== 'ALL') return p.hostel_id;
-            const hostelMatch = (p.tags || '').match(/hostel:([A-Za-z0-9_-]+)/);
-            if (hostelMatch && hostelMatch[1]) return hostelMatch[1];
+            if (p.hostel_id && p.hostel_id !== 'all' && p.hostel_id !== 'ALL') {
+                return this._normalizeHostelCode(p.hostel_id);
+            }
+            const hostelMatch = (p.tags || '').match(/hostel:\s*([A-Za-z0-9_ -]+?)(?:,|$)/i);
+            if (hostelMatch && hostelMatch[1]) {
+                return this._normalizeHostelCode(hostelMatch[1]);
+            }
             return 'BH-13';
         },
 
@@ -303,9 +371,8 @@ const supabaseDb = {
             const stock_left = isNaN(rawStock) || rawStock < 0 ? 0 : rawStock;
             const in_stock = Boolean(stock_left > 0 && p.in_stock !== false);
             
-            // Extract hostel_id from direct column or tag fallback (Defaulting cleanly to BH-13)
-            const hostelMatch = (p.tags || '').match(/hostel:([A-Za-z0-9_-]+)/);
-            const hostel_id = p.hostel_id || (hostelMatch ? hostelMatch[1] : 'BH-13');
+            // Extract normalized hostel_id from direct column or tag fallback (Defaulting cleanly to BH-13)
+            const hostel_id = this._extractProductHostel(p);
             const cleanOrigin = hostel_id.toUpperCase().replace(/[^A-Z0-9]/g, '');
             const isCampus = cleanOrigin === 'BH13' || cleanOrigin === 'ALL' || cleanOrigin === 'CAMPUS';
 
@@ -326,14 +393,17 @@ const supabaseDb = {
                     image_url = `${supabaseBaseUrl}/storage/v1/object/public/products/${filename}`;
                 }
             }
+            const parsedVersion = Number(p.version);
             return {
                 ...p,
                 hostel_id,
                 origin_hostel: hostel_id,
                 is_campus_baseline: isCampus,
+                version: Number.isFinite(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 1,
+                updated_at: p.updated_at || p.created_at || null,
                 image_url,
                 cost_price: Number(p.cost_price) || 0,
-                description: p.size || p.name,
+                description: (p.size !== undefined && p.size !== null && String(p.size).trim() !== '') ? p.size : p.name,
                 badge: p.bestseller ? 'Bestseller' : (p.is_new ? 'New' : ''),
                 rating: 4.5,
                 is_active: true,
@@ -344,19 +414,20 @@ const supabaseDb = {
 
         _applyHostelStockOverlay(prod, cleanHostel, hostelInventory = {}) {
             if (!prod || !cleanHostel) return prod;
+            const normalizedTarget = this._normalizeHostelCode(cleanHostel);
             const rawOrigin = prod.origin_hostel || prod.hostel_id || 'BH-13';
             const originHostel = rawOrigin.toUpperCase().replace(/[^A-Z0-9]/g, '');
-            const targetHostelNorm = cleanHostel.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const targetHostelNorm = normalizedTarget.toUpperCase().replace(/[^A-Z0-9]/g, '');
             
             // Preserve origin hostel identity while assigning active hostel view
-            prod.origin_hostel = rawOrigin;
-            prod.hostel_id = cleanHostel;
+            prod.origin_hostel = this._normalizeHostelCode(rawOrigin);
+            prod.hostel_id = normalizedTarget;
 
             const isCampusBaseline = originHostel === 'BH13' || originHostel === 'ALL' || originHostel === 'CAMPUS';
             let isSharedSibling = false;
             try {
                 const hostelGroupService = require('../services/hostelGroupService');
-                const siblings = hostelGroupService.getSiblingHostels(cleanHostel);
+                const siblings = hostelGroupService.getSiblingHostels(normalizedTarget);
                 isSharedSibling = siblings.some(s => s.toUpperCase().replace(/[^A-Z0-9]/g, '') === originHostel);
             } catch (e) {}
             const isLocalCustom = (originHostel === targetHostelNorm) || isSharedSibling;
@@ -372,11 +443,13 @@ const supabaseDb = {
                     prod.stock_left = Math.max(0, Number(override.stock_left) || 0);
                     prod.in_stock = Boolean(override.in_stock && prod.stock_left > 0);
                 }
+                prod.stock_updated_at = override.updated_at || null;
             } else if (!isCampusBaseline && !isLocalCustom) {
                 // Isolated custom product created specifically for a different hostel -> not in this hostel
                 prod.deleted = true;
                 prod.stock_left = 0;
                 prod.in_stock = false;
+                prod.stock_updated_at = null;
             } else {
                 // Campus baseline catalog product OR local custom product for this hostel:
                 // Strictly store-isolated inventory: each store maintains its own independent stock.
@@ -384,14 +457,16 @@ const supabaseDb = {
                 prod.deleted = false;
                 prod.stock_left = 0;
                 prod.in_stock = false;
+                prod.stock_updated_at = null;
             }
             return prod;
         },
 
         async getAll({ includeInactive = false, category, subcategory, sort, hostel_id, force = false } = {}) {
-            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? String(hostel_id).trim().toUpperCase() : null;
+            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? this._normalizeHostelCode(hostel_id) : null;
             const cacheKey = `products:${cleanHostel || 'all'}:${category || 'all'}:${subcategory || 'all'}:${sort || 'default'}:${includeInactive}`;
             const isFreshRequired = Boolean(force);
+            await this.ensureFreshCache(isFreshRequired);
             if (isFreshRequired) {
                 cache.delete(cacheKey);
             }
@@ -403,9 +478,8 @@ const supabaseDb = {
                 let data = null;
                 let fetchError = null;
 
-                try {
-                    let query = supabase.from('products').select('id, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at');
-
+                const buildProductQuery = (selectCols) => {
+                    let query = supabase.from('products').select(selectCols);
                     if (category && category !== 'All') {
                         query = query.ilike('category', `%${category}%`);
                     }
@@ -419,10 +493,20 @@ const supabaseDb = {
                     } else {
                         query = query.order('name', { ascending: true });
                     }
+                    return query;
+                };
 
-                    const res = await query;
+                try {
+                    const res = await buildProductQuery('id, hostel_id, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at, version, updated_at');
                     if (!res.error) {
                         data = res.data;
+                    } else if (res.error.code === '42703' || (res.error.message && (res.error.message.includes('version') || res.error.message.includes('updated_at') || res.error.message.includes('hostel_id')))) {
+                        const fallbackRes = await buildProductQuery('id, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at');
+                        if (!fallbackRes.error) {
+                            data = fallbackRes.data;
+                        } else {
+                            fetchError = fallbackRes.error;
+                        }
                     } else {
                         fetchError = res.error;
                     }
@@ -451,7 +535,7 @@ const supabaseDb = {
                     let allInventories = {};
                     if (supabaseDb.inventory) {
                         try {
-                            allInventories = await supabaseDb.inventory.getAllHostelInventories();
+                            allInventories = await supabaseDb.inventory.getAllHostelInventories(isFreshRequired);
                         } catch (allErr) {
                             console.warn('[All Hostel Inventories Load Note]:', allErr.message);
                         }
@@ -466,23 +550,27 @@ const supabaseDb = {
                             prod.deleted = Boolean(override.deleted);
                             prod.stock_left = prod.deleted ? 0 : Math.max(0, Number(override.stock_left) || 0);
                             prod.in_stock = Boolean(override.in_stock && prod.stock_left > 0);
+                            prod.stock_updated_at = override.updated_at || null;
                         } else {
                             // Unstocked products strictly default to 0 stock
                             prod.deleted = false;
                             prod.stock_left = 0;
                             prod.in_stock = false;
+                            prod.stock_updated_at = null;
                         }
                         prod.hostel_id = targetHostel;
                         prod.origin_hostel = targetHostel;
                         return prod;
                     });
                 }
-            }, isFreshRequired ? 0 : 300000);
+            }, isFreshRequired ? 0 : 60000);
         },
 
-        async getById(id, hostel_id = null) {
+        async getById(id, hostel_id = null, forceFresh = false) {
             const supabase = getSupabaseClient();
             if (!supabase) throw new Error('PostgreSQL client unavailable');
+
+            await this.ensureFreshCache(forceFresh);
 
             const { data, error } = await supabase
                 .from('products')
@@ -495,22 +583,24 @@ const supabaseDb = {
 
             const prod = this._formatProduct(data);
             const targetHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL')
-                ? String(hostel_id).trim().toUpperCase()
+                ? this._normalizeHostelCode(hostel_id)
                 : this._extractProductHostel(data);
 
             if (targetHostel && supabaseDb.inventory) {
                 try {
-                    const inv = await supabaseDb.inventory.getHostelInventory(targetHostel);
+                    const inv = await supabaseDb.inventory.getHostelInventory(targetHostel, forceFresh);
                     return this._applyHostelStockOverlay(prod, targetHostel, inv);
                 } catch (e) {}
             }
             return prod;
         },
 
-        async getByIds(ids, hostel_id = null) {
+        async getByIds(ids, hostel_id = null, forceFresh = false) {
             if (!ids || ids.length === 0) return [];
             const supabase = getSupabaseClient();
             if (!supabase) return [];
+
+            await this.ensureFreshCache(forceFresh);
 
             const { data, error } = await supabase
                 .from('products')
@@ -518,11 +608,11 @@ const supabaseDb = {
                 .in('id', ids);
 
             if (error || !data) return [];
-            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? String(hostel_id).trim().toUpperCase() : null;
+            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? this._normalizeHostelCode(hostel_id) : null;
             if (cleanHostel && supabaseDb.inventory) {
                 let inv = {};
                 try {
-                    inv = await supabaseDb.inventory.getHostelInventory(cleanHostel);
+                    inv = await supabaseDb.inventory.getHostelInventory(cleanHostel, forceFresh);
                 } catch (e) {}
                 return data.map(p => {
                     const prod = this._formatProduct(p);
@@ -532,7 +622,7 @@ const supabaseDb = {
                 let allInventories = {};
                 if (supabaseDb.inventory) {
                     try {
-                        allInventories = await supabaseDb.inventory.getAllHostelInventories();
+                        allInventories = await supabaseDb.inventory.getAllHostelInventories(forceFresh);
                     } catch (e) {}
                 }
                 return data.map(p => {
@@ -545,10 +635,12 @@ const supabaseDb = {
                         prod.deleted = Boolean(override.deleted);
                         prod.stock_left = prod.deleted ? 0 : Math.max(0, Number(override.stock_left) || 0);
                         prod.in_stock = Boolean(override.in_stock && prod.stock_left > 0);
+                        prod.stock_updated_at = override.updated_at || null;
                     } else {
                         prod.deleted = false;
                         prod.stock_left = 0;
                         prod.in_stock = false;
+                        prod.stock_updated_at = null;
                     }
                     prod.hostel_id = targetHostel;
                     prod.origin_hostel = targetHostel;
@@ -683,9 +775,10 @@ const supabaseDb = {
             if (!supabase) throw new Error('PostgreSQL client unavailable');
 
             const id = productData.id || `prod_${uuidv4().slice(0, 8)}`;
-            const stockNum = productData.stock_left !== undefined ? Math.max(0, parseInt(productData.stock_left, 10)) : 0;
+            const stockNum = productData.stock_left !== undefined ? Math.max(0, parseInt(productData.stock_left, 10) || 0) : 0;
             const inStock = stockNum > 0 && productData.in_stock !== false;
-            const hostelId = productData.hostel_id || 'BH-13';
+            const hostelId = this._normalizeHostelCode(productData.hostel_id || 'BH-13');
+            const now = new Date().toISOString();
 
             const existingTags = (productData.tags || '')
                 .split(',')
@@ -697,6 +790,7 @@ const supabaseDb = {
 
             const record = {
                 id,
+                hostel_id: hostelId,
                 name: productData.name,
                 category: productData.category || 'Snacks & Drinks',
                 subcategory: productData.subcategory || '',
@@ -710,7 +804,9 @@ const supabaseDb = {
                 in_stock: inStock,
                 bestseller: Boolean(productData.bestseller),
                 is_new: Boolean(productData.is_new),
-                tags: finalTags
+                tags: finalTags,
+                version: 1,
+                updated_at: now
             };
 
             let data = null;
@@ -728,20 +824,38 @@ const supabaseDb = {
                 error = e;
             }
 
+            if (error && (error.code === '42703' || error.code === '23503' || (error.message && (error.message.includes('version') || error.message.includes('updated_at') || error.message.includes('hostel_id'))))) {
+                const fallbackRecord = { ...record };
+                if (error.code === '23503' || (error.message && error.message.includes('hostel_id'))) {
+                    delete fallbackRecord.hostel_id;
+                }
+                if (error.code === '42703' || (error.message && (error.message.includes('version') || error.message.includes('updated_at')))) {
+                    delete fallbackRecord.version;
+                    delete fallbackRecord.updated_at;
+                }
+                const res2 = await supabase
+                    .from('products')
+                    .insert([fallbackRecord])
+                    .select()
+                    .single();
+                data = res2.data;
+                error = res2.error;
+            }
+
             if (error) {
                 throw new Error(`PostgreSQL product insert error: ${error.message}`);
             }
 
-            cache.invalidateProducts();
+            await this.bumpCatalogVersion();
             return this._formatProduct(data);
         },
 
-        async update(id, updates) {
+        async update(id, updates, options = {}) {
             const supabase = getSupabaseClient();
             if (!supabase) throw new Error('PostgreSQL client unavailable');
 
             const updateFields = {};
-            if (updates.name !== undefined) updateFields.name = updates.name;
+            if (updates.name !== undefined) updateFields.name = String(updates.name).trim();
             if (updates.category !== undefined) updateFields.category = updates.category;
             if (updates.subcategory !== undefined) updateFields.subcategory = updates.subcategory;
             if (updates.price !== undefined) updateFields.price = Number(updates.price);
@@ -750,91 +864,171 @@ const supabaseDb = {
                 updateFields.cost_price = Number(updates.cost_price !== undefined ? updates.cost_price : updates.cost) || 0;
             }
             if (updates.unit !== undefined) updateFields.unit = updates.unit;
-            if (updates.size !== undefined) updateFields.size = updates.size;
+            if (updates.size !== undefined) {
+                updateFields.size = updates.size;
+            } else if (updates.description !== undefined) {
+                updateFields.size = updates.description;
+            }
             if (updates.image_url !== undefined) updateFields.image_url = updates.image_url;
             if (updates.image_alt !== undefined) updateFields.image_alt = updates.image_alt;
             if (updates.in_stock !== undefined) updateFields.in_stock = Boolean(updates.in_stock);
             if (updates.bestseller !== undefined) updateFields.bestseller = Boolean(updates.bestseller);
             if (updates.is_new !== undefined) updateFields.is_new = Boolean(updates.is_new);
             if (updates.tags !== undefined) updateFields.tags = updates.tags;
+            if (updates.hostel_id !== undefined && updates.hostel_id !== 'all' && updates.hostel_id !== 'ALL') {
+                updateFields.hostel_id = this._normalizeHostelCode(updates.hostel_id);
+            }
 
+            const rawExpectedVer = options.expectedVersion !== undefined ? options.expectedVersion : updates.expected_version;
+            const hasExpectedVer = rawExpectedVer !== undefined && rawExpectedVer !== null && rawExpectedVer !== '' && !isNaN(Number(rawExpectedVer));
+            const expectedVer = hasExpectedVer ? Number(rawExpectedVer) : null;
 
             if (Object.keys(updateFields).length === 0) {
-                return await this.getById(id);
+                return await this.getById(id, options.hostelId || null, true);
             }
 
+            const buildConflictError = async (currentVersion = null) => {
+                let latestProduct = null;
+                try {
+                    latestProduct = await this.getById(id, options.hostelId || null, true);
+                } catch (e) {}
+                const conflictErr = new Error(
+                    `Conflict: This product was updated by another administrator${currentVersion ? ` (v${currentVersion})` : ''}. Please review the latest values before saving.`
+                );
+                conflictErr.status = 409;
+                conflictErr.code = 'CONFLICT';
+                conflictErr.latestProduct = latestProduct;
+                return conflictErr;
+            };
+
+            const maxAttempts = hasExpectedVer ? 1 : 3;
             let data = null;
-            let error = null;
 
-            try {
-                const res = await supabase
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                const { data: currentRow, error: readErr } = await supabase
                     .from('products')
-                    .update(updateFields)
+                    .select('*')
                     .eq('id', id)
-                    .select()
-                    .single();
-                data = res.data;
-                error = res.error;
-            } catch (e) {
-                error = e;
+                    .maybeSingle();
+
+                if (readErr) {
+                    throw new Error(`PostgreSQL product read error: ${readErr.message}`);
+                }
+                if (!currentRow) {
+                    const notFoundErr = new Error('Product not found');
+                    notFoundErr.status = 404;
+                    notFoundErr.code = 'NOT_FOUND';
+                    throw notFoundErr;
+                }
+
+                // Keep tags hostel:<id> synced if hostel_id changed without explicit tags override
+                if (updateFields.hostel_id && updateFields.tags === undefined) {
+                    const baseTags = (currentRow.tags || '')
+                        .split(',')
+                        .map(t => t.trim())
+                        .filter(t => t && !t.startsWith('hostel:'));
+                    baseTags.push(`hostel:${updateFields.hostel_id}`);
+                    updateFields.tags = baseTags.join(', ');
+                }
+
+                const hasVersionColumn = currentRow.version !== undefined && currentRow.version !== null;
+                const currentVer = hasVersionColumn ? (Number(currentRow.version) || 1) : 1;
+
+                if (hasExpectedVer && hasVersionColumn && currentVer !== expectedVer) {
+                    throw await buildConflictError(currentVer);
+                }
+
+                const nowIso = new Date().toISOString();
+                const attemptFields = { ...updateFields };
+                if (hasVersionColumn) {
+                    attemptFields.version = currentVer + 1;
+                    attemptFields.updated_at = nowIso;
+                }
+
+                let query = supabase
+                    .from('products')
+                    .update(attemptFields)
+                    .eq('id', id);
+
+                if (hasVersionColumn) {
+                    query = query.eq('version', currentVer);
+                }
+
+                let res = await query.select().maybeSingle();
+
+                if (res.error && (res.error.code === '42703' || res.error.code === '23503' || (res.error.message && (res.error.message.includes('hostel_id') || res.error.message.includes('version') || res.error.message.includes('updated_at'))))) {
+                    const fallbackUpdates = { ...attemptFields };
+                    if (res.error.code === '23503' || (res.error.message && res.error.message.includes('hostel_id'))) {
+                        delete fallbackUpdates.hostel_id;
+                    }
+                    if (res.error.code === '42703' || (res.error.message && (res.error.message.includes('version') || res.error.message.includes('updated_at')))) {
+                        delete fallbackUpdates.version;
+                        delete fallbackUpdates.updated_at;
+                    }
+                    res = await supabase
+                        .from('products')
+                        .update(fallbackUpdates)
+                        .eq('id', id)
+                        .select()
+                        .maybeSingle();
+                }
+
+                if (res.error) {
+                    throw new Error(`PostgreSQL product update error: ${res.error.message}`);
+                }
+
+                if (res.data) {
+                    data = res.data;
+                    break;
+                }
+
+                // 0 rows matched on conditional version check -> concurrent modification won the race
+                if (hasExpectedVer || attempt === maxAttempts - 1) {
+                    throw await buildConflictError();
+                }
             }
 
-            if (error && error.message && (error.message.includes('hostel_id') || error.code === '42703')) {
-                const fallbackUpdates = { ...updateFields };
-                delete fallbackUpdates.hostel_id;
-                const res2 = await supabase
-                    .from('products')
-                    .update(fallbackUpdates)
-                    .eq('id', id)
-                    .select()
-                    .single();
-                if (res2.error) throw new Error(`PostgreSQL product update error: ${res2.error.message}`);
-                data = res2.data;
-                error = null;
-            } else if (error) {
-                throw new Error(`PostgreSQL product update error: ${error.message}`);
+            if (!data) {
+                throw await buildConflictError();
             }
 
-            cache.invalidateProducts();
+            await this.bumpCatalogVersion();
             return this._formatProduct(data);
         },
 
         async adjustStock(id, delta, hostel_id = null) {
-            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? String(hostel_id).trim().toUpperCase() : 'BH-13';
-            let current = null;
-            try {
-                current = await this.getById(id, cleanHostel);
-            } catch (e) {}
-
-            if (!current && supabaseDb.inventory) {
-                try {
-                    const inv = await supabaseDb.inventory.getHostelInventory(cleanHostel);
-                    if (inv && inv[id]) {
-                        current = { id, stock_left: inv[id].stock_left || 0, in_stock: Boolean(inv[id].in_stock) };
-                    }
-                } catch (e) {}
+            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? this._normalizeHostelCode(hostel_id) : 'BH-13';
+            const existing = await this.getById(id, cleanHostel, true);
+            if (!existing) {
+                const err = new Error('Product not found');
+                err.status = 404;
+                throw err;
             }
-
-            if (!current) throw new Error('Product not found');
-            const newStock = Math.max(0, (current.stock_left || 0) + delta);
-            const inStock = newStock > 0;
             if (supabaseDb.inventory) {
-                await supabaseDb.inventory.setProductStock(cleanHostel, id, { stock_left: newStock, in_stock: inStock, deleted: false });
+                const res = await supabaseDb.inventory.adjustProductStock(cleanHostel, id, Number(delta) || 0);
+                return { ...existing, stock_left: res.stock_left, in_stock: res.in_stock, stock_updated_at: res.stock_updated_at, hostel_id: cleanHostel };
             }
-            cache.invalidateProducts();
-            return { ...current, stock_left: newStock, in_stock: inStock, hostel_id: cleanHostel };
+            return existing;
         },
 
         async toggleStock(id, hostel_id = null) {
-            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? String(hostel_id).trim().toUpperCase() : 'BH-13';
-            const current = await this.getById(id, cleanHostel);
-            if (!current) throw new Error('Product not found');
+            const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? this._normalizeHostelCode(hostel_id) : 'BH-13';
+            const current = await this.getById(id, cleanHostel, true);
+            if (!current) {
+                const err = new Error('Product not found');
+                err.status = 404;
+                throw err;
+            }
             const newInStock = !current.in_stock;
             const newStock = newInStock ? (current.stock_left > 0 ? current.stock_left : 0) : 0;
             if (supabaseDb.inventory) {
-                await supabaseDb.inventory.setProductStock(cleanHostel, id, { in_stock: newInStock, stock_left: newStock, deleted: false });
+                const res = await supabaseDb.inventory.setProductStock(cleanHostel, id, {
+                    in_stock: newInStock,
+                    stock_left: newStock,
+                    deleted: false
+                });
+                return { ...current, in_stock: res.in_stock, stock_left: res.stock_left, stock_updated_at: res.stock_updated_at, hostel_id: cleanHostel };
             }
-            cache.invalidateProducts();
             return { ...current, in_stock: newInStock, stock_left: newStock, hostel_id: cleanHostel };
         },
 
@@ -873,8 +1067,7 @@ const supabaseDb = {
                 }
             }
 
-            cache.invalidateProducts();
-            cache.clearByPrefix('home:base:');
+            await this.bumpCatalogVersion();
             return { success: true, deletedData: data };
         }
     },
@@ -984,6 +1177,10 @@ const supabaseDb = {
             } catch (e) {}
             const key = this._getStorageKey(poolId);
 
+            if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+                await supabaseDb.products.ensureFreshCache(forceFresh);
+            }
+
             if (forceFresh) {
                 this._memoryHostelInventory.delete(poolId);
                 this._memoryHostelInventory.delete(normHostel);
@@ -998,26 +1195,34 @@ const supabaseDb = {
                     try {
                         const { data, error } = await supabase
                             .from('app_availability')
-                            .select('id, message')
+                            .select('id, message, updated_at')
                             .eq('id', key)
                             .maybeSingle();
 
-                        if (!error && data && data.message) {
-                            try {
-                                const parsed = JSON.parse(data.message);
-                                if (parsed && typeof parsed === 'object') {
-                                    this._memoryHostelInventory.set(poolId, parsed);
-                                    this._memoryHostelInventory.set(normHostel, parsed);
-                                    return parsed;
-                                }
-                            } catch (parseErr) {}
+                        if (!error) {
+                            if (data && data.message) {
+                                try {
+                                    const parsed = JSON.parse(data.message);
+                                    if (parsed && typeof parsed === 'object') {
+                                        this._memoryHostelInventory.set(poolId, parsed);
+                                        this._memoryHostelInventory.set(normHostel, parsed);
+                                        return parsed;
+                                    }
+                                } catch (parseErr) {}
+                            } else if (!data) {
+                                // Authoritative empty inventory when Supabase has no row yet for this hostel
+                                const emptyInv = {};
+                                this._memoryHostelInventory.set(poolId, emptyInv);
+                                this._memoryHostelInventory.set(normHostel, emptyInv);
+                                return emptyInv;
+                            }
                         }
                     } catch (dbErr) {
                         console.warn('[Hostel Inventory DB Fetch Note]:', dbErr.message);
                     }
                 }
 
-                // 2. Secondary fallback: check memory cache
+                // 2. Secondary fallback: check memory cache (only when DB unreachable)
                 if (this._memoryHostelInventory.has(poolId)) {
                     return this._memoryHostelInventory.get(poolId);
                 }
@@ -1025,7 +1230,7 @@ const supabaseDb = {
                     return this._memoryHostelInventory.get(normHostel);
                 }
 
-                // 3. Fallback to local file (with backward compatibility for un-hyphenated keys)
+                // 3. Fallback to local file (offline / local test fixtures only)
                 const fileData = this._loadLocalFile();
                 const hostelData = fileData[poolId]
                     || fileData[poolId.toUpperCase().replace(/[^A-Z0-9]/g, '')]
@@ -1036,26 +1241,23 @@ const supabaseDb = {
                 this._memoryHostelInventory.set(poolId, hostelData);
                 this._memoryHostelInventory.set(normHostel, hostelData);
                 return hostelData;
-            }, forceFresh ? 0 : 30000); // 30s TTL for public storefront, 0 for forceFresh/admin
+            }, forceFresh ? 0 : 10000);
         },
 
-        async getAllHostelInventories() {
+        async getAllHostelInventories(forceFresh = false) {
+            if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+                await supabaseDb.products.ensureFreshCache(forceFresh);
+            }
+            if (forceFresh) {
+                cache.delete('inventory:all');
+            }
+
             return await cache.wrap('inventory:all', async () => {
                 const result = {};
 
-                // 1. Populate from memory cache
-                for (const [hostel, inv] of this._memoryHostelInventory.entries()) {
-                    result[hostel] = inv;
-                }
-
-                // 2. Fallback to local file
-                const fileData = this._loadLocalFile();
-                for (const [hostel, inv] of Object.entries(fileData)) {
-                    if (!result[hostel]) result[hostel] = inv;
-                }
-
-                // 3. Supabase app_availability table (authoritative single source of truth)
+                // 1. Supabase app_availability table (authoritative single source of truth)
                 const supabase = getSupabaseClient();
+                let dbSucceeded = false;
                 if (supabase) {
                     try {
                         const { data, error } = await supabase
@@ -1064,6 +1266,7 @@ const supabaseDb = {
                             .like('id', 'inventory_%');
 
                         if (!error && Array.isArray(data)) {
+                            dbSucceeded = true;
                             for (const row of data) {
                                 const rawHostel = row.id.replace(/^inventory_/, '').replace(/_/g, '-');
                                 const normHostel = this._normalizeHostelId(rawHostel);
@@ -1080,11 +1283,22 @@ const supabaseDb = {
                         console.warn('[All Hostel Inventory Fetch Note]:', dbErr.message);
                     }
                 }
+
+                if (!dbSucceeded) {
+                    for (const [hostel, inv] of this._memoryHostelInventory.entries()) {
+                        result[hostel] = inv;
+                    }
+                    const fileData = this._loadLocalFile();
+                    for (const [hostel, inv] of Object.entries(fileData)) {
+                        if (!result[hostel]) result[hostel] = inv;
+                    }
+                }
+
                 return result;
-            }, 30000);
+            }, forceFresh ? 0 : 10000);
         },
 
-        async setProductStock(hostelId, productId, { stock_left, in_stock, deleted }) {
+        async _mutateHostelInventory(hostelId, mutatorFn) {
             const normHostel = this._normalizeHostelId(hostelId);
             let poolId = normHostel;
             let siblingHostels = [normHostel];
@@ -1095,150 +1309,242 @@ const supabaseDb = {
             } catch (e) {}
 
             const key = this._getStorageKey(poolId);
-            const inv = await this.getHostelInventory(poolId, true);
-            const isDeleted = Boolean(deleted);
-            const finalStock = isDeleted ? 0 : Math.max(0, parseInt(stock_left !== undefined ? stock_left : 0, 10));
-            const finalInStock = isDeleted ? false : (finalStock > 0 && (in_stock !== undefined ? Boolean(in_stock) : true));
-
-            inv[productId] = {
-                stock_left: finalStock,
-                in_stock: finalInStock,
-                deleted: isDeleted,
-                updated_at: new Date().toISOString()
-            };
-
-            this._memoryHostelInventory.set(poolId, inv);
-            for (const sib of siblingHostels) {
-                this._memoryHostelInventory.set(sib, inv);
-            }
-
-            // Persist to local file for pool and all member hostels
-            const fileData = this._loadLocalFile();
-            fileData[poolId] = inv;
-            for (const sib of siblingHostels) {
-                fileData[sib] = inv;
-            }
-            this._saveLocalFile(fileData);
-
-            // Persist to Supabase app_availability
             const supabase = getSupabaseClient();
+            const MAX_CAS_RETRIES = 8;
+
+            let finalInv = null;
+            let mutationResult = null;
+
             if (supabase) {
-                const upsertRows = [{
-                    id: key,
-                    is_locked: false,
-                    lock_type: 'NONE',
-                    message: JSON.stringify(inv),
-                    updated_at: new Date().toISOString()
-                }];
-                if (poolId !== normHostel) {
-                    for (const sib of siblingHostels) {
-                        upsertRows.push({
-                            id: this._getStorageKey(sib),
-                            is_locked: false,
-                            lock_type: 'NONE',
-                            message: JSON.stringify(inv),
-                            updated_at: new Date().toISOString()
-                        });
+                for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+                    const { data: existingRow, error: readErr } = await supabase
+                        .from('app_availability')
+                        .select('id, message, updated_at')
+                        .eq('id', key)
+                        .maybeSingle();
+
+                    if (readErr) {
+                        throw new Error(`Failed to read inventory from database: ${readErr.message}`);
+                    }
+
+                    let currentInv = {};
+                    if (existingRow && existingRow.message) {
+                        try {
+                            const parsed = JSON.parse(existingRow.message);
+                            if (parsed && typeof parsed === 'object') {
+                                currentInv = { ...parsed };
+                            }
+                        } catch (pErr) {}
+                    }
+
+                    // Deep-copy target keys via mutator
+                    const workingInv = JSON.parse(JSON.stringify(currentInv));
+                    mutationResult = await mutatorFn(workingInv, { poolId, normHostel, siblingHostels });
+                    const nextMessage = JSON.stringify(workingInv);
+                    const nextUpdatedAt = new Date().toISOString();
+
+                    if (existingRow) {
+                        let updateQuery = supabase
+                            .from('app_availability')
+                            .update({
+                                is_locked: false,
+                                lock_type: 'NONE',
+                                message: nextMessage,
+                                updated_at: nextUpdatedAt
+                            })
+                            .eq('id', key);
+
+                        if (existingRow.updated_at) {
+                            updateQuery = updateQuery.eq('updated_at', existingRow.updated_at);
+                        } else if (existingRow.message !== undefined && existingRow.message !== null) {
+                            updateQuery = updateQuery.eq('message', existingRow.message);
+                        }
+
+                        const { data: casRows, error: casErr } = await updateQuery.select('id');
+                        if (casErr) {
+                            throw new Error(`Failed to persist inventory to database: ${casErr.message}`);
+                        }
+                        if (Array.isArray(casRows) && casRows.length > 0) {
+                            finalInv = workingInv;
+                            break;
+                        }
+                    } else {
+                        const { error: insertErr } = await supabase
+                            .from('app_availability')
+                            .insert([{
+                                id: key,
+                                is_locked: false,
+                                lock_type: 'NONE',
+                                message: nextMessage,
+                                updated_at: nextUpdatedAt
+                            }]);
+
+                        if (!insertErr) {
+                            finalInv = workingInv;
+                            break;
+                        }
+                        if (insertErr.code !== '23505') {
+                            throw new Error(`Failed to initialize hostel inventory in database: ${insertErr.message}`);
+                        }
+                    }
+
+                    // Another request won CAS; retry cleanly with jittered backoff
+                    if (attempt < MAX_CAS_RETRIES - 1) {
+                        await new Promise(r => setTimeout(r, 15 + Math.floor(Math.random() * 25)));
                     }
                 }
-                const { error: upsertErr } = await supabase
-                    .from('app_availability')
-                    .upsert(upsertRows);
-                if (upsertErr) {
-                    throw new Error(`Failed to persist inventory to database: ${upsertErr.message}`);
+
+                if (!finalInv) {
+                    const err = new Error('Concurrent inventory modification detected. Please retry.');
+                    err.status = 409;
+                    err.code = 'CONFLICT';
+                    throw err;
                 }
+
+                // Propagate merged pool snapshot to sibling hostel keys when shared group active
+                if (poolId !== normHostel && siblingHostels.length > 0) {
+                    const syncRows = siblingHostels.map(sib => ({
+                        id: this._getStorageKey(sib),
+                        is_locked: false,
+                        lock_type: 'NONE',
+                        message: JSON.stringify(finalInv),
+                        updated_at: new Date().toISOString()
+                    }));
+                    const { error: sibErr } = await supabase.from('app_availability').upsert(syncRows);
+                    if (sibErr) {
+                        throw new Error(`Failed to sync sibling hostel inventory: ${sibErr.message}`);
+                    }
+                }
+            } else {
+                const currentInv = JSON.parse(JSON.stringify(await this.getHostelInventory(poolId, true) || {}));
+                mutationResult = await mutatorFn(currentInv, { poolId, normHostel, siblingHostels });
+                finalInv = currentInv;
             }
 
-            // Cache invalidation & updates across pool and all sibling hostels
-            cache.set(`inventory:hostel:${poolId}`, inv, 30000);
+            this._memoryHostelInventory.set(poolId, finalInv);
             for (const sib of siblingHostels) {
-                cache.set(`inventory:hostel:${sib}`, inv, 30000);
+                this._memoryHostelInventory.set(sib, finalInv);
             }
-            cache.invalidateProducts();
-            cache.clearByPrefix('home:base:');
+
+            if (!isServerlessRuntime()) {
+                const fileData = this._loadLocalFile();
+                fileData[poolId] = finalInv;
+                for (const sib of siblingHostels) {
+                    fileData[sib] = finalInv;
+                }
+                this._saveLocalFile(fileData);
+            }
+
+            if (supabaseDb.products && typeof supabaseDb.products.bumpCatalogVersion === 'function') {
+                await supabaseDb.products.bumpCatalogVersion();
+            } else {
+                cache.invalidateProducts();
+                cache.clearByPrefix('home:base:');
+            }
+
+            cache.set(`inventory:hostel:${poolId}`, finalInv, 10000);
+            for (const sib of siblingHostels) {
+                cache.set(`inventory:hostel:${sib}`, finalInv, 10000);
+            }
+
+            return { inv: finalInv, poolId, normHostel, siblingHostels, result: mutationResult };
+        },
+
+        async setProductStock(hostelId, productId, { stock_left, in_stock, deleted, expected_stock_updated_at }) {
+            const hasExpectedStockToken = expected_stock_updated_at !== undefined;
+            const out = await this._mutateHostelInventory(hostelId, async (inv) => {
+                const existingEntry = inv[productId];
+                const currentStockUpdatedAt = existingEntry?.updated_at || null;
+                if (hasExpectedStockToken && currentStockUpdatedAt !== (expected_stock_updated_at || null)) {
+                    const conflictErr = new Error('Conflict: Stock/availability for this product was just updated by another admin. Refresh and retry.');
+                    conflictErr.status = 409;
+                    conflictErr.code = 'CONFLICT';
+                    conflictErr.latestStock = existingEntry || { stock_left: 0, in_stock: false, updated_at: null };
+                    throw conflictErr;
+                }
+
+                const isDeleted = Boolean(deleted);
+                const finalStock = isDeleted ? 0 : Math.max(0, parseInt(stock_left !== undefined ? stock_left : 0, 10) || 0);
+                const finalInStock = isDeleted ? false : (finalStock > 0 && (in_stock !== undefined ? Boolean(in_stock) : true));
+                const nowIso = new Date().toISOString();
+
+                inv[productId] = {
+                    stock_left: finalStock,
+                    in_stock: finalInStock,
+                    deleted: isDeleted,
+                    updated_at: nowIso
+                };
+                return inv[productId];
+            });
 
             return {
                 productId,
-                stock_left: finalStock,
-                in_stock: finalInStock,
-                deleted: isDeleted,
-                hostel_id: normHostel,
-                shared_pool_id: poolId
+                stock_left: out.result.stock_left,
+                in_stock: out.result.in_stock,
+                deleted: out.result.deleted,
+                stock_updated_at: out.result.updated_at,
+                hostel_id: out.normHostel,
+                shared_pool_id: out.poolId
+            };
+        },
+
+        async adjustProductStock(hostelId, productId, delta, { expected_stock_updated_at } = {}) {
+            const numericDelta = Number(delta) || 0;
+            const hasExpectedStockToken = expected_stock_updated_at !== undefined;
+            const out = await this._mutateHostelInventory(hostelId, async (inv) => {
+                const existingEntry = inv[productId];
+                const currentStockUpdatedAt = existingEntry?.updated_at || null;
+                if (hasExpectedStockToken && currentStockUpdatedAt !== (expected_stock_updated_at || null)) {
+                    const conflictErr = new Error('Conflict: Stock for this product was just updated by another admin. Refresh and retry.');
+                    conflictErr.status = 409;
+                    conflictErr.code = 'CONFLICT';
+                    conflictErr.latestStock = existingEntry || { stock_left: 0, in_stock: false, updated_at: null };
+                    throw conflictErr;
+                }
+
+                const currentStock = existingEntry && !existingEntry.deleted
+                    ? Math.max(0, Number(existingEntry.stock_left) || 0)
+                    : 0;
+                const finalStock = Math.max(0, currentStock + numericDelta);
+                const finalInStock = finalStock > 0;
+                const nowIso = new Date().toISOString();
+
+                inv[productId] = {
+                    stock_left: finalStock,
+                    in_stock: finalInStock,
+                    deleted: false,
+                    updated_at: nowIso
+                };
+                return inv[productId];
+            });
+
+            return {
+                productId,
+                stock_left: out.result.stock_left,
+                in_stock: out.result.in_stock,
+                deleted: false,
+                stock_updated_at: out.result.updated_at,
+                hostel_id: out.normHostel,
+                shared_pool_id: out.poolId
             };
         },
 
         async batchUpdateStock(hostelId, updates = []) {
             if (!Array.isArray(updates) || updates.length === 0) return;
-            const normHostel = this._normalizeHostelId(hostelId);
-            let poolId = normHostel;
-            let siblingHostels = [normHostel];
-            try {
-                const hostelGroupService = require('../services/hostelGroupService');
-                poolId = hostelGroupService.getSharedPoolId(normHostel);
-                siblingHostels = hostelGroupService.getSiblingHostels(normHostel);
-            } catch (e) {}
-
-            const key = this._getStorageKey(poolId);
-            const inv = await this.getHostelInventory(poolId);
-            for (const u of updates) {
-                if (u.productId) {
-                    const finalStock = Math.max(0, parseInt(u.newStock, 10));
-                    inv[u.productId] = {
-                        stock_left: finalStock,
-                        in_stock: u.newInStock !== undefined ? Boolean(u.newInStock) : finalStock > 0,
-                        updated_at: new Date().toISOString()
-                    };
-                }
-            }
-
-            this._memoryHostelInventory.set(poolId, inv);
-            for (const sib of siblingHostels) {
-                this._memoryHostelInventory.set(sib, inv);
-            }
-
-            // Persist to local file for pool and sibling hostels
-            const fileData = this._loadLocalFile();
-            fileData[poolId] = inv;
-            for (const sib of siblingHostels) {
-                fileData[sib] = inv;
-            }
-            this._saveLocalFile(fileData);
-
-            // Persist to Supabase app_availability
-            const supabase = getSupabaseClient();
-            if (supabase) {
-                const upsertRows = [{
-                    id: key,
-                    is_locked: false,
-                    lock_type: 'NONE',
-                    message: JSON.stringify(inv),
-                    updated_at: new Date().toISOString()
-                }];
-                if (poolId !== normHostel) {
-                    for (const sib of siblingHostels) {
-                        upsertRows.push({
-                            id: this._getStorageKey(sib),
-                            is_locked: false,
-                            lock_type: 'NONE',
-                            message: JSON.stringify(inv),
-                            updated_at: new Date().toISOString()
-                        });
+            await this._mutateHostelInventory(hostelId, async (inv) => {
+                const nowIso = new Date().toISOString();
+                for (const u of updates) {
+                    if (u.productId) {
+                        const finalStock = Math.max(0, parseInt(u.newStock, 10) || 0);
+                        inv[u.productId] = {
+                            stock_left: finalStock,
+                            in_stock: u.newInStock !== undefined ? Boolean(u.newInStock) : finalStock > 0,
+                            deleted: false,
+                            updated_at: nowIso
+                        };
                     }
                 }
-                const { error: upsertErr } = await supabase
-                    .from('app_availability')
-                    .upsert(upsertRows);
-                if (upsertErr) {
-                    throw new Error(`Failed to batch persist inventory to database: ${upsertErr.message}`);
-                }
-            }
-
-            cache.set(`inventory:hostel:${poolId}`, inv, 30000);
-            for (const sib of siblingHostels) {
-                cache.set(`inventory:hostel:${sib}`, inv, 30000);
-            }
-            cache.invalidateProducts();
-            cache.clearByPrefix('home:base:');
+            });
         }
     },
 

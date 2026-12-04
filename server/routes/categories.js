@@ -6,8 +6,37 @@ const cache = require('../cache');
 // GET /api/categories
 router.get('/', async (req, res) => {
     try {
-        const payload = await cache.wrap('categories:list', async () => {
-            const categories = await supabaseDb.products.getCategories();
+        const rawHostel = req.query.hostel_id || req.query.hostel || '';
+        const hostelId = (rawHostel && rawHostel !== 'all' && rawHostel !== 'ALL')
+            ? (supabaseDb.products?._normalizeHostelCode?.(rawHostel) || rawHostel)
+            : null;
+        const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
+
+        if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+            await supabaseDb.products.ensureFreshCache(forceFresh);
+        }
+
+        const listCacheKey = `categories:list:${hostelId || 'all'}`;
+        if (forceFresh) cache.delete(listCacheKey);
+
+        const payload = await cache.wrap(listCacheKey, async () => {
+            const allProducts = await supabaseDb.products.getAll({
+                includeInactive: false,
+                hostel_id: hostelId || undefined,
+                force: forceFresh
+            });
+
+            const categoryStats = new Map();
+            (allProducts || []).filter(p => !p.deleted).forEach(p => {
+                if (!p.category) return;
+                if (!categoryStats.has(p.category)) {
+                    categoryStats.set(p.category, { name: p.category, product_count: 0, in_stock_count: 0 });
+                }
+                const entry = categoryStats.get(p.category);
+                entry.product_count++;
+                if (p.in_stock && Number(p.stock_left) > 0) entry.in_stock_count++;
+            });
+            const categories = Array.from(categoryStats.values());
 
             const categoryMeta = {
                 "Quick's Instant Food": { icon: 'ramen_dining', color: 'secondary-container', description: 'magiee, Cup Noodles, Pasta & Kitchen Specials' },
@@ -29,9 +58,9 @@ router.get('/', async (req, res) => {
             }));
 
             return { categories: result };
-        }, 300000);
+        }, forceFresh ? 0 : 15000);
 
-        res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=300');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
         res.json(payload);
     } catch (err) {
         console.error('[Categories Fetch Error]:', err.message);
@@ -43,15 +72,33 @@ router.get('/', async (req, res) => {
 router.get('/:name', async (req, res) => {
     const { name } = req.params;
     const { subcategory, sort } = req.query;
-    const cacheKey = `categories:${name}:${subcategory || 'all'}:${sort || 'default'}`;
+    const rawHostel = req.query.hostel_id || req.query.hostel || '';
+    const hostelId = (rawHostel && rawHostel !== 'all' && rawHostel !== 'ALL')
+        ? (supabaseDb.products?._normalizeHostelCode?.(rawHostel) || rawHostel)
+        : null;
+    const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
+    const cacheKey = `categories:${hostelId || 'all'}:${name}:${subcategory || 'all'}:${sort || 'default'}`;
 
     try {
+        if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+            await supabaseDb.products.ensureFreshCache(forceFresh);
+        }
+        if (forceFresh) cache.delete(cacheKey);
+
         const payload = await cache.wrap(cacheKey, async () => {
-            const products = await supabaseDb.products.getAll({
+            const rawProducts = await supabaseDb.products.getAll({
                 includeInactive: true,
                 category: name,
                 subcategory,
-                sort
+                sort,
+                hostel_id: hostelId || undefined,
+                force: forceFresh
+            });
+            const products = (rawProducts || []).filter(p => !p.deleted).map(p => {
+                const copy = { ...p };
+                delete copy.cost_price;
+                delete copy.cost;
+                return copy;
             });
 
             // Extract subcategories
@@ -70,9 +117,9 @@ router.get('/:name', async (req, res) => {
                 subcategories: Object.values(subcategoryMap),
                 products
             };
-        }, 300000);
+        }, forceFresh ? 0 : 15000);
 
-        res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
         res.json(payload);
     } catch (err) {
         console.error('[Category Details Error]:', err.message);

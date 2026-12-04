@@ -97,10 +97,21 @@ router.get('/', async (req, res) => {
     try {
         const tzOffset = req.query.tz || 'default';
         const userId = req.query.userId || req.headers['x-user-id'] || null;
-        const hostelId = req.query.hostel_id || req.query.hostel || 'BH-13';
+        const rawHostel = req.query.hostel_id || req.query.hostel || 'BH-13';
+        const hostelId = (supabaseDb.products && typeof supabaseDb.products._normalizeHostelCode === 'function')
+            ? supabaseDb.products._normalizeHostelCode(rawHostel)
+            : rawHostel;
+        const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
+
+        if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+            await supabaseDb.products.ensureFreshCache(forceFresh);
+        }
 
         // 1. Fetch or retrieve global catalog & section data from shared micro-cache (< 0.1ms)
         const homeCacheKey = `home:base:${hostelId}:${tzOffset}`;
+        if (forceFresh) {
+            cache.delete(homeCacheKey);
+        }
         const baseFeed = await cache.wrap(homeCacheKey, async () => {
             let hour;
             if (tzOffset !== 'default') {
@@ -120,7 +131,7 @@ router.get('/', async (req, res) => {
             let dbUnavailable = false;
             try {
                 const fetchWithTimeout = Promise.race([
-                    supabaseDb.products.getAll({ hostel_id: hostelId, includeInactive: false }),
+                    supabaseDb.products.getAll({ hostel_id: hostelId, includeInactive: false, force: forceFresh }),
                     new Promise((_, reject) => setTimeout(() => reject(new Error('DATABASE_FETCH_TIMEOUT')), 10000))
                 ]);
                 rawProducts = await fetchWithTimeout;
@@ -176,7 +187,7 @@ router.get('/', async (req, res) => {
                     tag: 'INSTANT_FREE'
                 }
             };
-        }, 300000);
+        }, forceFresh ? 0 : 15000);
 
         if (baseFeed.dbUnavailable) {
             cache.delete(homeCacheKey);
@@ -200,12 +211,10 @@ router.get('/', async (req, res) => {
         const bannerData = await getActiveBannersData();
 
         // 3. Fast shallow merge and send
-        // Cache on Vercel Edge CDN for 60s when live public catalog loaded without user personalization
-        if (!isPersonalizedBuyAgain && !baseFeed.dbUnavailable && Array.isArray(baseFeed.all_products) && baseFeed.all_products.length > 0) {
-            res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
-        } else {
-            res.setHeader('Cache-Control', 'private, no-store');
-        }
+        // Do not serve stale product prices/stock from Edge CDN or browser HTTP cache
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
 
         const { dbUnavailable: _omitDbFlag, ...publicBaseFeed } = baseFeed;
         res.json({

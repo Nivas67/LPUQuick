@@ -21,14 +21,35 @@ function levenshtein(a, b) {
 // GET /api/search?q=
 router.get('/', async (req, res) => {
     const query = (req.query.q || '').trim().toLowerCase();
+    const rawHostel = req.query.hostel_id || req.query.hostel || '';
+    const hostelId = (rawHostel && rawHostel !== 'all' && rawHostel !== 'ALL')
+        ? (supabaseDb.products?._normalizeHostelCode?.(rawHostel) || rawHostel)
+        : null;
+    const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
 
     if (!query) {
         return res.json({ results: [], suggestions: [] });
     }
 
     try {
-        const payload = await cache.wrap(`search:q:${query}`, async () => {
-            const allProducts = await supabaseDb.products.getAll({ includeInactive: false });
+        if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+            await supabaseDb.products.ensureFreshCache(forceFresh);
+        }
+        const searchCacheKey = `search:${hostelId || 'all'}:q:${query}`;
+        if (forceFresh) cache.delete(searchCacheKey);
+
+        const payload = await cache.wrap(searchCacheKey, async () => {
+            const rawProducts = await supabaseDb.products.getAll({
+                includeInactive: false,
+                hostel_id: hostelId || undefined,
+                force: forceFresh
+            });
+            const allProducts = (rawProducts || []).filter(p => !p.deleted).map(p => {
+                const copy = { ...p };
+                delete copy.cost_price;
+                delete copy.cost;
+                return copy;
+            });
 
             // Score each product based on name + category + subcategory + tags + typo tolerance
             const scored = allProducts.map(p => {
@@ -85,9 +106,9 @@ router.get('/', async (req, res) => {
                 results,
                 suggestions
             };
-        }, 300000);
+        }, forceFresh ? 0 : 15000);
 
-        res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
         res.json(payload);
     } catch (err) {
         console.error('[Search Error]:', err.message);

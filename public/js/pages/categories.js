@@ -670,23 +670,18 @@ window.pageInits.categories = async function () {
         }
     }
 
-    // Load Products from API (with 0ms in-memory fast-path)
-    async function loadProductsData() {
+    // Load Products from API (with 0ms in-memory fast-path when full catalog is indexed)
+    async function loadProductsData(forceRefresh = false) {
         try {
-            if (window.__cachedProducts && window.__cachedProducts.size > 0) {
-                allProducts = Array.from(window.__cachedProducts.values());
+            const activeHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+            if (!forceRefresh && window.__fullCatalogIndexed && window.__cachedProducts && window.__cachedProducts.size > 0) {
+                allProducts = Array.from(window.__cachedProducts.values()).filter(p => !p.deleted);
                 renderRail();
                 filterAndRenderProducts();
                 return;
             }
-            if (window.homeFeedCache && Array.isArray(window.homeFeedCache.all_products) && window.homeFeedCache.all_products.length > 0) {
-                allProducts = window.homeFeedCache.all_products;
-                renderRail();
-                filterAndRenderProducts();
-                return;
-            }
-            const res = await window.api.fetchProducts();
-            allProducts = res?.products || [];
+            const res = await window.api.fetchProducts(null, activeHostel, forceRefresh);
+            allProducts = (res?.products || []).filter(p => !p.deleted);
             renderRail();
             filterAndRenderProducts();
         } catch (e) {
@@ -700,6 +695,24 @@ window.pageInits.categories = async function () {
                 `;
             }
         }
+    }
+
+    if (typeof window !== 'undefined') {
+        if (window.__categoriesCatalogRefreshHandler) {
+            window.removeEventListener('lpuquick:catalog-refreshed', window.__categoriesCatalogRefreshHandler);
+        }
+        window.__categoriesCatalogRefreshHandler = () => {
+            if (window.location.hash.includes('categories') && document.getElementById('cat-products-grid')) {
+                if (window.__cachedProducts && window.__cachedProducts.size > 0) {
+                    allProducts = Array.from(window.__cachedProducts.values()).filter(p => !p.deleted);
+                    renderRail();
+                    filterAndRenderProducts();
+                } else {
+                    loadProductsData(true);
+                }
+            }
+        };
+        window.addEventListener('lpuquick:catalog-refreshed', window.__categoriesCatalogRefreshHandler);
     }
 
     // Veg Toggle
