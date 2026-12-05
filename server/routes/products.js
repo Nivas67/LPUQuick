@@ -137,6 +137,21 @@ function analyzeProductOwnership(existing, targetHostel) {
     const originRaw = existing?.origin_hostel || existing?.hostel_id || 'BH-13';
     const originNorm = String(originRaw).toUpperCase().replace(/[^A-Z0-9]/g, '');
     const targetNorm = normalizeHostelCode(targetHostel).toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+    const assignedList = Array.isArray(existing?.assigned_hostels) && existing.assigned_hostels.length > 0
+        ? existing.assigned_hostels
+        : null;
+    if (assignedList) {
+        const assignedNorms = assignedList.map(h => String(h).toUpperCase().replace(/[^A-Z0-9]/g, ''));
+        const inAssigned = assignedNorms.includes(targetNorm);
+        return {
+            isCampusBaseline: false,
+            isCustomForThisHostel: inAssigned,
+            belongsToOtherHostel: !inAssigned,
+            originRaw
+        };
+    }
+
     const isCampusBaseline = Boolean(existing?.is_campus_baseline) || originNorm === 'BH13' || originNorm === 'ALL' || originNorm === 'CAMPUS';
 
     let isSharedSibling = false;
@@ -149,6 +164,29 @@ function analyzeProductOwnership(existing, targetHostel) {
     const isCustomForThisHostel = !isCampusBaseline && (originNorm === targetNorm || isSharedSibling);
     const belongsToOtherHostel = !isCampusBaseline && !isCustomForThisHostel;
     return { isCampusBaseline, isCustomForThisHostel, belongsToOtherHostel, originRaw };
+}
+
+function parseAssignedHostelsInput(rawInput) {
+    if (rawInput === undefined || rawInput === null) return null;
+    let list = [];
+    if (Array.isArray(rawInput)) {
+        list = rawInput;
+    } else if (typeof rawInput === 'string' && rawInput.trim()) {
+        try {
+            const parsed = JSON.parse(rawInput);
+            list = Array.isArray(parsed) ? parsed : rawInput.split(',');
+        } catch (e) {
+            list = rawInput.split(',');
+        }
+    }
+    const clean = Array.from(new Set(
+        list
+            .map(h => String(h || '').trim())
+            .filter(h => h && h.toUpperCase() !== 'ALL')
+            .map(h => normalizeHostelCode(h))
+            .filter(Boolean)
+    ));
+    return clean.length > 0 ? clean : null;
 }
 
 function findUnauthorizedCatalogDiffs(existing, bodyUpdates) {
@@ -552,7 +590,7 @@ router.get('/', async (req, res) => {
 
 // POST /api/products/admin/create (Add new product to Supabase)
 router.post('/admin/create', requireAdmin, async (req, res) => {
-    const { name, category, subcategory, price, mrp, cost_price, cost, unit, size, image_url, description, tags, bestseller, is_new, stock_left, hostel_id } = req.body;
+    const { name, category, subcategory, price, mrp, cost_price, cost, unit, size, image_url, description, tags, bestseller, is_new, stock_left, hostel_id, prep_time_minutes, assigned_hostels, in_stock } = req.body;
 
     if (!name || !String(name).trim() || !category || !String(category).trim() || price === undefined || price === '') {
         return res.status(400).json({ success: false, error: 'Name, category, and price are required' });
@@ -562,17 +600,38 @@ router.post('/admin/create', requireAdmin, async (req, res) => {
     const numericMrp = (mrp !== undefined && mrp !== null && mrp !== '') ? Number(mrp) : numericPrice;
     const numericCost = Number(cost_price !== undefined ? cost_price : (cost !== undefined ? cost : 0));
     const numericStock = stock_left !== undefined && stock_left !== '' ? Number(stock_left) : 0;
+    const numericPrepTime = prep_time_minutes !== undefined && prep_time_minutes !== null && prep_time_minutes !== ''
+        ? Number(prep_time_minutes)
+        : 10;
 
-    if (isNaN(numericPrice) || numericPrice < 0 || isNaN(numericMrp) || numericMrp < 0 || isNaN(numericCost) || numericCost < 0 || isNaN(numericStock) || numericStock < 0) {
-        return res.status(400).json({ success: false, error: 'Price, MRP, cost, and stock must be valid non-negative numbers.' });
+    if (isNaN(numericPrice) || numericPrice < 0 || isNaN(numericMrp) || numericMrp < 0 || isNaN(numericCost) || numericCost < 0 || isNaN(numericStock) || numericStock < 0 || isNaN(numericPrepTime) || numericPrepTime < 1) {
+        return res.status(400).json({ success: false, error: 'Price, MRP, cost, prep time, and stock must be valid numbers.' });
     }
 
     try {
-        const hostelScope = resolveTargetHostelForMutation(req, hostel_id || req.body.hostel || null);
+        const parsedAssignedHostels = parseAssignedHostelsInput(assigned_hostels);
+        const primaryHostelInput = hostel_id || req.body.hostel || (parsedAssignedHostels && parsedAssignedHostels[0]) || null;
+        const hostelScope = resolveTargetHostelForMutation(req, primaryHostelInput);
         if (!hostelScope.allowed) {
             return res.status(hostelScope.status).json({ success: false, code: hostelScope.code, error: hostelScope.error });
         }
         const targetHostel = hostelScope.targetHostel;
+        const isOwner = hostelScope.isOwner;
+
+        if (parsedAssignedHostels && !isOwner) {
+            const unauthorizedHostel = parsedAssignedHostels.find(h => req.admin?.canAccessHostel && !req.admin.canAccessHostel(h));
+            if (unauthorizedHostel) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN',
+                    error: `Forbidden: You do not have permission to assign products to ${unauthorizedHostel}.`
+                });
+            }
+        }
+
+        const effectiveHostels = parsedAssignedHostels && parsedAssignedHostels.length > 0
+            ? parsedAssignedHostels
+            : null;
 
         let finalImageUrl = image_url;
         if (finalImageUrl && finalImageUrl.startsWith('data:image/')) {
@@ -580,12 +639,14 @@ router.post('/admin/create', requireAdmin, async (req, res) => {
         }
 
         const targetStock = Math.max(0, Math.floor(numericStock));
-        const targetInStock = targetStock > 0;
+        const targetInStock = in_stock !== undefined ? Boolean(in_stock && targetStock > 0) : (targetStock > 0);
 
-        // When creating a product for targetHostel, pass actual stock and in_stock so tags encode stock:<num>, hostel:<hostel>
+        // When creating a product for targetHostel (or selected hostels), preserve existing group-hostel inventory sync
         const created = await supabaseDb.products.create({
             name: String(name).trim(),
-            hostel_id: targetHostel,
+            hostel_id: effectiveHostels ? effectiveHostels[0] : targetHostel,
+            assigned_hostels: effectiveHostels,
+            prep_time_minutes: Math.max(1, Math.round(numericPrepTime)),
             category: String(category).trim(),
             subcategory: subcategory || '',
             price: numericPrice,
@@ -602,27 +663,41 @@ router.post('/admin/create', requireAdmin, async (req, res) => {
             in_stock: targetInStock
         });
 
-        // Always save isolated inventory for targetHostel
+        const hostelsToSeed = effectiveHostels || [targetHostel];
         if (supabaseDb.inventory) {
-            await supabaseDb.inventory.setProductStock(targetHostel, created.id, {
-                stock_left: targetStock,
-                in_stock: targetInStock,
-                deleted: false
-            });
+            for (const h of hostelsToSeed) {
+                await supabaseDb.inventory.setProductStock(h, created.id, {
+                    stock_left: targetStock,
+                    in_stock: targetInStock,
+                    deleted: false
+                });
+            }
         }
 
         invalidateAllProductCaches();
-        const freshProduct = await supabaseDb.products.getById(created.id, targetHostel, true);
+        const freshProduct = await supabaseDb.products.getById(created.id, effectiveHostels ? effectiveHostels[0] : targetHostel, true);
 
-        broadcastSiblingInventory(created.id, targetStock, targetInStock, targetHostel);
-        if (typeof broadcastCatalogUpdate === 'function') {
-            broadcastCatalogUpdate(created.id, targetHostel, 'create', freshProduct || created);
+        for (const h of hostelsToSeed) {
+            broadcastSiblingInventory(created.id, targetStock, targetInStock, h);
+            if (typeof broadcastCatalogUpdate === 'function') {
+                broadcastCatalogUpdate(created.id, h, 'create', freshProduct || created);
+            }
         }
 
         res.json({
             success: true,
-            message: `Product created for ${targetHostel}`,
-            product: freshProduct || { ...created, stock_left: targetStock, in_stock: targetInStock, hostel_id: targetHostel, origin_hostel: targetHostel }
+            message: effectiveHostels && effectiveHostels.length > 1
+                ? `Product created for ${effectiveHostels.join(', ')}`
+                : `Product created for ${effectiveHostels ? effectiveHostels[0] : targetHostel}`,
+            product: freshProduct || {
+                ...created,
+                stock_left: targetStock,
+                in_stock: targetInStock,
+                hostel_id: effectiveHostels ? effectiveHostels[0] : targetHostel,
+                origin_hostel: effectiveHostels ? effectiveHostels[0] : targetHostel,
+                assigned_hostels: effectiveHostels,
+                prep_time_minutes: Math.max(1, Math.round(numericPrepTime))
+            }
         });
     } catch (err) {
         console.error('[Create Product Error]:', err.message);
@@ -697,6 +772,20 @@ router.put('/admin/update/:id', requireAdmin, async (req, res) => {
             : (Object.prototype.hasOwnProperty.call(updateData, 'stock_updated_at') ? updateData.stock_updated_at : undefined);
 
         // Build clean catalog update fields (strip concurrency & hostel-routing control keys)
+        const parsedUpdateHostels = Object.prototype.hasOwnProperty.call(updateData, 'assigned_hostels')
+            ? parseAssignedHostelsInput(updateData.assigned_hostels)
+            : undefined;
+        if (parsedUpdateHostels && !isOwner) {
+            const unauthorizedHostel = parsedUpdateHostels.find(h => req.admin?.canAccessHostel && !req.admin.canAccessHostel(h));
+            if (unauthorizedHostel) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN',
+                    error: `Forbidden: You do not have permission to assign this product to ${unauthorizedHostel}.`
+                });
+            }
+        }
+
         const catalogUpdates = { ...updateData };
         delete catalogUpdates.id;
         delete catalogUpdates.hostel_id;
@@ -710,6 +799,17 @@ router.put('/admin/update/:id', requireAdmin, async (req, res) => {
         delete catalogUpdates.expected_stock_updated_at;
         delete catalogUpdates.origin_hostel;
         delete catalogUpdates.is_campus_baseline;
+        delete catalogUpdates.sync_assigned_hostels;
+        if (parsedUpdateHostels !== undefined) {
+            catalogUpdates.assigned_hostels = parsedUpdateHostels;
+        }
+        if (updateData.prep_time_minutes !== undefined && updateData.prep_time_minutes !== '') {
+            const parsedPrep = Number(updateData.prep_time_minutes);
+            if (isNaN(parsedPrep) || parsedPrep < 1) {
+                return res.status(400).json({ success: false, error: 'Preparation time must be at least 1 minute.' });
+            }
+            catalogUpdates.prep_time_minutes = Math.round(parsedPrep);
+        }
 
         // Store manager baseline check BEFORE uploading or mutating anything
         if (!isOwner && !isCustomForThisHostel) {
@@ -755,30 +855,34 @@ router.put('/admin/update/:id', requireAdmin, async (req, res) => {
             catalogUpdates.image_url = await uploadBase64ToSupabaseStorage(catalogUpdates.image_url, `prod_${id}`);
         }
 
-        if (!isOwner) {
-            if (isCustomForThisHostel && Object.keys(catalogUpdates).length > 0) {
-                await supabaseDb.products.update(id, catalogUpdates, { expectedVersion, hostelId: targetHostel });
-            }
-            if (targetStock !== undefined && supabaseDb.inventory) {
-                await supabaseDb.inventory.setProductStock(targetHostel, id, {
+        const canMutateCatalog = isOwner || isCustomForThisHostel;
+        if (canMutateCatalog && Object.keys(catalogUpdates).length > 0) {
+            await supabaseDb.products.update(id, catalogUpdates, { expectedVersion, hostelId: targetHostel });
+        }
+        if (targetStock !== undefined && supabaseDb.inventory) {
+            const syncTargets = (updateData.sync_assigned_hostels && Array.isArray(parsedUpdateHostels) && parsedUpdateHostels.length > 0)
+                ? parsedUpdateHostels
+                : [targetHostel];
+            for (let idx = 0; idx < syncTargets.length; idx++) {
+                await supabaseDb.inventory.setProductStock(syncTargets[idx], id, {
                     stock_left: targetStock,
                     in_stock: targetInStock,
                     deleted: false,
-                    expected_stock_updated_at: expectedStockUpdatedAt
+                    ...(idx === 0 ? { expected_stock_updated_at: expectedStockUpdatedAt } : {})
                 });
             }
-        } else {
-            // Platform Owner: update catalog metadata first (so version CAS runs before stock write), then stock
-            if (Object.keys(catalogUpdates).length > 0) {
-                await supabaseDb.products.update(id, catalogUpdates, { expectedVersion, hostelId: targetHostel });
-            }
-            if (targetStock !== undefined && supabaseDb.inventory) {
-                await supabaseDb.inventory.setProductStock(targetHostel, id, {
-                    stock_left: targetStock,
-                    in_stock: targetInStock,
-                    deleted: false,
-                    expected_stock_updated_at: expectedStockUpdatedAt
-                });
+        } else if (Array.isArray(parsedUpdateHostels) && parsedUpdateHostels.length > 0 && supabaseDb.inventory) {
+            const seedStock = existing.stock_left !== undefined ? existing.stock_left : 0;
+            const seedInStock = existing.in_stock !== undefined ? Boolean(existing.in_stock && seedStock > 0) : seedStock > 0;
+            const prevSet = new Set((existing.assigned_hostels || []).map(h => normalizeHostelCode(h)));
+            for (const h of parsedUpdateHostels) {
+                if (!prevSet.has(h)) {
+                    await supabaseDb.inventory.setProductStock(h, id, {
+                        stock_left: seedStock,
+                        in_stock: seedInStock,
+                        deleted: false
+                    });
+                }
             }
         }
 
@@ -786,7 +890,12 @@ router.put('/admin/update/:id', requireAdmin, async (req, res) => {
         const fresh = await supabaseDb.products.getById(id, targetHostel, true);
 
         if (targetStock !== undefined) {
-            broadcastSiblingInventory(id, fresh?.stock_left ?? targetStock, fresh?.in_stock ?? targetInStock, targetHostel);
+            const bHostels = (updateData.sync_assigned_hostels && Array.isArray(parsedUpdateHostels) && parsedUpdateHostels.length > 0)
+                ? parsedUpdateHostels
+                : [targetHostel];
+            for (const bh of bHostels) {
+                broadcastSiblingInventory(id, fresh?.stock_left ?? targetStock, fresh?.in_stock ?? targetInStock, bh);
+            }
         }
         if (typeof broadcastCatalogUpdate === 'function') {
             broadcastCatalogUpdate(id, isOwner && existing.is_campus_baseline ? 'ALL' : targetHostel, 'update', fresh);

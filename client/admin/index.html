@@ -658,8 +658,8 @@
                                         class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white animate-pulse">LIVE
                                         KITCHEN</span>
                                 </div>
-                                <p class="text-xs text-[#5c5f60]">Assigned food preparation orders, kitchen workflow,
-                                    and cooking status</p>
+                                <p class="text-xs text-[#5c5f60]">Real-time order assignment, cooking status, and urgent
+                                    timer alerts</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
@@ -681,8 +681,25 @@
                         </div>
                     </div>
 
+                    <!-- Alert banner for orders in Pending Assignment -->
+                    <div id="dash-food-pending-alert"
+                        class="hidden p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="material-symbols-outlined text-base text-rose-600">notification_important</span>
+                            <span id="dash-food-pending-alert-text">Orders waiting in Pending Assignment — no eligible cook available!</span>
+                        </div>
+                        <button type="button" onclick="switchView('food-dept')"
+                            class="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold hover:bg-rose-700 cursor-pointer shrink-0">
+                            Assign Now
+                        </button>
+                    </div>
+
                     <!-- Kitchen Quick Status Bar -->
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <div class="bg-white/90 p-3 rounded-xl border border-rose-200">
+                            <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Pending Assign</p>
+                            <p class="text-lg font-black text-rose-700" id="dash-food-stat-pending">0</p>
+                        </div>
                         <div class="bg-white/90 p-3 rounded-xl border border-amber-200">
                             <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Active In Kitchen</p>
                             <p class="text-lg font-black text-amber-700" id="dash-food-stat-active">0</p>
@@ -696,8 +713,8 @@
                             <p class="text-lg font-black text-emerald-700" id="dash-food-stat-ready">0</p>
                         </div>
                         <div class="bg-white/90 p-3 rounded-xl border border-blue-200">
-                            <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Today's Kitchen Total</p>
-                            <p class="text-lg font-black text-blue-700" id="dash-food-stat-total">0</p>
+                            <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Today Revenue / Done</p>
+                            <p class="text-lg font-black text-blue-700" id="dash-food-stat-total">₹0 (0)</p>
                         </div>
                     </div>
 
@@ -707,9 +724,10 @@
                             <thead>
                                 <tr
                                     class="border-b border-amber-200 bg-amber-50/80 text-amber-900 font-bold uppercase text-[10px]">
-                                    <th class="p-3">Order ID</th>
+                                    <th class="p-3">Order &amp; Time</th>
                                     <th class="p-3">Student / Hostel Room</th>
                                     <th class="p-3">Quick's Instant Food Items</th>
+                                    <th class="p-3">Amount &amp; Prep</th>
                                     <th class="p-3">Assigned Chef</th>
                                     <th class="p-3">Kitchen Status</th>
                                     <th class="p-3 text-right">Quick Action</th>
@@ -717,7 +735,7 @@
                             </thead>
                             <tbody id="dash-food-orders-tbody" class="divide-y divide-amber-100">
                                 <tr>
-                                    <td colspan="6" class="p-6 text-center text-[#5c5f60]">Loading food department
+                                    <td colspan="7" class="p-6 text-center text-[#5c5f60]">Loading food department
                                         queue...</td>
                                 </tr>
                             </tbody>
@@ -3712,50 +3730,237 @@
                     </div>
                 </div>
 
-                <!-- KPI Metric Cards -->
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                    <div class="glass-panel p-4 flex items-center gap-3">
-                        <div
-                            class="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                            <span class="material-symbols-outlined text-xl">chef_hat</span>
+                <!-- 8 Kitchen KPI Metric Cards -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-rose-500">
+                        <div class="w-10 h-10 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-xl">hourglass_top</span>
                         </div>
                         <div>
-                            <p class="text-[11px] font-semibold text-[#5c5f60]">Cooks On Duty</p>
-                            <h4 class="text-xl font-bold text-amber-800" id="stat-food-cooks-duty">0</h4>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Pending Orders</p>
+                            <h4 class="text-xl font-bold text-rose-800" id="stat-food-pending">0</h4>
                         </div>
                     </div>
-                    <div class="glass-panel p-4 flex items-center gap-3">
-                        <div
-                            class="w-10 h-10 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
-                            <span class="material-symbols-outlined text-xl">orders</span>
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-indigo-500">
+                        <div class="w-10 h-10 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-xl">assignment_ind</span>
                         </div>
                         <div>
-                            <p class="text-[11px] font-semibold text-[#5c5f60]">Total Food Orders</p>
-                            <h4 class="text-xl font-bold text-blue-800" id="stat-food-total-orders">0</h4>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Assigned Orders</p>
+                            <h4 class="text-xl font-bold text-indigo-800" id="stat-food-assigned">0</h4>
                         </div>
                     </div>
-                    <div class="glass-panel p-4 flex items-center gap-3">
-                        <div
-                            class="w-10 h-10 rounded-2xl bg-orange-100 text-orange-700 flex items-center justify-center shrink-0">
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-amber-500">
+                        <div class="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-xl">soup_kitchen</span>
+                        </div>
+                        <div>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Active in Kitchen</p>
+                            <h4 class="text-xl font-bold text-amber-800" id="stat-food-active-kitchen">0</h4>
+                        </div>
+                    </div>
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-orange-500">
+                        <div class="w-10 h-10 rounded-2xl bg-orange-100 text-orange-700 flex items-center justify-center shrink-0">
                             <span class="material-symbols-outlined text-xl">cooking</span>
                         </div>
                         <div>
-                            <p class="text-[11px] font-semibold text-[#5c5f60]">Currently Cooking</p>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Cooking Right Now</p>
                             <h4 class="text-xl font-bold text-orange-700" id="stat-food-active-prep">0</h4>
                         </div>
                     </div>
-                    <div class="glass-panel p-4 flex items-center gap-3">
-                        <div
-                            class="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-emerald-500">
+                        <div class="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-xl">takeout_dining</span>
+                        </div>
+                        <div>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Ready for Pickup</p>
+                            <h4 class="text-xl font-bold text-emerald-700" id="stat-food-ready-count">0</h4>
+                        </div>
+                    </div>
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-blue-500">
+                        <div class="w-10 h-10 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
                             <span class="material-symbols-outlined text-xl">done_all</span>
                         </div>
                         <div>
-                            <p class="text-[11px] font-semibold text-[#5c5f60]">Ready / Completed</p>
-                            <h4 class="text-xl font-bold text-emerald-700" id="stat-food-ready-comp">0</h4>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Completed Today</p>
+                            <h4 class="text-xl font-bold text-blue-800" id="stat-food-ready-comp">0</h4>
+                        </div>
+                    </div>
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-teal-500">
+                        <div class="w-10 h-10 rounded-2xl bg-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-xl">chef_hat</span>
+                        </div>
+                        <div>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Available Cooks</p>
+                            <h4 class="text-xl font-bold text-teal-800" id="stat-food-cooks-duty">0</h4>
+                        </div>
+                    </div>
+                    <div class="glass-panel p-4 flex items-center gap-3 border-l-4 border-l-emerald-600">
+                        <div class="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-xl">currency_rupee</span>
+                        </div>
+                        <div>
+                            <p class="text-[11px] font-semibold text-[#5c5f60]">Today's Kitchen Revenue</p>
+                            <h4 class="text-xl font-bold text-emerald-800" id="stat-food-today-revenue">₹0</h4>
                         </div>
                     </div>
                 </div>
 
+                <!-- Pending Assignment Alert in Kitchen Hub -->
+                <div id="food-dept-pending-banner"
+                    class="hidden glass-panel p-4 border-2 border-rose-300 bg-rose-50/90 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="flex items-center gap-3">
+                        <span class="material-symbols-outlined text-rose-600 text-2xl">notification_important</span>
+                        <div>
+                            <h4 class="font-bold text-sm text-rose-900">Orders Waiting in Pending Assignment</h4>
+                            <p id="food-dept-pending-banner-text" class="text-xs text-rose-700">No eligible cook was available when the order arrived. Please assign a cook or set a cook to Available.</p>
+                        </div>
+                    </div>
+                    <button type="button" onclick="filterFoodOrdersByStatus('Pending Assignment')"
+                        class="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs cursor-pointer shrink-0">
+                        Show Pending Assignment
+                    </button>
+                </div>
+
+                <!-- ================= SECTION: FOOD REVENUE & PERFORMANCE DASHBOARD ================= -->
+                <div id="food-revenue-section" class="glass-panel p-5 rounded-2xl border border-[#DADCE0] space-y-5">
+                    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#DADCE0] pb-4">
+                        <div>
+                            <div class="flex items-center gap-2 mb-0.5">
+                                <span class="material-symbols-outlined text-emerald-600 text-xl">analytics</span>
+                                <h3 class="font-bold text-base text-[#181c1f]">Food Revenue &amp; Performance Analytics</h3>
+                            </div>
+                            <p class="text-[11px] text-[#5c5f60]">Calculated strictly from completed eligible food orders &amp; recorded selling prices (pending, failed, unpaid &amp; cancelled orders excluded from sales).</p>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 text-xs">
+                            <select id="food-rev-range-select" onchange="onFoodRevenueRangeChange()"
+                                class="border border-[#DADCE0] rounded-xl px-3 py-1.5 bg-white font-semibold text-[#181c1f] outline-none focus:border-amber-500 cursor-pointer">
+                                <option value="today">Today</option>
+                                <option value="yesterday">Yesterday</option>
+                                <option value="last_7_days">Last 7 Days</option>
+                                <option value="last_30_days">Last 30 Days</option>
+                                <option value="this_month">This Month</option>
+                                <option value="custom">Custom Date Range</option>
+                            </select>
+                            <div id="food-rev-custom-dates" class="hidden flex items-center gap-1.5">
+                                <input type="date" id="food-rev-start-date" class="border border-[#DADCE0] rounded-lg px-2 py-1 text-xs bg-white">
+                                <span class="text-[#5c5f60]">to</span>
+                                <input type="date" id="food-rev-end-date" class="border border-[#DADCE0] rounded-lg px-2 py-1 text-xs bg-white">
+                                <button type="button" onclick="loadFoodRevenueDashboard()" class="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-bold text-xs cursor-pointer">Apply</button>
+                            </div>
+                            <select id="food-rev-hostel-filter" onchange="loadFoodRevenueDashboard()"
+                                class="border border-[#DADCE0] rounded-xl px-3 py-1.5 bg-white font-semibold text-[#181c1f] outline-none cursor-pointer">
+                                <option value="ALL">All Hostels</option>
+                                <option value="GH-1">GH-1</option>
+                                <option value="GH-2">GH-2</option>
+                                <option value="GH-3">GH-3</option>
+                                <option value="GH-4">GH-4</option>
+                                <option value="GH-5">GH-5</option>
+                                <option value="GH-6">GH-6</option>
+                                <option value="GH-11">GH-11</option>
+                                <option value="GH-12">GH-12</option>
+                                <option value="BH-12">BH-12</option>
+                                <option value="BH-13">BH-13</option>
+                            </select>
+                            <button type="button" onclick="loadFoodRevenueDashboard()"
+                                class="p-1.5 border border-[#DADCE0] rounded-xl bg-white hover:bg-gray-50 text-[#3c4043] cursor-pointer" title="Refresh Analytics">
+                                <span class="material-symbols-outlined text-base">refresh</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 9 Revenue KPI Grid -->
+                    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2.5">
+                        <div class="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200">
+                            <p class="text-[10px] font-semibold text-emerald-800 uppercase">Today Revenue</p>
+                            <p class="text-base font-black text-emerald-900 mt-0.5" id="rev-today-food">₹0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-blue-50/80 border border-blue-200">
+                            <p class="text-[10px] font-semibold text-blue-800 uppercase">Gross Food Sales</p>
+                            <p class="text-base font-black text-blue-900 mt-0.5" id="rev-total-sales">₹0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-white border border-[#DADCE0]">
+                            <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Today Completed</p>
+                            <p class="text-base font-black text-[#181c1f] mt-0.5" id="rev-today-completed">0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-white border border-[#DADCE0]">
+                            <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Total Completed</p>
+                            <p class="text-base font-black text-[#181c1f] mt-0.5" id="rev-total-completed">0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-white border border-[#DADCE0]">
+                            <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Avg Order Value</p>
+                            <p class="text-base font-black text-[#181c1f] mt-0.5" id="rev-aov">₹0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-white border border-[#DADCE0]">
+                            <p class="text-[10px] font-semibold text-[#5c5f60] uppercase">Items Sold</p>
+                            <p class="text-base font-black text-[#181c1f] mt-0.5" id="rev-items-sold">0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200">
+                            <p class="text-[10px] font-semibold text-rose-800 uppercase">Cancelled Orders</p>
+                            <p class="text-base font-black text-rose-900 mt-0.5" id="rev-cancelled-orders">0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-amber-50/80 border border-amber-200">
+                            <p class="text-[10px] font-semibold text-amber-800 uppercase">Refund Amount</p>
+                            <p class="text-base font-black text-amber-900 mt-0.5" id="rev-refund-amount">₹0</p>
+                        </div>
+                        <div class="p-3 rounded-xl bg-emerald-600 text-white border border-emerald-700 shadow-xs">
+                            <p class="text-[10px] font-bold text-emerald-100 uppercase">Net Food Revenue</p>
+                            <p class="text-base font-black mt-0.5" id="rev-net-revenue">₹0</p>
+                        </div>
+                    </div>
+
+                    <!-- Hostel-wise Revenue & Cook-wise Performance Tables -->
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div class="border border-[#DADCE0] rounded-xl overflow-hidden bg-white">
+                            <div class="px-4 py-2.5 bg-[#f7fafd] border-b border-[#DADCE0] flex items-center justify-between">
+                                <h4 class="font-bold text-xs text-[#181c1f] uppercase tracking-wider">Hostel-Wise Food Revenue</h4>
+                                <span class="text-[10px] text-[#5c5f60] font-semibold">Selected Range</span>
+                            </div>
+                            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+                                <table class="w-full text-left text-xs border-collapse">
+                                    <thead>
+                                        <tr class="border-b border-[#DADCE0] bg-gray-50 text-[10px] font-bold text-[#5c5f60] uppercase">
+                                            <th class="p-2.5">Hostel</th>
+                                            <th class="p-2.5 text-center">Done</th>
+                                            <th class="p-2.5 text-center">Items</th>
+                                            <th class="p-2.5 text-right">Gross Sales</th>
+                                            <th class="p-2.5 text-right">Refunds</th>
+                                            <th class="p-2.5 text-right">Net Revenue</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="food-rev-hostel-tbody" class="divide-y divide-[#DADCE0]">
+                                        <tr><td colspan="6" class="p-6 text-center text-[#5c5f60]">Loading hostel revenue...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="border border-[#DADCE0] rounded-xl overflow-hidden bg-white">
+                            <div class="px-4 py-2.5 bg-[#f7fafd] border-b border-[#DADCE0] flex items-center justify-between">
+                                <h4 class="font-bold text-xs text-[#181c1f] uppercase tracking-wider">Cook-Wise Performance</h4>
+                                <span class="text-[10px] text-[#5c5f60] font-semibold">Completed Sales &amp; Avg Prep</span>
+                            </div>
+                            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+                                <table class="w-full text-left text-xs border-collapse">
+                                    <thead>
+                                        <tr class="border-b border-[#DADCE0] bg-gray-50 text-[10px] font-bold text-[#5c5f60] uppercase">
+                                            <th class="p-2.5">Cook</th>
+                                            <th class="p-2.5 text-center">Assigned</th>
+                                            <th class="p-2.5 text-center">Done</th>
+                                            <th class="p-2.5 text-center">Cooking</th>
+                                            <th class="p-2.5 text-center">Canc.</th>
+                                            <th class="p-2.5 text-right">Sales</th>
+                                            <th class="p-2.5 text-right">Avg Prep</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="food-rev-cook-tbody" class="divide-y divide-[#DADCE0]">
+                                        <tr><td colspan="7" class="p-6 text-center text-[#5c5f60]">Loading cook performance...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
                 <!-- ================= SECTION: QUICK'S INSTANT FOOD PRODUCTS & STOCK ================= -->
                 <div class="glass-panel overflow-hidden">
@@ -3773,8 +3978,8 @@
                             </div>
                             <h3 class="font-bold text-base text-[#181c1f]">Quick's Instant Food Catalog &amp; Live Stock
                             </h3>
-                            <p class="text-[11px] text-[#5c5f60]">All freshly cooked meals, noodles, and hot kitchen
-                                items. Stock and availability update in real time on the customer storefront.</p>
+                            <p class="text-[11px] text-[#5c5f60]">Hostel-assigned cooked food menu items, prep time,
+                                stock &amp; real-time availability.</p>
                         </div>
                         <div class="flex items-center gap-2 flex-wrap">
                             <div class="relative w-44 sm:w-56">
@@ -3804,8 +4009,8 @@
                             <thead>
                                 <tr
                                     class="border-b border-[#DADCE0] bg-amber-50/50 text-amber-950 font-semibold uppercase text-[11px]">
-                                    <th class="p-3.5">Food Product</th>
-                                    <th class="p-3.5">Subcategory</th>
+                                    <th class="p-3.5">Food Product &amp; Hostels</th>
+                                    <th class="p-3.5">Subcategory &amp; Prep</th>
                                     <th class="p-3.5">Selling Price</th>
                                     <th class="p-3.5">MRP</th>
                                     <th class="p-3.5">Live Stock</th>
@@ -3823,40 +4028,65 @@
                     </div>
                 </div>
 
-                <!-- Live Food Orders Queue (with Reassignment & Quick Status Updates) -->
+                <!-- Live Food Orders Queue (with Search, Multi-Filters, Urgent Flags, Reassignment & Valid Lifecycle Actions) -->
                 <div class="glass-panel overflow-hidden">
                     <div
-                        class="p-4 border-b border-[#DADCE0] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#f7fafd]">
-                        <div>
-                            <div class="flex items-center gap-2 mb-0.5">
-                                <h3 class="font-bold text-sm text-[#181c1f]">Quick's Instant Food Orders &amp; Kitchen
-                                    Queue</h3>
-                                <span id="food-orders-count-badge"
-                                    class="px-2 py-0.2 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">0
-                                    Total</span>
+                        class="p-4 border-b border-[#DADCE0] flex flex-col gap-3 bg-[#f7fafd]">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                                <div class="flex items-center gap-2 mb-0.5">
+                                    <h3 class="font-bold text-sm text-[#181c1f]">Quick's Instant Food Orders &amp; Kitchen Queue</h3>
+                                    <span id="food-orders-count-badge"
+                                        class="px-2 py-0.2 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">0 Total</span>
+                                </div>
+                                <p class="text-[11px] text-[#5c5f60]">Full workflow (New → Pending Assignment → Assigned → Accepted → Preparing → Cooking → Ready for Pickup → Picked Up / Delivered).</p>
                             </div>
-                            <p class="text-[11px] text-[#5c5f60]">Track orders for freshly prepared food. Update status
-                                (Placed → Cooking → Ready → Completed) or reassign cooks in real time.</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <input type="text" id="food-orders-search" oninput="renderFoodOrdersAdmin(foodOrdersCache)"
+                                    placeholder="Search order, customer, item..."
+                                    class="border border-[#DADCE0] rounded-xl px-3 py-1.5 text-xs bg-white w-44 sm:w-52 outline-none focus:border-amber-500">
+                                <select id="food-orders-filter-hostel" onchange="renderFoodOrdersAdmin(foodOrdersCache)"
+                                    class="border border-[#DADCE0] rounded-xl px-2.5 py-1.5 text-xs bg-white font-semibold outline-none cursor-pointer">
+                                    <option value="all">All Hostels</option>
+                                    <option value="GH-1">GH-1</option>
+                                    <option value="GH-2">GH-2</option>
+                                    <option value="GH-3">GH-3</option>
+                                    <option value="GH-4">GH-4</option>
+                                    <option value="GH-5">GH-5</option>
+                                    <option value="GH-6">GH-6</option>
+                                    <option value="GH-11">GH-11</option>
+                                    <option value="GH-12">GH-12</option>
+                                    <option value="BH-12">BH-12</option>
+                                    <option value="BH-13">BH-13</option>
+                                </select>
+                                <select id="food-orders-filter-cook" onchange="renderFoodOrdersAdmin(foodOrdersCache)"
+                                    class="border border-[#DADCE0] rounded-xl px-2.5 py-1.5 text-xs bg-white font-semibold outline-none cursor-pointer">
+                                    <option value="all">All Cooks</option>
+                                </select>
+                                <input type="date" id="food-orders-filter-date" onchange="renderFoodOrdersAdmin(foodOrdersCache)"
+                                    class="border border-[#DADCE0] rounded-xl px-2.5 py-1.5 text-xs bg-white outline-none cursor-pointer" title="Filter by Date">
+                            </div>
                         </div>
-                        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
-                            id="food-orders-status-filters">
+
+                        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5" id="food-orders-status-filters">
                             <button type="button" onclick="filterFoodOrdersByStatus('all')" data-status="all"
-                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-bold bg-[#3c4043] text-white cursor-pointer">All
-                                (<span id="count-food-all">0</span>)</button>
-                            <button type="button" onclick="filterFoodOrdersByStatus('placed')" data-status="placed"
-                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-amber-50 hover:text-amber-900 cursor-pointer">Placed
-                                (<span id="count-food-placed">0</span>)</button>
-                            <button type="button" onclick="filterFoodOrdersByStatus('preparing')"
-                                data-status="preparing"
-                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-orange-50 hover:text-orange-900 cursor-pointer">Cooking
-                                (<span id="count-food-preparing">0</span>)</button>
-                            <button type="button" onclick="filterFoodOrdersByStatus('ready')" data-status="ready"
-                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-emerald-50 hover:text-emerald-900 cursor-pointer">Ready
-                                (<span id="count-food-ready">0</span>)</button>
-                            <button type="button" onclick="filterFoodOrdersByStatus('completed')"
-                                data-status="completed"
-                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-blue-50 hover:text-blue-900 cursor-pointer">Completed
-                                (<span id="count-food-completed">0</span>)</button>
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-bold bg-[#3c4043] text-white cursor-pointer shrink-0">All (<span id="count-food-all">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Pending Assignment')" data-status="Pending Assignment"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-rose-50 hover:text-rose-900 cursor-pointer shrink-0">Pending Assign (<span id="count-food-pending">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Assigned to Cook')" data-status="Assigned to Cook"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-indigo-50 hover:text-indigo-900 cursor-pointer shrink-0">Assigned (<span id="count-food-assigned">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Accepted by Cook')" data-status="Accepted by Cook"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-amber-50 hover:text-amber-900 cursor-pointer shrink-0">Accepted (<span id="count-food-accepted">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Preparing')" data-status="Preparing"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-yellow-50 hover:text-yellow-900 cursor-pointer shrink-0">Preparing (<span id="count-food-preparing">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Cooking')" data-status="Cooking"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-orange-50 hover:text-orange-900 cursor-pointer shrink-0">Cooking (<span id="count-food-cooking">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Ready for Pickup')" data-status="Ready for Pickup"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-emerald-50 hover:text-emerald-900 cursor-pointer shrink-0">Ready (<span id="count-food-ready">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Picked Up / Delivered')" data-status="Picked Up / Delivered"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-blue-50 hover:text-blue-900 cursor-pointer shrink-0">Delivered (<span id="count-food-completed">0</span>)</button>
+                            <button type="button" onclick="filterFoodOrdersByStatus('Cancelled')" data-status="Cancelled"
+                                class="food-order-filter-btn px-3 py-1 rounded-full text-xs font-semibold border border-[#DADCE0] text-[#5c5f60] hover:bg-gray-100 text-[#5c5f60] cursor-pointer shrink-0">Cancelled (<span id="count-food-cancelled">0</span>)</button>
                         </div>
                     </div>
 
@@ -3865,18 +4095,21 @@
                             <thead>
                                 <tr
                                     class="border-b border-[#DADCE0] bg-gray-50/80 text-[#5c5f60] font-semibold uppercase text-[11px]">
-                                    <th class="p-3.5">Order ID &amp; Time</th>
-                                    <th class="p-3.5">Customer &amp; Location</th>
-                                    <th class="p-3.5">Food Items &amp; Qty</th>
-                                    <th class="p-3.5">Amount &amp; Pay</th>
-                                    <th class="p-3.5">Assigned Cook</th>
-                                    <th class="p-3.5">Order Status</th>
-                                    <th class="p-3.5 text-right">Update Status / Action</th>
+                                    <th class="p-3">Order ID</th>
+                                    <th class="p-3">Order Time</th>
+                                    <th class="p-3">Customer</th>
+                                    <th class="p-3">Hostel &amp; Room</th>
+                                    <th class="p-3">Food Items &amp; Qty</th>
+                                    <th class="p-3">Total Amount</th>
+                                    <th class="p-3">Assigned Cook</th>
+                                    <th class="p-3">Prep Time</th>
+                                    <th class="p-3">Kitchen Status</th>
+                                    <th class="p-3 text-right">Quick Actions</th>
                                 </tr>
                             </thead>
                             <tbody id="food-orders-admin-tbody" class="divide-y divide-[#DADCE0]">
                                 <tr>
-                                    <td colspan="7" class="p-8 text-center text-[#5c5f60]">Loading food orders...</td>
+                                    <td colspan="10" class="p-8 text-center text-[#5c5f60]">Loading food orders...</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -3893,26 +4126,25 @@
                         <span class="material-symbols-outlined text-amber-600 text-xl">tune</span>
                         <div>
                             <h3 class="font-bold text-sm text-[#181c1f]">Automatic Food Order Assignment Method</h3>
-                            <p class="text-[11px] text-[#5c5f60]">Configure how orders containing Instant Food products
-                                are automatically routed among kitchen staff.</p>
+                            <p class="text-[11px] text-[#5c5f60]">Strictly routes incoming hostel food orders only to
+                                Available cooks authorized for that hostel.</p>
                         </div>
                     </div>
                     <span
-                        class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">Quick's
-                        Instant Food Routing</span>
+                        class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">Hostel-Isolated Auto Routing</span>
                 </div>
 
                 <form id="food-config-form" onsubmit="window.saveFoodConfig(event)"
-                    class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+                    class="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
                     <div class="md:col-span-2">
                         <label class="block text-xs font-bold text-[#181c1f] mb-1">Assignment Method</label>
                         <select id="food-config-method" onchange="window.toggleSpecificCookSelect()"
                             class="w-full border border-[#DADCE0] rounded-xl p-2.5 text-xs bg-white font-medium focus:border-amber-500 outline-none">
                             <option value="least_loaded">⚖️ Least Loaded (Recommended - balances active prep queue)
                             </option>
-                            <option value="round_robin">🔄 Round Robin (Even cyclical distribution across active cooks)
+                            <option value="round_robin">🔄 Round Robin (Even cyclical distribution across available cooks)
                             </option>
-                            <option value="specific_cook">🎯 Specific Cook (Direct all food orders to single designated
+                            <option value="specific_cook">🎯 Specific Cook (Direct hostel orders to designated
                                 chef)</option>
                         </select>
                     </div>
@@ -3926,9 +4158,15 @@
                     </div>
 
                     <div>
-                        <label class="block text-xs font-bold text-[#181c1f] mb-1">Default Prep Target (Minutes)</label>
+                        <label class="block text-xs font-bold text-[#181c1f] mb-1">Default Prep (Mins)</label>
                         <input type="number" id="food-config-prep-time" min="5" max="60" value="15"
                             class="w-full border border-[#DADCE0] rounded-xl p-2.5 text-xs bg-white font-medium focus:border-amber-500 outline-none">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-[#181c1f] mb-1">Auto-Busy Threshold</label>
+                        <input type="number" id="food-config-busy-threshold" min="1" max="20" value="3"
+                            class="w-full border border-[#DADCE0] rounded-xl p-2.5 text-xs bg-white font-medium focus:border-amber-500 outline-none" title="Active orders before cook automatically turns Busy">
                     </div>
 
                     <div>
@@ -3947,8 +4185,7 @@
                     class="p-4 border-b border-[#DADCE0] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#f7fafd]">
                     <div>
                         <h3 class="font-bold text-sm text-[#181c1f]">Assigned Kitchen Staff &amp; Cooks</h3>
-                        <p class="text-[11px] text-[#5c5f60]">Employees with cook roles, their shift duty status, and
-                            permissions</p>
+                        <p class="text-[11px] text-[#5c5f60]">Manage cooks, assign single/multiple hostels, set Available / Busy / Offline status, and view active &amp; completed orders</p>
                     </div>
                     <button type="button" onclick="openStaffModalWithCookRole()"
                         class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer">
@@ -3963,10 +4200,10 @@
                             <tr
                                 class="border-b border-[#DADCE0] bg-gray-50/80 text-[#5c5f60] font-semibold uppercase text-[11px]">
                                 <th class="p-3.5">Cook Profile</th>
-                                <th class="p-3.5">Assigned Hostel</th>
-                                <th class="p-3.5">Duty Status</th>
-                                <th class="p-3.5">Active Prep Orders</th>
-                                <th class="p-3.5">Grocery Authorization</th>
+                                <th class="p-3.5">Assigned Hostels</th>
+                                <th class="p-3.5">Availability (Available / Busy / Offline)</th>
+                                <th class="p-3.5">Workload (Active / Done Today)</th>
+                                <th class="p-3.5">Orders History</th>
                                 <th class="p-3.5 text-right">Actions</th>
                             </tr>
                         </thead>
@@ -3979,6 +4216,23 @@
                 </div>
             </div>
 
+            <!-- Modal: Cook Active & Completed Orders Viewer -->
+            <div id="modal-cook-orders"
+                class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 hidden">
+                <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#DADCE0] space-y-4 max-h-[85vh] overflow-y-auto">
+                    <div class="flex justify-between items-center border-b border-[#DADCE0] pb-3">
+                        <div>
+                            <h3 class="font-bold text-base text-[#181c1f]" id="modal-cook-orders-title">Cook Orders Breakdown</h3>
+                            <p class="text-[11px] text-[#5c5f60]" id="modal-cook-orders-sub">Active preparation queue &amp; completed kitchen orders</p>
+                        </div>
+                        <button type="button" onclick="closeCookOrdersModal()" class="text-[#5c5f60] hover:text-[#181c1f]">
+                            <span class="material-symbols-outlined">close</span>
+                        </button>
+                    </div>
+                    <div id="modal-cook-orders-body" class="space-y-4 text-xs"></div>
+                </div>
+            </div>
+
             <!-- Modal: Reassign Food Order -->
             <div id="modal-reassign-food-order"
                 class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 hidden">
@@ -3986,7 +4240,7 @@
                     <div class="flex justify-between items-center border-b border-[#DADCE0] pb-3">
                         <div class="flex items-center gap-2">
                             <span class="material-symbols-outlined text-amber-600 text-xl">swap_horiz</span>
-                            <h3 class="font-bold text-base text-[#181c1f]">Reassign Food Order</h3>
+                            <h3 class="font-bold text-base text-[#181c1f]">Assign / Reassign Food Order</h3>
                         </div>
                         <button type="button" onclick="closeReassignFoodModal()"
                             class="text-[#5c5f60] hover:text-[#181c1f]">
@@ -4004,17 +4258,18 @@
                         </div>
 
                         <div>
-                            <label class="font-semibold text-[#262a2d] block mb-1">Assign to Cook *</label>
+                            <label class="font-semibold text-[#262a2d] block mb-1">Assign to Authorized Cook *</label>
                             <select id="reassign-cook-select" required
                                 class="w-full border border-[#DADCE0] rounded-xl p-2.5 focus:border-amber-500 outline-none text-xs bg-white font-medium">
-                                <option value="">Select an active cook...</option>
+                                <option value="">Select an eligible cook...</option>
                             </select>
+                            <p class="text-[10px] text-[#5c5f60] mt-1">Only cooks authorized for this order's hostel are selectable.</p>
                         </div>
 
                         <div>
-                            <label class="font-semibold text-[#262a2d] block mb-1">Reason for Reassignment</label>
+                            <label class="font-semibold text-[#262a2d] block mb-1">Reason for Assignment / Reassignment</label>
                             <input type="text" id="reassign-reason-input"
-                                placeholder="e.g. Previous cook on emergency break"
+                                placeholder="e.g. Manual dispatch or previous cook busy"
                                 class="w-full border border-[#DADCE0] rounded-xl p-2.5 focus:border-amber-500 outline-none text-xs">
                         </div>
 
@@ -4022,8 +4277,7 @@
                             <button type="button" onclick="closeReassignFoodModal()"
                                 class="px-4 py-2 border border-[#DADCE0] text-[#5c5f60] font-semibold rounded-xl hover:bg-gray-50 cursor-pointer">Cancel</button>
                             <button type="submit" id="btn-submit-reassign"
-                                class="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl shadow-xs cursor-pointer">Reassign
-                                Now</button>
+                                class="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl shadow-xs cursor-pointer">Assign Now</button>
                         </div>
                     </form>
                 </div>
@@ -7417,10 +7671,92 @@
                             class="w-full border border-[#DADCE0] rounded-lg p-2.5 focus:border-[#3c4043] outline-none">
                     </div>
                     <div>
-                        <label class="font-semibold text-[#262a2d] block mb-1 text-xs sm:text-sm">Initial Stock
+                        <label class="font-semibold text-[#262a2d] block mb-1 text-xs sm:text-sm">Available Stock
                             *</label>
                         <input id="form-product-stock" type="number" step="1" min="0" value="40"
                             class="w-full border border-[#DADCE0] rounded-lg p-2.5 focus:border-[#3c4043] outline-none">
+                    </div>
+                </div>
+
+                <!-- Preparation Time, Availability & Assigned Hostel Selection -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3" id="modal-food-prep-avail-row">
+                    <div>
+                        <label class="font-semibold text-[#262a2d] block mb-1 text-xs">Preparation Time (Mins)</label>
+                        <input id="form-product-prep-time" type="number" min="1" max="120" value="10" placeholder="10"
+                            class="w-full border border-[#DADCE0] rounded-lg p-2 focus:border-amber-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="font-semibold text-[#262a2d] block mb-1 text-xs">Availability Status</label>
+                        <select id="form-product-availability"
+                            class="w-full border border-[#DADCE0] rounded-lg p-2 focus:border-amber-500 outline-none bg-white font-medium">
+                            <option value="auto">Available when Stock &gt; 0</option>
+                            <option value="in_stock">Available (In Stock)</option>
+                            <option value="out_of_stock">Unavailable (Out of Stock)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Hostel Selection (Single & Multi-Hostel Food Assignment) -->
+                <div id="modal-food-hostels-section"
+                    class="hidden p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <label class="font-bold text-xs text-amber-950 flex items-center gap-1.5">
+                                <span class="material-symbols-outlined text-sm text-amber-700">apartment</span>
+                                <span>Assigned Hostel Selection (Single / Multiple) *</span>
+                            </label>
+                            <p class="text-[10px] text-amber-800 mt-0.5">Selected hostels receive this food item with the configured stock via existing group-hostel inventory sync.</p>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="toggleFoodProductHostelGroup('all')"
+                                class="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-[10px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer">All</button>
+                            <button type="button" onclick="toggleFoodProductHostelGroup('gh')"
+                                class="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-[10px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer">Girls (GH)</button>
+                            <button type="button" onclick="toggleFoodProductHostelGroup('clear')"
+                                class="px-2 py-0.5 rounded-md bg-white border border-gray-300 text-[10px] font-semibold text-gray-600 hover:bg-gray-100 cursor-pointer">Clear</button>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1" id="food-product-hostels-grid">
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-1">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-1</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-2">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-2</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-3">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-3</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-4">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-4</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-5">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-5</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-6">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-6</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-11">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-11</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="GH-12">
+                            <span class="font-bold text-[11px] text-[#181c1f]">GH-12</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="BH-12">
+                            <span class="font-bold text-[11px] text-[#181c1f]">BH-12</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer hover:border-amber-400">
+                            <input type="checkbox" class="food-product-hostel-cb accent-amber-600" value="BH-13">
+                            <span class="font-bold text-[11px] text-[#181c1f]">BH-13</span>
+                        </label>
                     </div>
                 </div>
                 <div id="modal-profit-preview"

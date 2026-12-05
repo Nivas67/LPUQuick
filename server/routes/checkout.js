@@ -420,7 +420,10 @@ async function executeOrderPlacement(req, res, { userId, guestUserId, paymentMet
 
         const foodOrderService = require('../services/foodOrderService');
         const isFoodOrder = orderItems.some(it => foodOrderService.isFoodProduct(it));
-        const estimatedDeliveryMins = orderMode === 'TAKEAWAY' ? (isFoodOrder ? 8 : 4) : (isFoodOrder ? 11 : 5);
+        const foodPrepTime = isFoodOrder
+            ? orderItems.reduce((mx, it) => Math.max(mx, Number(it.prep_time_minutes || 0)), 0) || 15
+            : null;
+        const estimatedDeliveryMins = orderMode === 'TAKEAWAY' ? (isFoodOrder ? Math.max(8, Math.min(30, foodPrepTime || 8)) : 4) : (isFoodOrder ? Math.max(11, foodPrepTime || 11) : 5);
 
         const orderPayload = {
             id: orderId,
@@ -447,6 +450,8 @@ async function executeOrderPlacement(req, res, { userId, guestUserId, paymentMet
             pickup_maps_url: storeModeSettings.maps_url,
             pickup_hours: storeModeSettings.hours,
             is_food_order: isFoodOrder,
+            prep_time_minutes: foodPrepTime,
+            food_status: isFoodOrder ? 'New Order' : null,
             estimated_delivery_mins: estimatedDeliveryMins
         };
 
@@ -524,10 +529,11 @@ async function executeOrderPlacement(req, res, { userId, guestUserId, paymentMet
         } catch (pushErr) {}
 
         // 4. Automatic Food Department Order Routing for Quick's Instant Food items
+        let foodMetaRecord = null;
         try {
             const foodOrderService = require('../services/foodOrderService');
             const instructions = (req.body.instructions || req.body.special_instructions || req.body.notes || '').trim();
-            await foodOrderService.handleNewFoodOrder({
+            foodMetaRecord = await foodOrderService.handleNewFoodOrder({
                 orderId,
                 orderPayload,
                 foodItems: orderItems,
@@ -540,7 +546,14 @@ async function executeOrderPlacement(req, res, { userId, guestUserId, paymentMet
         res.json({
             success: true,
             orderId,
-            order: createdOrder,
+            order: foodMetaRecord ? {
+                ...createdOrder,
+                is_food_order: true,
+                food_status: foodMetaRecord.food_status,
+                cook_id: foodMetaRecord.cook_id,
+                cook_name: foodMetaRecord.cook_name,
+                prep_time_minutes: foodMetaRecord.prep_time_minutes
+            } : createdOrder,
             pricing: {
                 subtotal,
                 global_discount: discountVal,

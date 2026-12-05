@@ -411,8 +411,10 @@ async function requireAdmin(req, res, next) {
             user.assigned_groups = null;
             user.canAccessHostel = () => true;
         } else {
-            let assignedHostel = null;
-            let explicitHostels = [];
+            let assignedHostel = user.assigned_hostel_id ? String(user.assigned_hostel_id).trim().toUpperCase() : null;
+            let explicitHostels = Array.isArray(user.assigned_hostels)
+                ? user.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean)
+                : [];
             if (user.dob && typeof user.dob === 'string' && user.dob.startsWith('{')) {
                 try {
                     const parsedDob = JSON.parse(user.dob);

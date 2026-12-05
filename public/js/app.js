@@ -3346,9 +3346,12 @@ function dispatchClientRealtimeEvent(data) {
     else if (data.type === 'CATALOG_UPDATE') {
         handleLiveCatalogChange(data);
     }
-    // 2. Live Order Status Updates from Admin
-    else if (data.type === 'STATUS_UPDATE' || data.type === 'ORDER_STATUS_UPDATE') {
-        handleLiveOrderStatusChange(data);
+    // 2. Live Order Status Updates from Admin & Kitchen
+    else if (data.type === 'STATUS_UPDATE' || data.type === 'ORDER_STATUS_UPDATE' || data.type === 'food_order_status_update' || data.type === 'FOOD_STATUS_UPDATE') {
+        handleLiveOrderStatusChange({
+            ...data,
+            status: data.status || data.food_status || 'Preparing'
+        });
     }
     // 3. New Order Confirmation
     else if (data.type === 'NEW_ORDER' && data.order) {
@@ -3516,8 +3519,8 @@ async function initClientSupabaseRealtime() {
         clientSupabaseChannel = clientSupabaseClient.channel('lpuquick_global_realtime');
 
         const events = [
-            'INVENTORY_UPDATE', 'CATALOG_UPDATE', 'STATUS_UPDATE', 'ORDER_STATUS_UPDATE', 'NEW_ORDER',
-            'ORDER_DELETED', 'CLIENT_LOCK_UPDATE', 'USER_BLOCKED', 'USER_UNBLOCKED',
+            'INVENTORY_UPDATE', 'CATALOG_UPDATE', 'STATUS_UPDATE', 'ORDER_STATUS_UPDATE', 'FOOD_STATUS_UPDATE',
+            'NEW_ORDER', 'ORDER_DELETED', 'CLIENT_LOCK_UPDATE', 'USER_BLOCKED', 'USER_UNBLOCKED',
             'ADVERTISEMENTS_UPDATED', 'ORDER_CLAIMED', 'HOSTEL_STATUS_CHANGED'
         ];
 

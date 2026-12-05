@@ -363,6 +363,34 @@ const supabaseDb = {
             return 'BH-13';
         },
 
+        _extractAssignedHostels(p) {
+            if (!p) return null;
+            let rawList = null;
+            if (Array.isArray(p.assigned_hostels) && p.assigned_hostels.length > 0) {
+                rawList = p.assigned_hostels;
+            } else if (typeof p.assigned_hostels === 'string' && p.assigned_hostels.trim()) {
+                try {
+                    const parsed = JSON.parse(p.assigned_hostels);
+                    if (Array.isArray(parsed) && parsed.length > 0) rawList = parsed;
+                } catch (e) {
+                    rawList = p.assigned_hostels.split(',').map(s => s.trim()).filter(Boolean);
+                }
+            } else if (typeof p.tags === 'string') {
+                const m = p.tags.match(/assigned_hostels:\s*([A-Za-z0-9_| -]+)/i);
+                if (m && m[1]) {
+                    rawList = m[1].split('|').map(s => s.trim()).filter(Boolean);
+                }
+            }
+            if (!Array.isArray(rawList) || rawList.length === 0) return null;
+            const normalized = Array.from(new Set(
+                rawList
+                    .filter(h => h && String(h).trim().toUpperCase() !== 'ALL')
+                    .map(h => this._normalizeHostelCode(h))
+                    .filter(Boolean)
+            ));
+            return normalized.length > 0 ? normalized : null;
+        },
+
         _formatProduct(p) {
             if (!p) return null;
             // Stock strictly defaults to 0 for unstocked products.
@@ -371,10 +399,14 @@ const supabaseDb = {
             const stock_left = isNaN(rawStock) || rawStock < 0 ? 0 : rawStock;
             const in_stock = Boolean(stock_left > 0 && p.in_stock !== false);
             
-            // Extract normalized hostel_id from direct column or tag fallback (Defaulting cleanly to BH-13)
-            const hostel_id = this._extractProductHostel(p);
+            // Extract normalized hostel_id and explicit assigned_hostels from direct column or tag fallback
+            const assigned_hostels = this._extractAssignedHostels(p);
+            const hostel_id = assigned_hostels && assigned_hostels.length > 0
+                ? assigned_hostels[0]
+                : this._extractProductHostel(p);
             const cleanOrigin = hostel_id.toUpperCase().replace(/[^A-Z0-9]/g, '');
-            const isCampus = cleanOrigin === 'BH13' || cleanOrigin === 'ALL' || cleanOrigin === 'CAMPUS';
+            const isCampus = (!assigned_hostels || assigned_hostels.length === 0) &&
+                (cleanOrigin === 'BH13' || cleanOrigin === 'ALL' || cleanOrigin === 'CAMPUS');
 
             let image_url = p.image_url;
             const supabaseBaseUrl = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
@@ -394,10 +426,15 @@ const supabaseDb = {
                 }
             }
             const parsedVersion = Number(p.version);
+            const parsedPrep = p.prep_time_minutes !== undefined && p.prep_time_minutes !== null
+                ? Math.max(1, parseInt(p.prep_time_minutes, 10) || 10)
+                : 10;
             return {
                 ...p,
                 hostel_id,
                 origin_hostel: hostel_id,
+                assigned_hostels,
+                prep_time_minutes: parsedPrep,
                 is_campus_baseline: isCampus,
                 version: Number.isFinite(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 1,
                 updated_at: p.updated_at || p.created_at || null,
@@ -418,10 +455,44 @@ const supabaseDb = {
             const rawOrigin = prod.origin_hostel || prod.hostel_id || 'BH-13';
             const originHostel = rawOrigin.toUpperCase().replace(/[^A-Z0-9]/g, '');
             const targetHostelNorm = normalizedTarget.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const assignedList = Array.isArray(prod.assigned_hostels) && prod.assigned_hostels.length > 0
+                ? prod.assigned_hostels
+                : null;
             
             // Preserve origin hostel identity while assigning active hostel view
             prod.origin_hostel = this._normalizeHostelCode(rawOrigin);
             prod.hostel_id = normalizedTarget;
+
+            // Strict multi-hostel assignment filter (without altering group-hostel inventory pools)
+            if (assignedList) {
+                const assignedNorms = assignedList.map(h => String(h).toUpperCase().replace(/[^A-Z0-9]/g, ''));
+                if (!assignedNorms.includes(targetHostelNorm)) {
+                    prod.deleted = true;
+                    prod.stock_left = 0;
+                    prod.in_stock = false;
+                    prod.stock_updated_at = null;
+                    return prod;
+                }
+                const override = hostelInventory[prod.id];
+                if (override !== undefined) {
+                    if (override.deleted) {
+                        prod.deleted = true;
+                        prod.stock_left = 0;
+                        prod.in_stock = false;
+                    } else {
+                        prod.deleted = false;
+                        prod.stock_left = Math.max(0, Number(override.stock_left) || 0);
+                        prod.in_stock = Boolean(override.in_stock && prod.stock_left > 0);
+                    }
+                    prod.stock_updated_at = override.updated_at || null;
+                } else {
+                    prod.deleted = false;
+                    prod.stock_left = 0;
+                    prod.in_stock = false;
+                    prod.stock_updated_at = null;
+                }
+                return prod;
+            }
 
             const isCampusBaseline = originHostel === 'BH13' || originHostel === 'ALL' || originHostel === 'CAMPUS';
             let isSharedSibling = false;
@@ -497,10 +568,10 @@ const supabaseDb = {
                 };
 
                 try {
-                    const res = await buildProductQuery('id, hostel_id, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at, version, updated_at');
+                    const res = await buildProductQuery('id, hostel_id, assigned_hostels, prep_time_minutes, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at, version, updated_at');
                     if (!res.error) {
                         data = res.data;
-                    } else if (res.error.code === '42703' || (res.error.message && (res.error.message.includes('version') || res.error.message.includes('updated_at') || res.error.message.includes('hostel_id')))) {
+                    } else if (res.error.code === '42703' || (res.error.message && (res.error.message.includes('version') || res.error.message.includes('updated_at') || res.error.message.includes('hostel_id') || res.error.message.includes('assigned_hostels') || res.error.message.includes('prep_time_minutes')))) {
                         const fallbackRes = await buildProductQuery('id, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at');
                         if (!fallbackRes.error) {
                             data = fallbackRes.data;
@@ -777,13 +848,21 @@ const supabaseDb = {
             const id = productData.id || `prod_${uuidv4().slice(0, 8)}`;
             const stockNum = productData.stock_left !== undefined ? Math.max(0, parseInt(productData.stock_left, 10) || 0) : 0;
             const inStock = stockNum > 0 && productData.in_stock !== false;
-            const hostelId = this._normalizeHostelCode(productData.hostel_id || 'BH-13');
+            const assignedHostelsList = Array.isArray(productData.assigned_hostels) && productData.assigned_hostels.length > 0
+                ? Array.from(new Set(productData.assigned_hostels.map(h => this._normalizeHostelCode(h)).filter(Boolean)))
+                : null;
+            const hostelId = assignedHostelsList && assignedHostelsList.length > 0
+                ? assignedHostelsList[0]
+                : this._normalizeHostelCode(productData.hostel_id || 'BH-13');
+            const prepTimeMinutes = productData.prep_time_minutes !== undefined && productData.prep_time_minutes !== null && productData.prep_time_minutes !== ''
+                ? Math.max(1, parseInt(productData.prep_time_minutes, 10) || 10)
+                : 10;
             const now = new Date().toISOString();
 
             const existingTags = (productData.tags || '')
                 .split(',')
                 .map(t => t.trim())
-                .filter(t => t && !t.startsWith('stock:') && !t.startsWith('hostel:'));
+                .filter(t => t && !t.startsWith('stock:') && !t.startsWith('hostel:') && !t.startsWith('assigned_hostels:'));
             existingTags.push(`stock:${stockNum}`);
             existingTags.push(`hostel:${hostelId}`);
             const finalTags = existingTags.join(', ');
@@ -791,6 +870,8 @@ const supabaseDb = {
             const record = {
                 id,
                 hostel_id: hostelId,
+                assigned_hostels: assignedHostelsList,
+                prep_time_minutes: prepTimeMinutes,
                 name: productData.name,
                 category: productData.category || 'Snacks & Drinks',
                 subcategory: productData.subcategory || '',
@@ -824,10 +905,14 @@ const supabaseDb = {
                 error = e;
             }
 
-            if (error && (error.code === '42703' || error.code === '23503' || (error.message && (error.message.includes('version') || error.message.includes('updated_at') || error.message.includes('hostel_id'))))) {
+            if (error && (error.code === '42703' || error.code === '23503' || (error.message && (error.message.includes('version') || error.message.includes('updated_at') || error.message.includes('hostel_id') || error.message.includes('assigned_hostels') || error.message.includes('prep_time_minutes'))))) {
                 const fallbackRecord = { ...record };
                 if (error.code === '23503' || (error.message && error.message.includes('hostel_id'))) {
                     delete fallbackRecord.hostel_id;
+                }
+                if (error.code === '42703' || (error.message && (error.message.includes('assigned_hostels') || error.message.includes('prep_time_minutes')))) {
+                    delete fallbackRecord.assigned_hostels;
+                    delete fallbackRecord.prep_time_minutes;
                 }
                 if (error.code === '42703' || (error.message && (error.message.includes('version') || error.message.includes('updated_at')))) {
                     delete fallbackRecord.version;
@@ -875,6 +960,18 @@ const supabaseDb = {
             if (updates.bestseller !== undefined) updateFields.bestseller = Boolean(updates.bestseller);
             if (updates.is_new !== undefined) updateFields.is_new = Boolean(updates.is_new);
             if (updates.tags !== undefined) updateFields.tags = updates.tags;
+            if (updates.prep_time_minutes !== undefined && updates.prep_time_minutes !== null && updates.prep_time_minutes !== '') {
+                updateFields.prep_time_minutes = Math.max(1, parseInt(updates.prep_time_minutes, 10) || 10);
+            }
+            if (updates.assigned_hostels !== undefined) {
+                if (Array.isArray(updates.assigned_hostels) && updates.assigned_hostels.length > 0) {
+                    updateFields.assigned_hostels = Array.from(new Set(
+                        updates.assigned_hostels.map(h => this._normalizeHostelCode(h)).filter(Boolean)
+                    ));
+                } else {
+                    updateFields.assigned_hostels = null;
+                }
+            }
             if (updates.hostel_id !== undefined && updates.hostel_id !== 'all' && updates.hostel_id !== 'ALL') {
                 updateFields.hostel_id = this._normalizeHostelCode(updates.hostel_id);
             }
@@ -2096,14 +2193,18 @@ const supabaseDb = {
                     rider_name: orderPayload.rider_name || 'Alex',
                     rider_lat: orderPayload.rider_lat || 31.2560,
                     rider_lng: orderPayload.rider_lng || 75.7030,
-                    delivery_address: orderAddr
+                    delivery_address: orderAddr,
+                    is_food_order: Boolean(orderPayload.is_food_order),
+                    food_status: orderPayload.is_food_order ? (orderPayload.food_status || 'New Order') : null,
+                    prep_time_minutes: orderPayload.prep_time_minutes !== undefined ? (parseInt(orderPayload.prep_time_minutes, 10) || 15) : null,
+                    refund_amount: Number(orderPayload.refund_amount) || 0
                 };
 
                 let orderData = null;
                 let formattedItems = [];
 
                 try {
-                    // 2. Insert core order record with automatic fallback if hostel_id column not yet present
+                    // 2. Insert core order record with automatic fallback if optional columns not yet present
                     let orderErr = null;
                     try {
                         const res = await supabase
@@ -2117,9 +2218,13 @@ const supabaseDb = {
                         orderErr = e;
                     }
 
-                    if (orderErr && orderErr.message && (orderErr.message.includes('hostel_id') || orderErr.code === '42703')) {
+                    if (orderErr && orderErr.message && (orderErr.message.includes('hostel_id') || orderErr.message.includes('is_food_order') || orderErr.message.includes('food_status') || orderErr.code === '42703')) {
                         const fallbackPayload = { ...coreOrderPayload };
-                        delete fallbackPayload.hostel_id;
+                        if (orderErr.message.includes('hostel_id')) delete fallbackPayload.hostel_id;
+                        delete fallbackPayload.is_food_order;
+                        delete fallbackPayload.food_status;
+                        delete fallbackPayload.prep_time_minutes;
+                        delete fallbackPayload.refund_amount;
                         const res2 = await supabase
                             .from('orders')
                             .insert([fallbackPayload])
@@ -2790,6 +2895,18 @@ const supabaseDb = {
             const updatePayload = { status: normStatus };
             if (options.payment_method) updatePayload.payment_method = options.payment_method;
             if (options.payment_status) updatePayload.payment_status = options.payment_status;
+            if (options.is_food_order !== undefined) updatePayload.is_food_order = Boolean(options.is_food_order);
+            if (options.food_status !== undefined) updatePayload.food_status = options.food_status;
+            if (options.cook_id !== undefined) updatePayload.cook_id = options.cook_id;
+            if (options.cook_name !== undefined) updatePayload.cook_name = options.cook_name;
+            if (options.prep_time_minutes !== undefined) updatePayload.prep_time_minutes = options.prep_time_minutes;
+            if (options.refund_amount !== undefined) updatePayload.refund_amount = Number(options.refund_amount) || 0;
+            if (options.cook_assigned_at !== undefined) updatePayload.cook_assigned_at = options.cook_assigned_at;
+            if (options.cooking_started_at !== undefined) updatePayload.cooking_started_at = options.cooking_started_at;
+            if (options.ready_at !== undefined) updatePayload.ready_at = options.ready_at;
+            if (options.completed_at !== undefined) updatePayload.completed_at = options.completed_at;
+            if (options.cancelled_at !== undefined) updatePayload.cancelled_at = options.cancelled_at;
+            if (options.status_history !== undefined) updatePayload.status_history = options.status_history;
 
             let { data, error } = await supabase
                 .from('orders')

@@ -448,7 +448,7 @@ router.get('/admin/all', requireAdmin, async (req, res) => {
             }
 
             const foodOrderService = require('../services/foodOrderService');
-            const foodMeta = foodOrderService.loadFoodMeta();
+            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
 
             // Food Orders Batch Detection from order_items (uses lightweight 5-min cached food product index)
             const foodOrdersMap = new Map();
@@ -541,10 +541,12 @@ router.get('/admin/all', requireAdmin, async (req, res) => {
                     items: resolvedFoodItems,
                     food_items: resolvedFoodItems,
                     is_food_order: isFood,
-                    estimated_delivery_mins: isFood ? 11 : 5,
-                    cook_name: meta?.cook_name || order.cook_name || (isFood ? 'Kitchen Chef' : null),
-                    cook_id: meta?.cook_id || order.cook_id || null,
-                    food_status: meta?.status || (isFood ? (order.status || 'Cooking') : null)
+                    estimated_delivery_mins: isFood ? (Number(order.prep_time_minutes || meta?.prep_time_minutes) || 11) : 5,
+                    prep_time_minutes: isFood ? (Number(order.prep_time_minutes || meta?.prep_time_minutes) || 15) : null,
+                    cook_name: order.cook_name || meta?.cook_name || (isFood ? 'Pending Assignment' : null),
+                    cook_id: order.cook_id || meta?.cook_id || null,
+                    food_status: order.food_status || meta?.food_status || meta?.status || (isFood ? foodOrderService.normalizeFoodStatus(order.status) : null),
+                    refund_amount: Number(order.refund_amount ?? meta?.refund_amount ?? 0)
                 };
             });
 
@@ -911,7 +913,9 @@ router.post('/admin/status', requireAdmin, async (req, res) => {
 
         // Sync status if this order is a Quick's Instant Food order
         const cleanId = String(orderId || '').replace(/^#/, '').trim();
-        const foodMeta = (typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {};
+        const foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
+            ? await foodOrderService.syncFoodMetaFromCloud(true)
+            : ((typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {});
         const foodKey = Object.keys(foodMeta).find(k =>
             k === cleanId ||
             k.toLowerCase() === cleanId.toLowerCase() ||
@@ -921,12 +925,30 @@ router.post('/admin/status', requireAdmin, async (req, res) => {
             cleanId.toLowerCase() === `order_${k}`.toLowerCase()
         );
 
+        let updatedFoodMeta = null;
         if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
-            try {
-                await foodOrderService.updateFoodOrderStatus(foodKey, status, req.admin?.name || 'Admin', req.body.reason || '');
-            } catch (foodSyncErr) {
-                console.warn('[Food Order Pre-Sync Warning]:', foodSyncErr.message);
-            }
+            updatedFoodMeta = await foodOrderService.updateFoodOrderStatus(
+                foodKey,
+                status,
+                req.admin?.name || 'Admin',
+                req.body.reason || '',
+                {
+                    fromMainOrderDrawer: true,
+                    allowIdempotent: true,
+                    skipMainOrderSync: true,
+                    refund_amount: req.body.refund_amount
+                }
+            );
+        }
+
+        if (updatedFoodMeta) {
+            updateOptions.food_status = updatedFoodMeta.food_status || updatedFoodMeta.status;
+            updateOptions.cook_id = updatedFoodMeta.cook_id;
+            updateOptions.cook_name = updatedFoodMeta.cook_name;
+            updateOptions.ready_at = updatedFoodMeta.ready_at;
+            updateOptions.completed_at = updatedFoodMeta.completed_at;
+            updateOptions.cancelled_at = updatedFoodMeta.cancelled_at;
+            updateOptions.status_history = updatedFoodMeta.status_history;
         }
 
         const updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
@@ -955,7 +977,9 @@ router.post('/admin/status', requireAdmin, async (req, res) => {
 
         // Resilient Fallback for Kitchen / Food Orders (never throw "Order not found" for recorded food orders)
         const cleanId = String(orderId || '').replace(/^#/, '').trim();
-        const foodMeta = (typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {};
+        const foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
+            ? await foodOrderService.syncFoodMetaFromCloud(true)
+            : ((typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {});
         const foodKey = Object.keys(foodMeta).find(k =>
             k === cleanId ||
             k.toLowerCase() === cleanId.toLowerCase() ||
@@ -967,7 +991,13 @@ router.post('/admin/status', requireAdmin, async (req, res) => {
 
         if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
             try {
-                const updatedFood = await foodOrderService.updateFoodOrderStatus(foodKey, status, req.admin?.name || 'Admin', req.body.reason || '');
+                const updatedFood = await foodOrderService.updateFoodOrderStatus(
+                    foodKey,
+                    status,
+                    req.admin?.name || 'Admin',
+                    req.body.reason || '',
+                    { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, refund_amount: req.body.refund_amount }
+                );
                 if (Array.isArray(fallbackOrdersCache)) {
                     const o = fallbackOrdersCache.find(x => x.id === orderId || x.id === foodKey || x.id === orderId.replace('order_', ''));
                     if (o) {
@@ -2449,7 +2479,7 @@ router.get('/', requireAdmin, async (req, res) => {
     try {
         const orders = await supabaseDb.orders.getAllOrders();
         const foodOrderService = require('../services/foodOrderService');
-        const foodMeta = foodOrderService.loadFoodMeta();
+        const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
         const enriched = (orders || []).map(o => {
             const meta = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
             const items = Array.isArray(o.items) ? o.items : [];
@@ -2459,10 +2489,10 @@ router.get('/', requireAdmin, async (req, res) => {
             return {
                 ...o,
                 is_food_order: isFood,
-                estimated_delivery_mins: isFood ? 11 : 5,
-                cook_name: meta?.cook_name || o.cook_name || null,
-                cook_id: meta?.cook_id || o.cook_id || null,
-                food_status: meta?.status || null
+                estimated_delivery_mins: isFood ? (Number(o.prep_time_minutes || meta?.prep_time_minutes) || 11) : 5,
+                cook_name: o.cook_name || meta?.cook_name || null,
+                cook_id: o.cook_id || meta?.cook_id || null,
+                food_status: o.food_status || meta?.food_status || meta?.status || null
             };
         });
 
@@ -2566,14 +2596,18 @@ router.get('/:userId', async (req, res) => {
         }
         const uniqueOrders = Array.from(uniqueMap.values());
         const foodOrderService = require('../services/foodOrderService');
-        const foodMeta = foodOrderService.loadFoodMeta();
+        const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
         const enrichOrder = o => {
-            const hasFoodItems = Boolean(foodMeta && foodMeta[o.id] && Array.isArray(foodMeta[o.id].food_items) && foodMeta[o.id].food_items.length > 0);
-            const isFood = Boolean(hasFoodItems || (o.is_food_order === true && o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));
+            const meta = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
+            const hasFoodItems = Boolean(meta && Array.isArray(meta.food_items) && meta.food_items.length > 0);
+            const isFood = Boolean(hasFoodItems || o.is_food_order === true || (o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));
             return {
                 ...o,
                 is_food_order: isFood,
-                estimated_delivery_mins: isFood ? 11 : 5
+                food_status: o.food_status || meta?.food_status || meta?.status || null,
+                cook_name: o.cook_name || meta?.cook_name || null,
+                prep_time_minutes: o.prep_time_minutes || meta?.prep_time_minutes || null,
+                estimated_delivery_mins: isFood ? (Number(o.prep_time_minutes || meta?.prep_time_minutes) || 11) : 5
             };
         };
         const cleanActive = uniqueOrders.filter(o => !['Delivered', 'Cancelled', 'delivered', 'cancelled'].includes(o.status)).map(enrichOrder);
@@ -2618,13 +2652,17 @@ router.get('/:userId/active', async (req, res) => {
             if (fullOrder) {
                 const meta = fullOrder.delivery_assignment || supabaseDb.orders.parseDeliveryMeta(fullOrder.rider_name);
                 const foodOrderService = require('../services/foodOrderService');
-                const foodMeta = foodOrderService.loadFoodMeta();
-                const hasFoodItems = Boolean(foodMeta && foodMeta[o.id] && Array.isArray(foodMeta[o.id].food_items) && foodMeta[o.id].food_items.length > 0);
-                const isFood = Boolean(hasFoodItems || (fullOrder.is_food_order === true && fullOrder.delivery_address && fullOrder.delivery_address.toLowerCase().includes("quick's instant food")));
+                const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+                const fm = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
+                const hasFoodItems = Boolean(fm && Array.isArray(fm.food_items) && fm.food_items.length > 0);
+                const isFood = Boolean(hasFoodItems || fullOrder.is_food_order === true || (fullOrder.delivery_address && fullOrder.delivery_address.toLowerCase().includes("quick's instant food")));
                 return {
                     ...fullOrder,
                     is_food_order: isFood,
-                    estimated_delivery_mins: isFood ? 11 : 5,
+                    food_status: fullOrder.food_status || fm?.food_status || fm?.status || null,
+                    cook_name: fullOrder.cook_name || fm?.cook_name || null,
+                    prep_time_minutes: fullOrder.prep_time_minutes || fm?.prep_time_minutes || null,
+                    estimated_delivery_mins: isFood ? (Number(fullOrder.prep_time_minutes || fm?.prep_time_minutes) || 11) : 5,
                     rider_name: supabaseDb.orders.formatRiderDisplayName(fullOrder.rider_name, 'Alex'),
                     rider_phone: meta.phone || '7671836211',
                     delivery_assignment: meta
@@ -2632,7 +2670,7 @@ router.get('/:userId/active', async (req, res) => {
             }
             const meta = supabaseDb.orders.parseDeliveryMeta(o.rider_name);
             const foodOrderService = require('../services/foodOrderService');
-            const foodMeta = foodOrderService.loadFoodMeta();
+            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
             const hasFoodItems = Boolean(foodMeta && foodMeta[o.id] && Array.isArray(foodMeta[o.id].food_items) && foodMeta[o.id].food_items.length > 0);
             const isFood = Boolean(hasFoodItems || (o.is_food_order === true && o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));
             return {
@@ -2708,7 +2746,10 @@ router.post('/:orderId/cancel', async (req, res) => {
         const result = await supabaseDb.orders.cancelOrder(orderId, reason || 'User requested cancellation', actor.isAdmin ? 'admin' : 'customer');
         try {
             const foodOrderService = require('../services/foodOrderService');
-            foodOrderService.cancelFoodOrder(orderId, reason || 'User requested cancellation');
+            await foodOrderService.cancelFoodOrder(orderId, reason || 'User requested cancellation', actor.isAdmin ? 'admin' : 'customer', {
+                skipMainOrderSync: true,
+                refund_amount: req.body.refund_amount
+            });
         } catch (e) { }
         if (Array.isArray(fallbackOrdersCache)) {
             const o = fallbackOrdersCache.find(x => x.id === orderId);

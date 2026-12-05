@@ -155,40 +155,53 @@ function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFoo
         : `Order placed! ${hostelName} Dark Store received your items.`;
     let eta = isFood ? '11 Mins' : '5 Mins';
 
-    if (s.includes('confirm') || s === 'accepted') {
-        percent = 40;
+    if (s.includes('pending assignment')) {
+        percent = 15;
+        pinLeft = '12%';
+        pinTop = '50%';
+        step = 1;
+        icon = 'hourglass_top';
+        badge = 'Kitchen · Assigning Cook';
+        msg = `Order placed! Finding an available chef at ${hostelName} Kitchen.`;
+        eta = '12 Mins';
+    } else if (s.includes('confirm') || s.includes('accept') || s.includes('assigned to cook')) {
+        percent = isFood ? 38 : 40;
         pinLeft = '20%';
         pinTop = '45%';
         step = 2;
         icon = isFood ? 'skillet' : 'thumb_up';
-        badge = isFood ? 'Cook · Preparing Fresh' : `${riderName} · Confirmed`;
+        badge = isFood ? (s.includes('assigned') ? 'Cook Assigned · Confirmed' : 'Accepted by Cook · Fresh Prep') : `${riderName} · Confirmed`;
         msg = isFood
-            ? `Order accepted! Assigned cook at ${hostelName} Kitchen is preparing your hot meal fresh.`
+            ? (s.includes('assigned')
+                ? `Chef assigned at ${hostelName} Kitchen! Preparing to start your fresh meal.`
+                : `Order accepted by Cook! Your hot meal at ${hostelName} Kitchen is starting now.`)
             : `Order confirmed by ${hostelName} Dark Store. Runner ${riderName} assigned.`;
         eta = isFood ? '9 Mins' : '4 Mins';
     } else if (s.includes('prepar') || s.includes('pack') || s.includes('cook')) {
-        percent = isFood ? 65 : 60;
+        percent = isFood ? (s === 'cooking' ? 72 : 58) : 60;
         pinLeft = '32%';
         pinTop = '42%';
         step = 3;
         icon = isFood ? 'soup_kitchen' : 'package_2';
-        badge = isFood ? 'Cook · Freshly Cooked & Packed' : `${riderName} · Packing Items`;
+        badge = isFood ? (s === 'cooking' ? 'Cook · Actively Cooking 🔥' : 'Cook · Preparing Fresh') : `${riderName} · Packing Items`;
         msg = isFood
-            ? `Your food is freshly cooked and packed in a tamper-proof hot bag at ${hostelName} Hub.`
+            ? (s === 'cooking'
+                ? `Your meal is sizzling fresh in the ${hostelName} Kitchen right now!`
+                : `Kitchen chef is preparing ingredients for your fresh meal at ${hostelName} Hub.`)
             : `${riderName} is packing your items in a tamper-proof bag at ${hostelName} Hub.`;
-        eta = isFood ? '5 Mins' : '2.5 Mins';
+        eta = isFood ? (s === 'cooking' ? '4 Mins' : '6 Mins') : '2.5 Mins';
     } else if (s.includes('out') || s.includes('route') || s.includes('dispatch') || s.includes('ready')) {
         percent = isFood ? 85 : 80;
         pinLeft = '62%';
         pinTop = '46%';
         step = 4;
-        icon = 'directions_walk';
-        badge = `${riderName} · Walking to Room`;
+        icon = isFood ? 'takeout_dining' : 'directions_walk';
+        badge = isFood ? 'Ready for Pickup / Dispatch ✨' : `${riderName} · Walking to Room`;
         msg = isFood
-            ? `${riderName} picked up your freshly prepared food from ${hostelName} Hub and is walking to ${address || hostelName}.`
+            ? `Your freshly prepared food is Ready for Pickup from ${hostelName} Kitchen!`
             : `${riderName} picked up your snacks from ${hostelName} Hub and is walking to ${address || hostelName}.`;
         eta = isFood ? '2 Mins' : '1 Min';
-    } else if (s.includes('deliver')) {
+    } else if (s.includes('deliver') || s.includes('picked up')) {
         percent = 100;
         pinLeft = '86%';
         pinTop = '50%';
