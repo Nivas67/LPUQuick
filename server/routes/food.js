@@ -149,22 +149,29 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
     const adminHostels = getScopedHostelsForAdmin(reqAdmin);
 
     let recentOrders = [];
+    let sqlOrdersLoaded = false;
     if (supabase) {
         try {
-            const { data } = await supabase
+            const { data, error } = await supabase
                 .from('orders')
                 .select('*, order_items(*, products(*))')
                 .order('created_at', { ascending: false })
                 .limit(500);
-            if (Array.isArray(data)) recentOrders = data;
+            if (!error && Array.isArray(data)) {
+                recentOrders = data;
+                sqlOrdersLoaded = true;
+            }
         } catch (e) {
             try {
-                const { data } = await supabase
+                const { data, error } = await supabase
                     .from('orders')
                     .select('*')
                     .order('created_at', { ascending: false })
                     .limit(500);
-                if (Array.isArray(data)) recentOrders = data;
+                if (!error && Array.isArray(data)) {
+                    recentOrders = data;
+                    sqlOrdersLoaded = true;
+                }
             } catch (e2) { }
         }
     }
@@ -174,6 +181,9 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
         if (!o || !o.id) return;
         dbOrdersByCanonId.set(foodOrderService.canonicalOrderKey(o.id), o);
     });
+    const oldestFetchedMs = recentOrders.length >= 500
+        ? Math.min(...recentOrders.map(o => new Date(o.created_at || Date.now()).getTime()))
+        : 0;
 
     const foodProductIndex = await cache.wrap('products:food_index', async () => {
         if (!supabase) return [];
@@ -184,12 +194,19 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
 
     const mergedByCanonId = new Map();
 
-    // 1. Ingest authoritative food_orders_registry entries enriched with live SQL columns
+    // 1. Ingest food_orders_registry entries enriched with live SQL columns (never resurrect deleted SQL orders)
     Object.values(foodMeta || {}).forEach(meta => {
         if (!meta || !meta.order_id) return;
         const cKey = foodOrderService.canonicalOrderKey(meta.order_id);
         if (!cKey) return;
         const dbO = dbOrdersByCanonId.get(cKey);
+        if (sqlOrdersLoaded && !dbO) {
+            const metaTs = new Date(meta.created_at || meta.order_date || 0).getTime();
+            if (recentOrders.length < 500 || metaTs >= oldestFetchedMs) {
+                // Order was deleted from public.orders in Supabase -> do not resurrect it
+                return;
+            }
+        }
         const { hostelId, roomNumber } = foodOrderService.extractHostelAndRoom({
             hostel_id: meta.hostel_id || dbO?.hostel_id,
             delivery_address: meta.delivery_address || dbO?.delivery_address,

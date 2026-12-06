@@ -1193,10 +1193,14 @@ async function refreshCurrentView() {
 async function loadDashboard() {
     try {
         const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? (getActiveAdminHostelFilter('orders') || getActiveAdminHostelFilter('products')) : null;
-        const hostelParam = hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}` : '';
+        const syncQuery = (typeof buildOrdersFetchQuery === 'function')
+            ? buildOrdersFetchQuery(hostelId)
+            : (hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}&force=true&_t=${Date.now()}` : `?force=true&_t=${Date.now()}`);
+        const reqSeq = ++currentOrdersRequestSeq;
+        const reqStartedAt = Date.now();
         const [analyticsRes, ordersRes] = await Promise.allSettled([
-            fetchWithTimeout(`/api/orders/admin/analytics${hostelParam}`, { headers: getAuthHeaders() }, 15000),
-            fetchWithTimeout(`/api/orders/admin/all${hostelParam}`, { headers: getAuthHeaders() }, 15000)
+            fetchWithTimeout(`/api/orders/admin/analytics${syncQuery}`, { headers: getAuthHeaders() }, 15000),
+            fetchWithTimeout(`/api/orders/admin/all${syncQuery}`, { headers: getAuthHeaders() }, 15000)
         ]);
 
         let analyticsData = {};
@@ -1216,10 +1220,16 @@ async function loadDashboard() {
             return;
         }
 
-        // Cache orders immediately
+        // Cache orders immediately (skip overwriting if superseded by a local mutation or newer fetch)
         if (ordersData.orders && Array.isArray(ordersData.orders)) {
-            ordersCache = ordersData.orders;
-            try { localStorage.setItem('lpuquick_admin_orders_cache', JSON.stringify(ordersCache)); } catch (e) { }
+            const isStaleResponse = reqStartedAt < latestOrdersMutationAt || activeOrderMutationsCount > 0 || reqSeq !== currentOrdersRequestSeq;
+            if (!isStaleResponse) {
+                ordersCache = reconcileWithRecentOrderUpdates(ordersData.orders);
+                ordersData.orders = ordersCache;
+                persistOrdersCacheToStorage();
+            } else {
+                ordersData.orders = ordersCache;
+            }
         }
 
         // Ensure productsCache is populated freshly from server (never overwrite with stale non-forced fetch)
@@ -2077,15 +2087,100 @@ async function quickLockSingleHostel(hostelId) {
 
 // ================= ORDER STATUS RECONCILIATION GUARD =================
 const recentOrderStatusUpdates = new Map(); // orderId -> { status, payment_method, payment_status, timestamp }
+const recentlyDeletedOrders = new Map(); // normalizedOrderId -> timestamp
+const quickStatusInFlightOrderIds = new Set();
+let currentOrdersRequestSeq = 0;
+let latestOrdersMutationAt = 0;
+let activeOrderMutationsCount = 0;
+let isDrawerStatusUpdateInFlight = false;
+
+function normalizeSyncOrderId(orderId) {
+    return String(orderId || '').trim().replace(/^order_/i, '');
+}
+
+function buildOrdersFetchQuery(hostelId = null) {
+    const params = new URLSearchParams();
+    if (hostelId) params.set('hostel_id', hostelId);
+    params.set('force', 'true');
+    params.set('_t', String(Date.now()));
+    return `?${params.toString()}`;
+}
+
+function persistOrdersCacheToStorage() {
+    try {
+        localStorage.setItem('lpuquick_admin_orders_cache', JSON.stringify(ordersCache || []));
+    } catch (e) { }
+}
+
+function isRecentlyDeletedOrder(orderId, ttlMs = 60000) {
+    if (!orderId) return false;
+    const now = Date.now();
+    for (const [key, ts] of recentlyDeletedOrders.entries()) {
+        if (now - ts > ttlMs) recentlyDeletedOrders.delete(key);
+    }
+    const raw = String(orderId).trim();
+    const norm = normalizeSyncOrderId(raw);
+    return recentlyDeletedOrders.has(raw) || (norm && recentlyDeletedOrders.has(norm));
+}
+
+function markOrderDeletedLocally(orderId) {
+    if (!orderId) return;
+    const now = Date.now();
+    const raw = String(orderId).trim();
+    const norm = normalizeSyncOrderId(raw);
+    latestOrdersMutationAt = now;
+    recentlyDeletedOrders.set(raw, now);
+    if (norm) recentlyDeletedOrders.set(norm, now);
+
+    recentOrderStatusUpdates.delete(raw);
+    recentOrderStatusUpdates.delete(norm);
+    recentOrderStatusUpdates.delete(`order_${norm}`);
+
+    const matchesId = (candidate) => {
+        if (!candidate) return false;
+        const cRaw = String(candidate).trim();
+        return cRaw === raw || (norm && normalizeSyncOrderId(cRaw) === norm);
+    };
+
+    if (Array.isArray(ordersCache)) {
+        ordersCache = ordersCache.filter(o => o && !matchesId(o.id) && !matchesId(o.order_id));
+    }
+    if (typeof foodOrdersCache !== 'undefined' && Array.isArray(foodOrdersCache)) {
+        foodOrdersCache = foodOrdersCache.filter(o => o && !matchesId(o.order_id) && !matchesId(o.id));
+    }
+    if (typeof knownOrderMap !== 'undefined' && knownOrderMap instanceof Map) {
+        for (const k of Array.from(knownOrderMap.keys())) {
+            if (matchesId(k)) knownOrderMap.delete(k);
+        }
+    }
+    persistOrdersCacheToStorage();
+
+    if (typeof document !== 'undefined') {
+        const candidateDomIds = Array.from(new Set([raw, norm, `order_${norm}`].filter(Boolean)));
+        for (const domId of candidateDomIds) {
+            const row = document.getElementById(`order-row-${domId}`);
+            if (row) row.remove();
+            const dashRow = document.getElementById(`dash-order-row-${domId}`);
+            if (dashRow) dashRow.remove();
+        }
+    }
+
+    if (typeof currentDrawerOrderId !== 'undefined' && currentDrawerOrderId && matchesId(currentDrawerOrderId) && typeof closeOrderDrawer === 'function') {
+        closeOrderDrawer();
+    }
+}
 
 function registerRecentOrderStatusUpdate(orderId, status, paymentMethod = null, paymentStatus = null) {
     if (!orderId || !status) return;
-    recentOrderStatusUpdates.set(orderId, {
+    const entry = {
         status,
         payment_method: paymentMethod,
         payment_status: paymentStatus,
         timestamp: Date.now()
-    });
+    };
+    recentOrderStatusUpdates.set(orderId, entry);
+    const norm = normalizeSyncOrderId(orderId);
+    if (norm) recentOrderStatusUpdates.set(norm, entry);
 }
 
 function reconcileWithRecentOrderUpdates(orders) {
@@ -2096,19 +2191,20 @@ function reconcileWithRecentOrderUpdates(orders) {
             recentOrderStatusUpdates.delete(id);
         }
     }
-    return orders.map(o => {
-        if (!o || !o.id) return o;
-        const recent = recentOrderStatusUpdates.get(o.id);
-        if (recent && (now - recent.timestamp <= 30000)) {
-            return {
-                ...o,
-                status: recent.status,
-                payment_method: recent.payment_method || o.payment_method,
-                payment_status: recent.payment_status || o.payment_status
-            };
-        }
-        return o;
-    });
+    return orders
+        .filter(o => o && o.id && !isRecentlyDeletedOrder(o.id))
+        .map(o => {
+            const recent = recentOrderStatusUpdates.get(o.id) || recentOrderStatusUpdates.get(normalizeSyncOrderId(o.id));
+            if (recent && (now - recent.timestamp <= 30000)) {
+                return {
+                    ...o,
+                    status: recent.status,
+                    payment_method: recent.payment_method || o.payment_method,
+                    payment_status: recent.payment_status || o.payment_status
+                };
+            }
+            return o;
+        });
 }
 
 // ================= 2. PRODUCTS LOAD =================
@@ -2644,13 +2740,31 @@ async function toggleProductStock(productId, inStock) {
 async function loadOrders() {
     try {
         const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('orders') : null;
-        const hostelParam = hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}` : '';
-        const res = await fetchWithTimeout(`/api/orders/admin/all${hostelParam}`, { headers: getAuthHeaders() }, 15000);
+        const syncQuery = buildOrdersFetchQuery(hostelId);
+        const reqSeq = ++currentOrdersRequestSeq;
+        const reqStartedAt = Date.now();
+        const res = await fetchWithTimeout(`/api/orders/admin/all${syncQuery}`, { headers: getAuthHeaders() }, 15000);
         if (res.ok) {
             const data = await res.json();
             if (data.orders && Array.isArray(data.orders)) {
-                ordersCache = data.orders;
-                try { localStorage.setItem('lpuquick_admin_orders_cache', JSON.stringify(ordersCache)); } catch (e) { }
+                if (reqStartedAt < latestOrdersMutationAt || activeOrderMutationsCount > 0 || reqSeq !== currentOrdersRequestSeq) {
+                    filterOrders();
+                    return;
+                }
+                const reconciled = reconcileWithRecentOrderUpdates(data.orders);
+                ordersCache = reconciled;
+                if (typeof knownOrderMap !== 'undefined' && knownOrderMap instanceof Map) {
+                    const incomingIds = new Set(reconciled.map(o => o && o.id).filter(Boolean));
+                    for (const k of Array.from(knownOrderMap.keys())) {
+                        if (!incomingIds.has(k)) knownOrderMap.delete(k);
+                    }
+                    reconciled.forEach(o => {
+                        if (o && o.id && typeof getOrderSignature === 'function') {
+                            knownOrderMap.set(o.id, getOrderSignature(o));
+                        }
+                    });
+                }
+                persistOrdersCacheToStorage();
                 updateDailyRevenue();
                 updateKpiCountersFromCache();
             }
@@ -4316,41 +4430,49 @@ async function deleteOrderPermanently(orderId) {
     const confirmed = window.confirm(`⚠️ PERMANENT DELETE ORDER #${shortId}?\n\nAre you sure you want to permanently delete this order and all its items from the database?\nThis action CANNOT be undone.`);
     if (!confirmed) return;
 
+    const deleteBtn = document.getElementById('btn-drawer-delete-order');
+    const origBtnHtml = deleteBtn ? deleteBtn.innerHTML : null;
+    if (deleteBtn) {
+        deleteBtn.disabled = true;
+        deleteBtn.innerHTML = '<span>Deleting from database...</span>';
+    }
+
+    activeOrderMutationsCount++;
     try {
         showToast(`Deleting order #${shortId}...`, 'info');
-        const res = await fetch(`/api/orders/${orderId}`, {
+        const res = await fetchWithTimeout(`/api/orders/${encodeURIComponent(orderId)}`, {
             method: 'DELETE',
             headers: getAuthHeaders()
-        });
+        }, 15000);
 
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
+        if (!res.ok || data.success !== true) {
             throw new Error(data.error || `HTTP ${res.status}`);
         }
 
+        // Only mark deleted and update cache/UI after confirmed Supabase delete
+        markOrderDeletedLocally(orderId);
         showToast(`Order #${shortId} was permanently deleted.`, 'success');
 
-        // Remove from local memory cache
-        ordersCache = ordersCache.filter(o => o.id !== orderId);
-
-        // Remove from DOM if exists
-        const row = document.getElementById(`order-row-${orderId}`);
-        if (row) {
-            row.remove();
-        }
-
-        // Close drawer if it's open for this order
-        if (currentDrawerOrderId === orderId) {
-            closeOrderDrawer();
-        }
-
-        // Re-filter orders and update KPIs
+        if (typeof updateDailyRevenue === 'function') updateDailyRevenue();
         if (typeof filterOrders === 'function') filterOrders();
         if (typeof updateKpiCountersFromCache === 'function') updateKpiCountersFromCache();
+        if (typeof renderRecentOrdersTable === 'function' && activeView === 'dashboard') {
+            renderRecentOrdersTable(ordersCache);
+        }
+        if (typeof renderFoodOrdersAdmin === 'function' && typeof foodOrdersCache !== 'undefined') {
+            renderFoodOrdersAdmin(foodOrdersCache);
+        }
         if (typeof loadDashboard === 'function') loadDashboard();
     } catch (err) {
         console.error('[Delete Order Error]:', err);
         showToast(err.message || 'Failed to delete order', 'error');
+    } finally {
+        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (deleteBtn && origBtnHtml !== null) {
+            deleteBtn.disabled = false;
+            deleteBtn.innerHTML = origBtnHtml;
+        }
     }
 }
 window.deleteOrderPermanently = deleteOrderPermanently;
@@ -4579,7 +4701,7 @@ function initDrawerPaymentMode(order) {
 }
 
 async function applyDrawerStatusUpdate() {
-    if (!currentDrawerOrderId) return;
+    if (!currentDrawerOrderId || isDrawerStatusUpdateInFlight) return;
     const newStatus = document.getElementById('drawer-status-select').value;
     const targetOrderId = currentDrawerOrderId;
     const o = ordersCache.find(x => x.id === targetOrderId);
@@ -4625,52 +4747,19 @@ async function applyDrawerStatusUpdate() {
         }
     }
 
-    // 1. Optimistic instant local update
-    if (o) {
-        o.status = newStatus;
-        if (newStatus === 'Delivered') {
-            o.payment_method = finalPaymentMethod;
-            o.payment_status = 'PAID';
-        }
-        updateDrawerDispatchCard(o);
-        if (typeof getOrderSignature === 'function') {
-            knownOrderMap.set(targetOrderId, getOrderSignature(o));
-        }
+    const applyBtn = document.getElementById('btn-drawer-apply-status');
+    const origApplyBtnText = applyBtn ? applyBtn.textContent : null;
+    if (applyBtn) {
+        applyBtn.disabled = true;
+        applyBtn.textContent = 'Saving to database...';
     }
 
-    // Update live pills in DOM
-    const pill1 = document.getElementById(`order-status-pill-${targetOrderId}`);
-    if (pill1) pill1.innerHTML = getStatusPill(newStatus);
-    const pill2 = document.getElementById(`dash-status-pill-${targetOrderId}`);
-    if (pill2) pill2.innerHTML = getStatusPill(newStatus);
-    const drawerPayEl = document.getElementById('drawer-payment-method');
-    if (drawerPayEl && newStatus === 'Delivered') {
-        drawerPayEl.textContent = `${finalPaymentMethod} (Collected)`;
-    }
-    const rowPayCell = document.querySelector(`#order-row-${targetOrderId} td:nth-child(5)`);
-    if (rowPayCell && newStatus === 'Delivered') {
-        rowPayCell.textContent = finalPaymentMethod;
-    }
-
-    const shortId = targetOrderId.replace('order_', '').toUpperCase();
-    const toastMsg = newStatus === 'Delivered'
-        ? `✓ Order #${shortId} Delivered & Payment recorded via ${finalPaymentMethod}!`
-        : `✓ Order #${shortId} status updated to: ${newStatus}`;
-    showToast(toastMsg, 'success');
-
-    updateDailyRevenue();
-
-    if (activeView === 'orders') filterOrders();
-    else if (activeView === 'dashboard') loadDashboard();
-
-    closeOrderDrawer();
-
-    registerRecentOrderStatusUpdate(targetOrderId, newStatus, newStatus === 'Delivered' ? finalPaymentMethod : undefined, newStatus === 'Delivered' ? 'PAID' : undefined);
-
+    isDrawerStatusUpdateInFlight = true;
+    activeOrderMutationsCount++;
     try {
         const res = await fetchWithTimeout('/api/orders/admin/status', {
             method: 'POST',
-            headers: getAuthHeaders(),
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
             body: JSON.stringify({
                 orderId: targetOrderId,
                 status: newStatus,
@@ -4680,70 +4769,114 @@ async function applyDrawerStatusUpdate() {
             })
         }, 15000);
 
-        if (!res.ok) {
-            recentOrderStatusUpdates.delete(targetOrderId);
-            const errData = await res.json().catch(() => ({}));
-            console.error('[Admin Status Update Error]:', res.status, errData);
-            if (o && previousStatus) {
-                o.status = previousStatus;
-                o.payment_method = previousPaymentMethod;
-                o.payment_status = previousPaymentStatus;
-                updateDrawerDispatchCard(o);
-                if (pill1) pill1.innerHTML = getStatusPill(previousStatus);
-                if (pill2) pill2.innerHTML = getStatusPill(previousStatus);
-                updateDailyRevenue();
-                if (activeView === 'orders') filterOrders();
-                else if (activeView === 'dashboard') loadDashboard();
-            }
-            showToast(`⚠️ Could not save status: ${errData.error || res.statusText || 'Server error'}`, 'error');
-            return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success !== true) {
+            throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
         }
 
-        const data = await res.json().catch(() => ({}));
-        if (data && data.order && o) {
-            Object.assign(o, data.order);
-            updateDailyRevenue();
-            if (activeView === 'orders') filterOrders();
+        // Persist confirmed DB update locally only after backend acknowledges success
+        latestOrdersMutationAt = Date.now();
+        registerRecentOrderStatusUpdate(
+            targetOrderId,
+            newStatus,
+            newStatus === 'Delivered' ? finalPaymentMethod : undefined,
+            newStatus === 'Delivered' ? 'PAID' : undefined
+        );
+
+        if (o) {
+            if (data.order && typeof data.order === 'object') {
+                Object.assign(o, data.order);
+            } else {
+                o.status = newStatus;
+                if (newStatus === 'Delivered') {
+                    o.payment_method = finalPaymentMethod;
+                    o.payment_status = 'PAID';
+                }
+            }
+            updateDrawerDispatchCard(o);
+            if (typeof getOrderSignature === 'function') {
+                knownOrderMap.set(targetOrderId, getOrderSignature(o));
+            }
         }
+
+        persistOrdersCacheToStorage();
+
+        const pill1 = document.getElementById(`order-status-pill-${targetOrderId}`);
+        if (pill1) pill1.innerHTML = getStatusPill(o?.status || newStatus);
+        const pill2 = document.getElementById(`dash-status-pill-${targetOrderId}`);
+        if (pill2) pill2.innerHTML = getStatusPill(o?.status || newStatus);
+        const drawerPayEl = document.getElementById('drawer-payment-method');
+        if (drawerPayEl && newStatus === 'Delivered') {
+            drawerPayEl.textContent = `${finalPaymentMethod} (Collected)`;
+        }
+        const rowPayCell = document.querySelector(`#order-row-${targetOrderId} td:nth-child(5)`);
+        if (rowPayCell && newStatus === 'Delivered') {
+            rowPayCell.textContent = finalPaymentMethod;
+        }
+
+        const shortId = targetOrderId.replace('order_', '').toUpperCase();
+        const toastMsg = newStatus === 'Delivered'
+            ? `✓ Order #${shortId} Delivered & Payment recorded via ${finalPaymentMethod}!`
+            : `✓ Order #${shortId} status updated to: ${o?.status || newStatus}`;
+        showToast(toastMsg, 'success');
+
+        updateDailyRevenue();
+        updateKpiCountersFromCache();
+        closeOrderDrawer();
+
+        if (activeView === 'orders') filterOrders();
+        else if (activeView === 'dashboard') loadDashboard();
     } catch (err) {
         recentOrderStatusUpdates.delete(targetOrderId);
-        console.warn('Status synced in local cache, server ping returned:', err.message);
+        recentOrderStatusUpdates.delete(normalizeSyncOrderId(targetOrderId));
+        console.error('[Admin Status Update Error]:', err);
+        if (o && previousStatus) {
+            o.status = previousStatus;
+            o.payment_method = previousPaymentMethod;
+            o.payment_status = previousPaymentStatus;
+            updateDrawerDispatchCard(o);
+        }
+        const statusSelect = document.getElementById('drawer-status-select');
+        if (statusSelect && previousStatus && currentDrawerOrderId === targetOrderId) {
+            statusSelect.value = previousStatus;
+        }
+        showToast(`⚠️ Could not save status: ${err.message || 'Server error'}`, 'error');
+    } finally {
+        isDrawerStatusUpdateInFlight = false;
+        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (applyBtn && origApplyBtnText !== null) {
+            applyBtn.disabled = false;
+            applyBtn.textContent = origApplyBtnText;
+        }
     }
 }
 
 async function quickSetOrderStatus(orderId, newStatus, e) {
     if (e) e.stopPropagation();
+    if (!orderId || !newStatus || quickStatusInFlightOrderIds.has(orderId)) return;
 
-    // 1. Optimistic instant update
     const o = ordersCache.find(x => x.id === orderId);
     const prevStatus = o ? o.status : null;
+    const prevPaymentMethod = o ? o.payment_method : null;
+    const prevPaymentStatus = o ? o.payment_status : null;
+
     let paymentMethod = o?.payment_method || 'Cash';
-    if (o) {
-        o.status = newStatus;
-        if (newStatus === 'Delivered') {
-            o.payment_status = 'PAID';
-            const pm = (o.payment_method || '').toLowerCase();
-            if (!o.payment_method || pm.includes('cod') || pm.includes('pay on delivery') || pm.includes('pod') || pm.includes('cash on delivery')) {
-                o.payment_method = 'Cash';
-                paymentMethod = 'Cash';
-            }
+    if (newStatus === 'Delivered') {
+        const pm = String(o?.payment_method || '').toLowerCase();
+        if (!o?.payment_method || pm.includes('cod') || pm.includes('pay on delivery') || pm.includes('pod') || pm.includes('cash on delivery')) {
+            paymentMethod = 'Cash';
         }
     }
 
-    const pill1 = document.getElementById(`order-status-pill-${orderId}`);
-    if (pill1) pill1.innerHTML = getStatusPill(newStatus);
-    const pill2 = document.getElementById(`dash-status-pill-${orderId}`);
-    if (pill2) pill2.innerHTML = getStatusPill(newStatus);
+    const triggerBtn = (e && e.target && typeof e.target.closest === 'function') ? e.target.closest('button') : null;
+    const origBtnHtml = triggerBtn ? triggerBtn.innerHTML : null;
+    if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.innerHTML = 'Saving...';
+    }
 
-    const shortId = orderId.replace('order_', '').toUpperCase();
-    showToast(`✓ Order #${shortId} set to "${newStatus}"`, 'success');
-
-    updateDailyRevenue();
-    if (activeView === 'orders') filterOrders();
-    else if (activeView === 'dashboard') loadDashboard();
-
-    registerRecentOrderStatusUpdate(orderId, newStatus, newStatus === 'Delivered' ? paymentMethod : undefined, newStatus === 'Delivered' ? 'PAID' : undefined);
-
+    quickStatusInFlightOrderIds.add(orderId);
+    activeOrderMutationsCount++;
     try {
         const payload = { orderId, status: newStatus };
         if (newStatus === 'Delivered') {
@@ -4752,25 +4885,65 @@ async function quickSetOrderStatus(orderId, newStatus, e) {
         }
         const res = await fetchWithTimeout('/api/orders/admin/status', {
             method: 'POST',
-            headers: getAuthHeaders(),
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
             body: JSON.stringify(payload)
         }, 15000);
-        if (!res.ok) {
-            recentOrderStatusUpdates.delete(orderId);
-            const errData = await res.json().catch(() => ({}));
-            console.error('[Quick Status Error]:', res.status, errData);
-            if (o && prevStatus) {
-                o.status = prevStatus;
-                if (pill1) pill1.innerHTML = getStatusPill(prevStatus);
-                if (pill2) pill2.innerHTML = getStatusPill(prevStatus);
-                updateDailyRevenue();
-                if (activeView === 'orders') filterOrders();
-            }
-            showToast(`⚠️ Status update failed: ${errData.error || res.statusText}`, 'error');
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success !== true) {
+            throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
         }
+
+        // Only update local state, storage, UI, and success toast after confirmed persistence
+        latestOrdersMutationAt = Date.now();
+        registerRecentOrderStatusUpdate(orderId, newStatus, newStatus === 'Delivered' ? paymentMethod : undefined, newStatus === 'Delivered' ? 'PAID' : undefined);
+
+        if (o) {
+            if (data.order && typeof data.order === 'object') {
+                Object.assign(o, data.order);
+            } else {
+                o.status = newStatus;
+                if (newStatus === 'Delivered') {
+                    o.payment_status = 'PAID';
+                    o.payment_method = paymentMethod;
+                }
+            }
+            if (typeof getOrderSignature === 'function') {
+                knownOrderMap.set(orderId, getOrderSignature(o));
+            }
+        }
+        persistOrdersCacheToStorage();
+
+        const resolvedStatus = o?.status || newStatus;
+        const pill1 = document.getElementById(`order-status-pill-${orderId}`);
+        if (pill1) pill1.innerHTML = getStatusPill(resolvedStatus);
+        const pill2 = document.getElementById(`dash-status-pill-${orderId}`);
+        if (pill2) pill2.innerHTML = getStatusPill(resolvedStatus);
+
+        const shortId = orderId.replace('order_', '').toUpperCase();
+        showToast(`✓ Order #${shortId} set to "${resolvedStatus}"`, 'success');
+
+        updateDailyRevenue();
+        updateKpiCountersFromCache();
+        if (activeView === 'orders') filterOrders();
+        else if (activeView === 'dashboard') loadDashboard();
     } catch (err) {
         recentOrderStatusUpdates.delete(orderId);
-        console.warn('Quick status update synced in session, server ping returned:', err.message);
+        recentOrderStatusUpdates.delete(normalizeSyncOrderId(orderId));
+        console.error('[Quick Status Error]:', err);
+        if (o && prevStatus) {
+            o.status = prevStatus;
+            o.payment_method = prevPaymentMethod;
+            o.payment_status = prevPaymentStatus;
+        }
+        showToast(`⚠️ Status update failed: ${err.message || 'Network error'}`, 'error');
+    } finally {
+        quickStatusInFlightOrderIds.delete(orderId);
+        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (triggerBtn && origBtnHtml !== null) {
+            triggerBtn.disabled = false;
+            triggerBtn.innerHTML = origBtnHtml;
+        }
     }
 }
 
@@ -6426,6 +6599,9 @@ async function forceLiveDbSync() {
         localStorage.removeItem('lpuquick_admin_products_cache');
         ordersCache = [];
         knownOrderMap.clear();
+        recentlyDeletedOrders.clear();
+        recentOrderStatusUpdates.clear();
+        latestOrdersMutationAt = Date.now();
         isInitialOrderPoll = true;
 
         await fetch(`/api/orders/admin/invalidate-cache?_t=${Date.now()}`, {
@@ -6461,10 +6637,14 @@ async function syncOrdersLive() {
         updateConnectionStatus(false, 'Auth Required');
         return;
     }
+    if (activeOrderMutationsCount > 0) return;
+
     try {
         const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('orders') : null;
-        const hostelParam = hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}` : '';
-        const res = await fetch(`/api/orders/admin/all${hostelParam}`, {
+        const syncQuery = buildOrdersFetchQuery(hostelId);
+        const reqSeq = ++currentOrdersRequestSeq;
+        const reqStartedAt = Date.now();
+        const res = await fetch(`/api/orders/admin/all${syncQuery}`, {
             headers: getAuthHeaders()
         });
         if (res.status === 401) {
@@ -6473,16 +6653,21 @@ async function syncOrdersLive() {
         }
         if (!res.ok) return;
         const data = await res.json();
+        if (reqStartedAt < latestOrdersMutationAt || activeOrderMutationsCount > 0 || reqSeq !== currentOrdersRequestSeq) {
+            return;
+        }
+
         const rawOrders = data.orders || [];
         const orders = reconcileWithRecentOrderUpdates(rawOrders);
 
         // Keep local cache fresh at all times
         ordersCache = orders;
-        try { localStorage.setItem('lpuquick_admin_orders_cache', JSON.stringify(orders)); } catch (e) { }
+        persistOrdersCacheToStorage();
         updateDailyRevenue();
         updateKpiCountersFromCache();
 
         if (isInitialOrderPoll) {
+            knownOrderMap.clear();
             orders.forEach(o => {
                 if (o && o.id) knownOrderMap.set(o.id, getOrderSignature(o));
             });
@@ -6492,12 +6677,27 @@ async function syncOrdersLive() {
                 renderRecentOrdersTable(orders);
                 updateKpiCountersFromCache();
             } else if (activeView === 'orders') {
-                renderOrdersTable(orders);
+                if (typeof filterOrders === 'function') filterOrders();
+                else renderOrdersTable(orders);
             }
             return;
         }
 
         let hasOrderChanges = false;
+        const incomingIds = new Set(orders.map(o => o && o.id).filter(Boolean));
+
+        // Detect orders deleted remotely on another device / database
+        for (const existingId of Array.from(knownOrderMap.keys())) {
+            if (!incomingIds.has(existingId)) {
+                knownOrderMap.delete(existingId);
+                hasOrderChanges = true;
+                if (currentDrawerOrderId === existingId && typeof closeOrderDrawer === 'function') {
+                    closeOrderDrawer();
+                    showToast(`Order #${String(existingId).replace('order_', '').slice(0, 8)} was removed`, 'info');
+                }
+            }
+        }
+
         if (orders.length !== knownOrderMap.size) {
             hasOrderChanges = true;
         }
@@ -6539,7 +6739,8 @@ async function syncOrdersLive() {
                 renderRecentOrdersTable(orders);
                 updateKpiCountersFromCache();
             } else if (activeView === 'orders') {
-                renderOrdersTable(orders);
+                if (typeof filterOrders === 'function') filterOrders();
+                else renderOrdersTable(orders);
             }
             if (currentDrawerOrderId) {
                 const currentOrder = ordersCache.find(x => x.id === currentDrawerOrderId);
@@ -6827,6 +7028,7 @@ function handleAdminRealtimePacket(data) {
     }
 
     if (data.type === 'NEW_ORDER' && data.order) {
+        if (isRecentlyDeletedOrder(data.order.id)) return;
         if (typeof getOrderSignature === 'function') {
             knownOrderMap.set(data.order.id, getOrderSignature(data.order));
         } else {
@@ -6834,18 +7036,22 @@ function handleAdminRealtimePacket(data) {
         }
         handleRealtimeNewOrder(data.order);
     } else if (data.type === 'ORDER_STATUS_UPDATE') {
+        if (data.orderId && isRecentlyDeletedOrder(data.orderId)) return;
         if (data.orderId && data.status) {
             // Guard: If this is an incoming stale revert for an order we recently updated locally, ignore
-            const recent = recentOrderStatusUpdates.get(data.orderId);
+            const recent = recentOrderStatusUpdates.get(data.orderId) || recentOrderStatusUpdates.get(normalizeSyncOrderId(data.orderId));
             if (recent && data.status !== recent.status && (now - recent.timestamp < 30000)) {
                 return;
             }
             const cachedOrder = ordersCache.find(x => x.id === data.orderId);
             if (cachedOrder) {
                 cachedOrder.status = data.status;
+                if (data.payment_status) cachedOrder.payment_status = data.payment_status;
+                if (data.payment_method) cachedOrder.payment_method = data.payment_method;
                 if (typeof getOrderSignature === 'function') {
                     knownOrderMap.set(data.orderId, getOrderSignature(cachedOrder));
                 }
+                persistOrdersCacheToStorage();
             } else {
                 knownOrderMap.set(data.orderId, data.status);
             }
@@ -6897,14 +7103,16 @@ function handleAdminRealtimePacket(data) {
         }
     } else if (data.type === 'ORDER_DELETED') {
         if (data.orderId) {
-            ordersCache = ordersCache.filter(x => x.id !== data.orderId);
-            const row = document.getElementById(`order-row-${data.orderId}`);
-            if (row) row.remove();
-            if (currentDrawerOrderId === data.orderId && typeof closeOrderDrawer === 'function') {
-                closeOrderDrawer();
-            }
+            markOrderDeletedLocally(data.orderId);
+            if (typeof updateDailyRevenue === 'function') updateDailyRevenue();
             if (typeof filterOrders === 'function') filterOrders();
             if (typeof updateKpiCountersFromCache === 'function') updateKpiCountersFromCache();
+            if (activeView === 'dashboard' && typeof renderRecentOrdersTable === 'function') {
+                renderRecentOrdersTable(ordersCache);
+            }
+            if (typeof renderFoodOrdersAdmin === 'function' && typeof foodOrdersCache !== 'undefined') {
+                renderFoodOrdersAdmin(foodOrdersCache);
+            }
         }
     } else if (data.type === 'CONNECTED') {
         console.log('[Admin WS] Server confirmed connection:', data.message);
@@ -7277,6 +7485,7 @@ async function handleRealtimeNewOrder(order) {
 // Handle Real-Time Status Update
 function handleRealtimeStatusUpdate(data) {
     const { orderId, status } = data;
+    if (isRecentlyDeletedOrder(orderId)) return;
     const o = ordersCache.find(x => x.id === orderId);
     if (o) {
         o.status = status;
@@ -7285,6 +7494,7 @@ function handleRealtimeStatusUpdate(data) {
         if (typeof getOrderSignature === 'function') {
             knownOrderMap.set(orderId, getOrderSignature(o));
         }
+        persistOrdersCacheToStorage();
     }
 
     // Update both dashboard table and orders queue table
@@ -16647,6 +16857,7 @@ async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
     if (!orderId || !newStatus) return;
     if (window.__foodStatusInFlight.has(orderId)) return;
     window.__foodStatusInFlight.add(orderId);
+    activeOrderMutationsCount++;
     if (btnEl) {
         btnEl.disabled = true;
         btnEl.dataset.origHtml = btnEl.innerHTML;
@@ -16661,6 +16872,18 @@ async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
+            latestOrdersMutationAt = Date.now();
+            const normId = normalizeSyncOrderId(orderId);
+            const mainStatus = data.order?.status || data.order?.food_status || newStatus;
+            const cachedOrder = ordersCache.find(o => o && (o.id === orderId || normalizeSyncOrderId(o.id) === normId));
+            if (cachedOrder) {
+                cachedOrder.status = mainStatus;
+                cachedOrder.food_status = data.order?.food_status || newStatus;
+                if (data.order?.cook_acceptance_status) cachedOrder.cook_acceptance_status = data.order.cook_acceptance_status;
+                if (typeof getOrderSignature === 'function') knownOrderMap.set(cachedOrder.id, getOrderSignature(cachedOrder));
+                registerRecentOrderStatusUpdate(cachedOrder.id, mainStatus);
+                persistOrdersCacheToStorage();
+            }
             showToast(`Order #${String(orderId).slice(0, 10)} → ${data.order?.food_status || newStatus}`, 'success');
             await Promise.all([
                 loadFoodDeptAdmin(),
@@ -16674,6 +16897,7 @@ async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
         showToast(e.message, 'error');
     } finally {
         window.__foodStatusInFlight.delete(orderId);
+        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
         if (btnEl && btnEl.dataset.origHtml) {
             btnEl.disabled = false;
             btnEl.innerHTML = btnEl.dataset.origHtml;
@@ -16688,6 +16912,7 @@ async function rejectFoodOrderAdmin(orderId, btnEl = null) {
     if (reason === null) return;
     if (window.__foodStatusInFlight.has(orderId)) return;
     window.__foodStatusInFlight.add(orderId);
+    activeOrderMutationsCount++;
     if (btnEl) btnEl.disabled = true;
     try {
         const res = await fetch(`/api/food/orders/${encodeURIComponent(orderId)}/reject`, {
@@ -16697,6 +16922,16 @@ async function rejectFoodOrderAdmin(orderId, btnEl = null) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(data.error || 'Failed to reject order');
+        latestOrdersMutationAt = Date.now();
+        const normId = normalizeSyncOrderId(orderId);
+        const cachedOrder = ordersCache.find(o => o && (o.id === orderId || normalizeSyncOrderId(o.id) === normId));
+        if (cachedOrder && data.order) {
+            if (data.order.status) cachedOrder.status = data.order.status;
+            if (data.order.food_status) cachedOrder.food_status = data.order.food_status;
+            if (data.order.cook_acceptance_status) cachedOrder.cook_acceptance_status = data.order.cook_acceptance_status;
+            registerRecentOrderStatusUpdate(cachedOrder.id, cachedOrder.status);
+            persistOrdersCacheToStorage();
+        }
         showToast(`Order #${String(orderId).slice(0, 10)} rejected — queued for reassignment!`, 'warning');
         await Promise.all([
             loadFoodDeptAdmin(),
@@ -16707,6 +16942,7 @@ async function rejectFoodOrderAdmin(orderId, btnEl = null) {
         showToast(e.message, 'error');
     } finally {
         window.__foodStatusInFlight.delete(orderId);
+        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
         if (btnEl) btnEl.disabled = false;
     }
 }
@@ -16867,17 +17103,21 @@ async function loadDashboardFoodQueue() {
     const card = document.getElementById('dash-food-dept-card');
     const tbody = document.getElementById('dash-food-orders-tbody');
     if (!card || !tbody) return;
+    if (activeOrderMutationsCount > 0) return;
 
     try {
+        const reqStartedAt = Date.now();
+        const cacheBust = `_t=${Date.now()}`;
         const [ordRes, revRes] = await Promise.all([
-            fetch('/api/food/orders', { headers: getAuthHeaders() }),
-            fetch('/api/food/revenue?range=today', { headers: getAuthHeaders() })
+            fetch(`/api/food/orders?${cacheBust}`, { headers: getAuthHeaders() }),
+            fetch(`/api/food/revenue?range=today&${cacheBust}`, { headers: getAuthHeaders() })
         ]);
         const ordData = ordRes.ok ? await ordRes.json() : { success: false, orders: [] };
         const revData = revRes.ok ? await revRes.json() : null;
         if (!ordData.success) return;
+        if (reqStartedAt < latestOrdersMutationAt || activeOrderMutationsCount > 0) return;
 
-        const all = ordData.orders || [];
+        const all = (ordData.orders || []).filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id));
         foodOrdersCache = all;
         // Exclude Cancelled & Picked Up / Delivered from active kitchen queue display
         const activeOrders = all.filter(o => {
@@ -17168,12 +17408,14 @@ async function loadFoodDeptAdmin() {
         const range = document.getElementById('food-rev-range-select')?.value || 'today';
         const revHostel = document.getElementById('food-rev-hostel-filter')?.value || 'ALL';
         const headers = getAuthHeaders();
+        const reqStartedAt = Date.now();
+        const cacheBust = `_t=${reqStartedAt}`;
 
         const [cfgRes, cooksRes, ordersRes, revRes] = await Promise.all([
-            fetch('/api/food/config', { headers }),
-            fetch('/api/food/cooks', { headers }),
-            fetch('/api/food/orders', { headers }),
-            fetch(`/api/food/revenue?range=${encodeURIComponent(range)}&hostel_id=${encodeURIComponent(revHostel)}`, { headers })
+            fetch(`/api/food/config?${cacheBust}`, { headers }),
+            fetch(`/api/food/cooks?${cacheBust}`, { headers }),
+            fetch(`/api/food/orders?${cacheBust}`, { headers }),
+            fetch(`/api/food/revenue?range=${encodeURIComponent(range)}&hostel_id=${encodeURIComponent(revHostel)}&${cacheBust}`, { headers })
         ]);
 
         const cfgData = cfgRes.ok ? await cfgRes.json() : {};
@@ -17207,8 +17449,8 @@ async function loadFoodDeptAdmin() {
             }
         }
 
-        if (ordersData.success && Array.isArray(ordersData.orders)) {
-            foodOrdersCache = ordersData.orders;
+        if (ordersData.success && Array.isArray(ordersData.orders) && reqStartedAt >= latestOrdersMutationAt && activeOrderMutationsCount === 0) {
+            foodOrdersCache = ordersData.orders.filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id));
             renderFoodOrdersAdmin(foodOrdersCache);
             const pendingList = foodOrdersCache.filter(o => normalizeKitchenStatusClient(o.food_status || o.status) === 'Pending Assignment');
             const banner = document.getElementById('food-dept-pending-banner');

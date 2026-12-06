@@ -2048,6 +2048,66 @@ const supabaseDb = {
             return str.replace(/[^A-Z0-9]/g, '');
         },
 
+        _extractMissingColumnName(error) {
+            const msg = String(error?.message || error?.details || '');
+            if (!msg) return null;
+            const patterns = [
+                /Could not find the ['"]([a-zA-Z0-9_]+)['"] column/i,
+                /column ['"]?([a-zA-Z0-9_]+)['"]? of relation ['"]?orders['"]? does not exist/i,
+                /column orders\.([a-zA-Z0-9_]+) does not exist/i,
+                /column ['"]([a-zA-Z0-9_]+)['"] does not exist/i
+            ];
+            for (const rx of patterns) {
+                const m = msg.match(rx);
+                if (m && m[1]) return m[1];
+            }
+            return null;
+        },
+
+        async _executeWithMissingColumnPruning(fnFactory, initialPayload, protectedCols = ['id', 'status']) {
+            const payload = { ...initialPayload };
+            const optionalOrderCols = [
+                'cook_acceptance_status', 'cook_accepted_at', 'cook_rejected_by',
+                'cook_rejection_reason', 'cook_rejected_at', 'rejected_cooks',
+                'special_instructions', 'recommendations',
+                'prep_time_minutes', 'refund_amount', 'cook_assigned_at',
+                'cooking_started_at', 'ready_at', 'completed_at', 'cancelled_at',
+                'status_history', 'cook_id', 'cook_name', 'food_status', 'is_food_order'
+            ];
+            const maxAttempts = Object.keys(payload).length + 2;
+            let lastRes = { data: null, error: null };
+
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                try {
+                    lastRes = await fnFactory(payload);
+                } catch (e) {
+                    lastRes = { data: null, error: e };
+                }
+                if (!lastRes.error) return lastRes;
+
+                const err = lastRes.error;
+                const isMissingCol = Boolean(
+                    err.code === '42703' ||
+                    err.code === 'PGRST204' ||
+                    /column .* does not exist|Could not find the .* column/i.test(err.message || '')
+                );
+                if (!isMissingCol) return lastRes;
+
+                const missingCol = this._extractMissingColumnName(err);
+                if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol) && !protectedCols.includes(missingCol)) {
+                    delete payload[missingCol];
+                    continue;
+                }
+                const nextOptional = optionalOrderCols.find(c => Object.prototype.hasOwnProperty.call(payload, c) && !protectedCols.includes(c));
+                if (nextOptional) {
+                    delete payload[nextOptional];
+                    continue;
+                }
+                return lastRes;
+            }
+            return lastRes;
+        },
+
         _extractHostelId(order) {
             if (!order) return 'BH-13';
             if (order.hostel_id && order.hostel_id !== 'all') {
@@ -2226,52 +2286,17 @@ const supabaseDb = {
                 let formattedItems = [];
 
                 try {
-                    // 2. Insert core order record with automatic fallback if optional columns not yet present
+                    // 2. Insert core order record with exact column pruning if optional columns not yet migrated
                     let orderErr = null;
-                    try {
-                        const res = await supabase
-                            .from('orders')
-                            .insert([coreOrderPayload])
-                            .select()
-                            .single();
-                        orderData = res.data;
-                        orderErr = res.error;
-                    } catch (e) {
-                        orderErr = e;
-                    }
-
-                    const isMissingColErr = Boolean(
-                        orderErr && (
-                            orderErr.code === '42703' ||
-                            orderErr.code === 'PGRST204' ||
-                            (orderErr.message && /hostel_id|is_food_order|food_status|special_instructions|recommendations|cook_acceptance_status|prep_time_minutes|refund_amount|column/i.test(orderErr.message))
-                        )
+                    const res = await this._executeWithMissingColumnPruning(
+                        (candidatePayload) => supabase.from('orders').insert([candidatePayload]).select().single(),
+                        coreOrderPayload,
+                        ['id', 'user_id', 'status', 'total']
                     );
-                    if (isMissingColErr) {
-                        const fallbackPayload = { ...coreOrderPayload };
-                        if (orderErr.message && orderErr.message.includes('hostel_id')) delete fallbackPayload.hostel_id;
-                        delete fallbackPayload.is_food_order;
-                        delete fallbackPayload.food_status;
-                        delete fallbackPayload.prep_time_minutes;
-                        delete fallbackPayload.special_instructions;
-                        delete fallbackPayload.recommendations;
-                        delete fallbackPayload.cook_acceptance_status;
-                        delete fallbackPayload.refund_amount;
-                        const res2 = await supabase
-                            .from('orders')
-                            .insert([fallbackPayload])
-                            .select()
-                            .single();
-                        if (res2.error) {
-                            if (res2.error.code === '23505') {
-                                const existing = await this.getOrderById(orderId);
-                                if (existing) return existing;
-                            }
-                            throw new Error(`PostgreSQL order creation failed: ${res2.error.message}`);
-                        }
-                        orderData = res2.data;
-                        orderErr = null;
-                    } else if (orderErr) {
+                    orderData = res.data;
+                    orderErr = res.error;
+
+                    if (orderErr) {
                         if (orderErr.code === '23505') {
                             const existing = await this.getOrderById(orderId);
                             if (existing) return existing;
@@ -2865,13 +2890,26 @@ const supabaseDb = {
                     }
                 }
 
-                // 2. Conditional Atomic DB Update to prevent race conditions
-                const { data: updatedOrder, error: updateErr } = await supabase
+                // 2. Conditional Atomic DB Update to prevent race conditions (supports order_ prefix normalization)
+                const cancelTargetId = order.id || orderId;
+                const altCancelId = cancelTargetId.startsWith('order_') ? cancelTargetId.replace('order_', '') : `order_${cancelTargetId}`;
+                let { data: updatedOrder, error: updateErr } = await supabase
                     .from('orders')
                     .update({ status: 'Cancelled' })
-                    .eq('id', orderId)
+                    .eq('id', cancelTargetId)
                     .select()
                     .maybeSingle();
+
+                if (!updatedOrder && !updateErr && altCancelId !== cancelTargetId) {
+                    const retryCancel = await supabase
+                        .from('orders')
+                        .update({ status: 'Cancelled' })
+                        .eq('id', altCancelId)
+                        .select()
+                        .maybeSingle();
+                    updatedOrder = retryCancel.data;
+                    updateErr = retryCancel.error;
+                }
 
                 if (updateErr) {
                     throw new Error(`PostgreSQL order cancellation failed: ${updateErr.message}`);
@@ -2984,49 +3022,24 @@ const supabaseDb = {
             if (options.cancelled_at !== undefined) updatePayload.cancelled_at = options.cancelled_at;
             if (options.status_history !== undefined) updatePayload.status_history = options.status_history;
 
-            let { data, error } = await supabase
-                .from('orders')
-                .update(updatePayload)
-                .eq('id', orderId)
-                .select()
-                .maybeSingle();
-
-            if (error && (error.code === '42703' || error.code === 'PGRST204' || /column/i.test(error.message || ''))) {
-                const safeFallbackPayload = { status: normStatus };
-                if (options.payment_method) safeFallbackPayload.payment_method = options.payment_method;
-                if (options.payment_status) safeFallbackPayload.payment_status = options.payment_status;
-                const retryCol = await supabase
-                    .from('orders')
-                    .update(safeFallbackPayload)
-                    .eq('id', orderId)
-                    .select()
-                    .maybeSingle();
-                data = retryCol.data;
-                error = retryCol.error;
-            }
+            let { data, error } = await this._executeWithMissingColumnPruning(
+                (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', orderId).select().maybeSingle(),
+                updatePayload,
+                ['status']
+            );
 
             if (!data && !error) {
                 // Try alternate prefix normalization in case orderId was stripped or added
                 const altId = orderId.startsWith('order_') ? orderId.replace('order_', '') : `order_${orderId}`;
-                const retry = await supabase
-                    .from('orders')
-                    .update(updatePayload)
-                    .eq('id', altId)
-                    .select()
-                    .maybeSingle();
+                const retry = await this._executeWithMissingColumnPruning(
+                    (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', altId).select().maybeSingle(),
+                    updatePayload,
+                    ['status']
+                );
                 if (retry.data) {
                     data = retry.data;
-                } else if (retry.error && (retry.error.code === '42703' || retry.error.code === 'PGRST204' || /column/i.test(retry.error.message || ''))) {
-                    const safeFallbackPayload = { status: normStatus };
-                    if (options.payment_method) safeFallbackPayload.payment_method = options.payment_method;
-                    if (options.payment_status) safeFallbackPayload.payment_status = options.payment_status;
-                    const retryColAlt = await supabase
-                        .from('orders')
-                        .update(safeFallbackPayload)
-                        .eq('id', altId)
-                        .select()
-                        .maybeSingle();
-                    if (retryColAlt.data) data = retryColAlt.data;
+                } else if (retry.error) {
+                    error = retry.error;
                 }
             }
 
@@ -3544,75 +3557,140 @@ const supabaseDb = {
         async deleteOrder(orderId) {
             const supabase = getSupabaseClient();
             if (!supabase) throw new Error('Database client unavailable');
+            if (!orderId) throw new Error('Order ID is required');
+
+            const cleanId = String(orderId).trim();
+            const altId = cleanId.startsWith('order_') ? cleanId.replace(/^order_/, '') : `order_${cleanId}`;
+            const candidateIds = Array.from(new Set([cleanId, altId]));
 
             // 1. Fetch order details before deletion (to restock active inventory if needed)
             let order = null;
-            try {
-                order = await this.getOrderById(orderId);
-            } catch (e) { }
+            for (const cid of candidateIds) {
+                try {
+                    const found = await this.getOrderById(cid);
+                    if (found) {
+                        order = found;
+                        break;
+                    }
+                } catch (e) { }
+            }
+
+            const authoritativeId = order?.id || cleanId;
 
             // Restock items if order wasn't already delivered or cancelled/restocked
             if (order && !['Delivered', 'delivered', 'Cancelled', 'cancelled'].includes(order.status)) {
                 try {
-                    await this.restockOrderItems(orderId);
+                    await this.restockOrderItems(authoritativeId);
                 } catch (restockErr) {
-                    console.warn(`[Delete Order Restock Note] Order #${orderId}:`, restockErr.message);
+                    console.warn(`[Delete Order Restock Note] Order #${authoritativeId}:`, restockErr.message);
                 }
             }
 
-            // 2. Delete line items first (referential integrity)
-            const { error: itemsErr } = await supabase
-                .from('order_items')
-                .delete()
-                .eq('order_id', orderId);
-
-            if (itemsErr) {
-                console.warn(`[Delete Order Items Warning]:`, itemsErr.message);
+            // 2. Delete line items first across all candidate ID variants (referential integrity)
+            for (const cid of candidateIds) {
+                const { error: itemsErr } = await supabase
+                    .from('order_items')
+                    .delete()
+                    .eq('order_id', cid);
+                if (itemsErr) {
+                    throw new Error(`Failed to delete order items from database: ${itemsErr.message}`);
+                }
             }
 
-            // 3. Delete order record
-            const { data, error: orderErr } = await supabase
+            // 3. Delete order record(s) authoritatively from PostgreSQL
+            let deletedSqlRow = null;
+            for (const cid of candidateIds) {
+                const { data, error: orderErr } = await supabase
+                    .from('orders')
+                    .delete()
+                    .eq('id', cid)
+                    .select()
+                    .maybeSingle();
+                if (orderErr) {
+                    throw new Error(`Failed to delete order from database: ${orderErr.message}`);
+                }
+                if (Array.isArray(data) ? data.length > 0 : Boolean(data)) {
+                    deletedSqlRow = Array.isArray(data) ? data[0] : data;
+                }
+            }
+
+            // Verify deletion directly from SQL
+            const { data: verifyRemaining, error: verifyErr } = await supabase
                 .from('orders')
-                .delete()
-                .eq('id', orderId)
-                .select()
-                .maybeSingle();
-
-            if (orderErr) {
-                throw new Error(`Failed to delete order from database: ${orderErr.message}`);
+                .select('id')
+                .in('id', candidateIds);
+            if (verifyErr) {
+                throw new Error(`Failed to verify order deletion in database: ${verifyErr.message}`);
+            }
+            if (Array.isArray(verifyRemaining) && verifyRemaining.length > 0) {
+                throw new Error(`Order #${orderId} could not be deleted from PostgreSQL.`);
             }
 
-            // 4. Also clean up local SQLite if localDb exists
+            // 4. Clean up Food Department Registry & local cache (prevents phantom order resurrection!)
+            let removedFromFoodRegistry = false;
             try {
-                const localDb = require('./localDb');
-                if (localDb?.db) {
-                    localDb.db.prepare('DELETE FROM order_items WHERE order_id = ?').run(orderId);
-                    localDb.db.prepare('DELETE FROM orders WHERE id = ?').run(orderId);
+                const foodOrderService = require('../services/foodOrderService');
+                if (typeof foodOrderService.removeFoodOrderRecord === 'function') {
+                    removedFromFoodRegistry = await foodOrderService.removeFoodOrderRecord(authoritativeId);
+                }
+            } catch (e) {
+                console.warn('[Delete Order Food Registry Cleanup Note]:', e.message);
+            }
+
+            if (!deletedSqlRow && !removedFromFoodRegistry) {
+                const notFoundErr = new Error(`Order #${orderId} was not found in database.`);
+                notFoundErr.status = 404;
+                throw notFoundErr;
+            }
+
+            // 5. Clean up local notifications & SQLite if localDb exists
+            try {
+                const adminNotificationService = require('../services/adminNotificationService');
+                if (typeof adminNotificationService.removeOrderNotification === 'function') {
+                    adminNotificationService.removeOrderNotification(authoritativeId);
                 }
             } catch (e) { }
 
-            // 5. Clean up snapshots
             try {
-                if (this._memoryOrderSnapshots && this._memoryOrderSnapshots[orderId]) {
-                    delete this._memoryOrderSnapshots[orderId];
+                const localDb = require('./localDb');
+                if (localDb?.db) {
+                    for (const cid of candidateIds) {
+                        localDb.db.prepare('DELETE FROM order_items WHERE order_id = ?').run(cid);
+                        localDb.db.prepare('DELETE FROM orders WHERE id = ?').run(cid);
+                    }
+                }
+            } catch (e) { }
+
+            // 6. Clean up snapshots
+            try {
+                for (const cid of candidateIds) {
+                    if (this._memoryOrderSnapshots && this._memoryOrderSnapshots[cid]) {
+                        delete this._memoryOrderSnapshots[cid];
+                    }
                 }
                 if (!process.env.VERCEL) {
                     const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
                     if (fs.existsSync(snapshotsPath)) {
                         const snaps = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
-                        if (snaps[orderId]) {
-                            delete snaps[orderId];
+                        let dirty = false;
+                        for (const cid of candidateIds) {
+                            if (snaps[cid]) {
+                                delete snaps[cid];
+                                dirty = true;
+                            }
+                        }
+                        if (dirty) {
                             fs.writeFileSync(snapshotsPath, JSON.stringify(snaps, null, 2), 'utf8');
                         }
                     }
                 }
             } catch (e) { }
 
-            // 6. Invalidate caches
+            // 7. Invalidate caches
             cache.invalidateOrders();
             cache.invalidateProducts();
 
-            return { success: true, deletedOrderId: orderId };
+            return { success: true, deletedOrderId: deletedSqlRow?.id || authoritativeId };
         }
     },
 

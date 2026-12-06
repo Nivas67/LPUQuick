@@ -404,8 +404,12 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
             cache.delete(cacheKey);
         }
 
+        let sqlQueriedSuccessfully = false;
         const payload = await cache.wrap(cacheKey, async () => {
             const supabase = getSupabaseClient();
+            if (!supabase) {
+                throw new Error('PostgreSQL client unavailable');
+            }
 
             // 1. Direct query with selective column projection & timeout protection
             let query = supabase
@@ -428,12 +432,18 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                     .from('orders')
                     .select('id, user_id, status, subtotal, delivery_fee, platform_fee, tax, total, payment_method, payment_status, rider_name, rider_lat, rider_lng, delivery_address, created_at, customer_name, customer_phone, customer_email')
                     .order('created_at', { ascending: false });
-                const fallbackRes = await withTimeout(fallbackQuery, 15000, { data: null });
-                orders = fallbackRes?.data;
+                ordersRes = await withTimeout(fallbackQuery, 15000, { data: null, error: new Error('Timeout') });
+                orders = ordersRes?.data;
             }
 
+            if (ordersRes?.error) {
+                throw new Error(ordersRes.error.message || 'Failed to query orders from Supabase');
+            }
+
+            sqlQueriedSuccessfully = true;
+
             if (!orders || orders.length === 0) {
-                return { orders: [] };
+                return { orders: [], sqlAuthoritative: true };
             }
 
             // 2. Single batch lookup for distinct customer IDs in parallel
@@ -533,7 +543,8 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                     id: order.id,
                     hostel_id: hId,
                     user_id: order.user_id,
-                    status: meta?.status || order.status || 'Order Placed',
+                    // Supabase public.orders is the authoritative source of order status
+                    status: order.status || 'Order Placed',
                     order_mode: isTakeaway ? 'TAKEAWAY' : 'DELIVERY',
                     subtotal: order.subtotal || 0,
                     delivery_fee: isTakeaway ? 0 : (order.delivery_fee || 0),
@@ -580,9 +591,9 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                 };
             });
 
-            // Ensure all standalone kitchen orders from food_orders_meta are included in the orders queue
+            // Only include standalone foodMeta orders when Supabase SQL client is offline (prevents resurrecting SQL-deleted orders)
             const existingIds = new Set(enriched.map(o => String(o.id)));
-            if (foodMeta) {
+            if (!sqlQueriedSuccessfully && foodMeta) {
                 for (const [metaId, m] of Object.entries(foodMeta)) {
                     if (!m || !Array.isArray(m.food_items) || m.food_items.length === 0) continue;
                     const oid = m.order_id || metaId;
@@ -635,11 +646,11 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                 enriched = enriched.filter(o => req.admin.canAccessHostel(o.hostel_id));
             }
 
-            return { orders: enriched };
-        }, forceFresh ? 0 : 15000); // 15-second coalesced micro-cache (atomically invalidated on any order change)
+            return { orders: enriched, sqlAuthoritative: sqlQueriedSuccessfully };
+        }, 0); // Authoritative DB read (coelesce in-flight calls only; zero stale cross-lambda cache)
 
         let resultOrders = payload?.orders || [];
-        if (hostelId && hostelId !== 'all' && (!resultOrders || resultOrders.length === 0) && Array.isArray(fallbackOrdersCache)) {
+        if (!payload?.sqlAuthoritative && hostelId && hostelId !== 'all' && (!resultOrders || resultOrders.length === 0) && Array.isArray(fallbackOrdersCache)) {
             const normTarget = normalizeHostelId(hostelId);
             resultOrders = fallbackOrdersCache.filter(o => matchHostel(extractHostelId(o), normTarget));
         }
@@ -698,7 +709,7 @@ router.get('/admin/analytics', requireAdmin, requireRole('owner', 'store_manager
         const scopeCacheSegment = isOwner ? (cleanHostel || 'all') : `scope_${scopedHostels.slice().sort().join('_')}`;
         const cacheKey = `analytics:admin:summary:${scopeCacheSegment}`;
 
-        const forceFresh = req.query.force === 'true';
+        const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
         if (forceFresh) {
             cache.delete(cacheKey);
         }
@@ -817,7 +828,7 @@ router.get('/admin/analytics', requireAdmin, requireRole('owner', 'store_manager
 
             fallbackAnalyticsCache = result;
             return result;
-        }, forceFresh ? 0 : 30000); // 30-second analytics micro-cache
+        }, forceFresh ? 0 : 5000); // Short analytics micro-cache bypassed by force=true or invalidated on mutations
 
         res.json({
             ...(payload || fallbackAnalyticsCache || { metrics: {} }),
@@ -1045,24 +1056,14 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
         }
     }
 
-    // 1. Immediately update memory cache for zero latency
+    // Resolve payment collection defaults safely WITHOUT mutating in-memory caches prior to confirmed DB persistence
     let riderName = 'Alex';
-    if (Array.isArray(fallbackOrdersCache)) {
-        const o = fallbackOrdersCache.find(x => x.id === orderId);
-        if (o) {
-            o.status = status;
-            if (paymentMethod) o.payment_method = paymentMethod;
-            if (paymentStatus) o.payment_status = paymentStatus;
-            if (o.rider_name) riderName = typeof o.rider_name === 'string' && o.rider_name.startsWith('{') ? (JSON.parse(o.rider_name).name || 'Alex') : o.rider_name;
-        }
-    }
-
     try {
         const updateOptions = {};
         if (paymentMethod) updateOptions.payment_method = paymentMethod;
         if (paymentStatus) updateOptions.payment_status = paymentStatus;
 
-        // Sync status if this order is a Quick's Instant Food order
+        // Check if this order is a Quick's Instant Food order
         const cleanId = String(orderId || '').replace(/^#/, '').trim();
         const foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
             ? await foodOrderService.syncFoodMetaFromCloud(true)
@@ -1076,108 +1077,107 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
             cleanId.toLowerCase() === `order_${k}`.toLowerCase()
         );
 
+        let updated = null;
         let updatedFoodMeta = null;
-        if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
-            updatedFoodMeta = await foodOrderService.updateFoodOrderStatus(
-                foodKey,
-                status,
-                req.admin?.name || 'Admin',
-                req.body.reason || '',
-                {
-                    fromMainOrderDrawer: true,
-                    allowIdempotent: true,
-                    skipMainOrderSync: true,
-                    refund_amount: req.body.refund_amount
+
+        if (getSupabaseClient()) {
+            // Authoritative database write FIRST so we never falsely report success or diverge SQL vs registry
+            if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
+                const currentRec = foodMeta[foodKey];
+                const mappedFoodStatus = foodOrderService.normalizeFoodStatus(status);
+                updateOptions.is_food_order = true;
+                updateOptions.food_status = mappedFoodStatus;
+                if (req.body.refund_amount !== undefined) updateOptions.refund_amount = req.body.refund_amount;
+                updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
+                try {
+                    updatedFoodMeta = await foodOrderService.updateFoodOrderStatus(
+                        foodKey,
+                        mappedFoodStatus,
+                        req.admin?.name || 'Admin',
+                        req.body.reason || '',
+                        {
+                            fromMainOrderDrawer: true,
+                            allowIdempotent: true,
+                            skipMainOrderSync: true,
+                            overrideMainStatus: status,
+                            actor: req.admin,
+                            refund_amount: req.body.refund_amount
+                        }
+                    );
+                } catch (foodSyncErr) {
+                    console.warn('[Food Registry Post-DB Sync Note]:', foodSyncErr.message);
                 }
-            );
-        }
-
-        if (updatedFoodMeta) {
-            updateOptions.food_status = updatedFoodMeta.food_status || updatedFoodMeta.status;
-            updateOptions.cook_id = updatedFoodMeta.cook_id;
-            updateOptions.cook_name = updatedFoodMeta.cook_name;
-            updateOptions.cook_acceptance_status = updatedFoodMeta.cook_acceptance_status;
-            updateOptions.cook_accepted_at = updatedFoodMeta.cook_accepted_at;
-            updateOptions.ready_at = updatedFoodMeta.ready_at;
-            updateOptions.completed_at = updatedFoodMeta.completed_at;
-            updateOptions.cancelled_at = updatedFoodMeta.cancelled_at;
-            updateOptions.status_history = updatedFoodMeta.status_history;
-        }
-
-        const updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
-        if (updated && updated.rider_name) {
-            riderName = typeof updated.rider_name === 'string' && updated.rider_name.startsWith('{') ? (JSON.parse(updated.rider_name).name || riderName) : updated.rider_name;
-        }
-
-        // Keep local in-memory fallback cache in sync with confirmed database write
-        if (Array.isArray(fallbackOrdersCache)) {
-            const o = fallbackOrdersCache.find(x => x.id === orderId || x.id === orderId.replace('order_', '') || x.id === `order_${orderId}` || (foodKey && x.id === foodKey));
-            if (o) {
-                o.status = status;
-                if (paymentMethod) o.payment_method = paymentMethod;
-                if (paymentStatus) o.payment_status = paymentStatus;
+            } else {
+                updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
             }
-        }
-
-        cache.invalidateOrders();
-        broadcastStatusUpdate(orderId, status, riderName, {
-            hostel_id: extractHostelId(updated),
-            payment_method: paymentMethod || updated?.payment_method,
-            payment_status: paymentStatus || updated?.payment_status
-        });
-        res.json({ success: true, order: updated });
-    } catch (err) {
-        console.error('[Admin Status Update Exception]:', err.message);
-
-        // Resilient Fallback for Kitchen / Food Orders (never throw "Order not found" for recorded food orders)
-        const cleanId = String(orderId || '').replace(/^#/, '').trim();
-        const foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
-            ? await foodOrderService.syncFoodMetaFromCloud(true)
-            : ((typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {});
-        const foodKey = Object.keys(foodMeta).find(k =>
-            k === cleanId ||
-            k.toLowerCase() === cleanId.toLowerCase() ||
-            k === `order_${cleanId}` ||
-            k.toLowerCase() === `order_${cleanId}`.toLowerCase() ||
-            cleanId === `order_${k}` ||
-            cleanId.toLowerCase() === `order_${k}`.toLowerCase()
-        );
-
-        if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
-            try {
-                const updatedFood = await foodOrderService.updateFoodOrderStatus(
+        } else {
+            updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
+            if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
+                updatedFoodMeta = await foodOrderService.updateFoodOrderStatus(
                     foodKey,
                     status,
                     req.admin?.name || 'Admin',
                     req.body.reason || '',
-                    { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, refund_amount: req.body.refund_amount }
-                );
-                if (Array.isArray(fallbackOrdersCache)) {
-                    const o = fallbackOrdersCache.find(x => x.id === orderId || x.id === foodKey || x.id === orderId.replace('order_', ''));
-                    if (o) {
-                        o.status = status;
-                        if (paymentMethod) o.payment_method = paymentMethod;
-                        if (paymentStatus) o.payment_status = paymentStatus;
+                    {
+                        fromMainOrderDrawer: true,
+                        allowIdempotent: true,
+                        skipMainOrderSync: true,
+                        overrideMainStatus: status,
+                        actor: req.admin,
+                        refund_amount: req.body.refund_amount
                     }
-                }
-                cache.invalidateOrders();
-                broadcastStatusUpdate(foodKey, status, 'Campus Kitchen Express', {
-                    hostel_id: extractHostelId(updatedFood),
-                    payment_method: paymentMethod || updatedFood?.payment_method,
-                    payment_status: paymentStatus || updatedFood?.payment_status
-                });
-                return res.json({ success: true, order: { ...updatedFood, id: foodKey } });
-            } catch (fErr) {
-                console.warn('[Food Order Update Fallback Warning]:', fErr.message);
+                ).catch(() => null);
             }
         }
 
-        if (['cancelled', 'canceled', 'rejected'].includes(String(status || '').toLowerCase().trim())) {
-            try {
-                await supabaseDb.orders.restockOrderItems(orderId);
-            } catch (e) { }
+        if (updated && updated.rider_name) {
+            riderName = typeof updated.rider_name === 'string' && updated.rider_name.startsWith('{') ? (JSON.parse(updated.rider_name).name || riderName) : updated.rider_name;
         }
-        res.status(500).json({ success: false, error: 'Failed to update order status in database.' });
+
+        // Update local fallback cache ONLY after confirmed database write
+        if (Array.isArray(fallbackOrdersCache)) {
+            const o = fallbackOrdersCache.find(x => x.id === orderId || x.id === orderId.replace('order_', '') || x.id === `order_${orderId}` || (foodKey && x.id === foodKey));
+            if (o) {
+                o.status = updated?.status || status;
+                if (paymentMethod) o.payment_method = paymentMethod;
+                if (paymentStatus) o.payment_status = paymentStatus;
+            }
+        }
+        fallbackAnalyticsCache = null;
+        cache.invalidateOrders();
+
+        broadcastStatusUpdate(updated?.id || orderId, updated?.status || status, riderName, {
+            hostel_id: extractHostelId(updated),
+            payment_method: paymentMethod || updated?.payment_method,
+            payment_status: paymentStatus || updated?.payment_status,
+            food_status: updatedFoodMeta?.food_status || updated?.food_status || null
+        });
+        res.json({ success: true, order: { ...(updatedFoodMeta || {}), ...updated, status: updated?.status || status } });
+    } catch (err) {
+        console.error('[Admin Status Update Exception]:', err.message);
+
+        // Only allow offline food-meta fallback when PostgreSQL is genuinely unconfigured/offline
+        if (!getSupabaseClient()) {
+            const cleanId = String(orderId || '').replace(/^#/, '').trim();
+            const foodMeta = (typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {};
+            const foodKey = Object.keys(foodMeta || {}).find(k =>
+                k === cleanId || k.toLowerCase() === cleanId.toLowerCase() ||
+                k === `order_${cleanId}` || cleanId === `order_${k}`
+            );
+            if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
+                try {
+                    const updatedFood = await foodOrderService.updateFoodOrderStatus(
+                        foodKey, status, req.admin?.name || 'Admin', req.body.reason || '',
+                        { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, overrideMainStatus: status, refund_amount: req.body.refund_amount }
+                    );
+                    cache.invalidateOrders();
+                    return res.json({ success: true, order: { ...updatedFood, id: foodKey, status } });
+                } catch (fErr) {}
+            }
+        }
+
+        const errStatus = err.status || (/not found/i.test(err.message) ? 404 : 500);
+        res.status(errStatus).json({ success: false, error: err.message || 'Failed to update order status in database.' });
     }
 });
 
@@ -2610,9 +2610,9 @@ router.get('/', requireAdmin, requireRole('owner', 'store_manager', 'delivery_pe
             };
         });
 
-        // Ensure all food orders from kitchen queue in accessible hostels are visible in campus orders queue
+        // Only inject standalone foodMeta rows when PostgreSQL client is unconfigured (never resurrect deleted SQL orders)
         const existingIds = new Set(enriched.map(o => String(o.id)));
-        if (foodMeta) {
+        if (!getSupabaseClient() && foodMeta) {
             for (const [metaId, m] of Object.entries(foodMeta)) {
                 if (!m || !Array.isArray(m.food_items) || m.food_items.length === 0) continue;
                 if (!canAdminAccessOrder(req.admin, m)) continue;
@@ -2868,15 +2868,30 @@ router.post('/:orderId/status', requireAdmin, requireRole('owner', 'store_manage
         }
 
         const updated = await supabaseDb.orders.updateStatus(orderId, status);
+        try {
+            const fm = await foodOrderService.syncFoodMetaFromCloud(true);
+            const cleanId = String(orderId || '').replace(/^#/, '').trim();
+            const fKey = Object.keys(fm || {}).find(k =>
+                k === cleanId || k === `order_${cleanId}` || cleanId === `order_${k}`
+            );
+            if (fKey) {
+                await foodOrderService.updateFoodOrderStatus(
+                    fKey, foodOrderService.normalizeFoodStatus(status), req.admin?.name || 'Admin', req.body.reason || '',
+                    { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, overrideMainStatus: status, actor: req.admin }
+                ).catch(() => {});
+            }
+        } catch (e) {}
         if (Array.isArray(fallbackOrdersCache)) {
-            const o = fallbackOrdersCache.find(x => x.id === orderId);
-            if (o) o.status = status;
+            const altId = orderId.startsWith('order_') ? orderId.replace('order_', '') : `order_${orderId}`;
+            const o = fallbackOrdersCache.find(x => x.id === orderId || x.id === altId);
+            if (o) o.status = updated?.status || status;
         }
+        fallbackAnalyticsCache = null;
         cache.invalidateOrders();
         const existingRider = updated?.rider_name
             ? (typeof updated.rider_name === 'string' && updated.rider_name.startsWith('{') ? (JSON.parse(updated.rider_name).name || 'Alex') : updated.rider_name)
             : (req.body.rider_name || 'Alex');
-        broadcastStatusUpdate(orderId, status, existingRider);
+        broadcastStatusUpdate(updated?.id || orderId, updated?.status || status, existingRider);
         res.json({ success: true, order: updated });
     } catch (err) {
         console.error('[Update Order Status Error]:', err.message);
@@ -3063,56 +3078,48 @@ router.post('/:orderId/change-address', async (req, res) => {
     }
 });
 
-// DELETE /api/orders/:orderId (Permanently delete order - Owner Only)
-router.delete('/:orderId', requireAdmin, requireRole('owner'), async (req, res) => {
-    const { orderId } = req.params;
+async function executeAdminOrderDelete(orderId, res) {
     try {
-        await supabaseDb.orders.deleteOrder(orderId);
+        const result = await supabaseDb.orders.deleteOrder(orderId);
+        const canonicalId = String(orderId || '').replace(/^order_/, '');
+        const deletedId = result?.deletedOrderId || orderId;
         if (Array.isArray(fallbackOrdersCache)) {
-            fallbackOrdersCache = fallbackOrdersCache.filter(x => x.id !== orderId);
+            fallbackOrdersCache = fallbackOrdersCache.filter(x =>
+                x.id !== orderId &&
+                x.id !== deletedId &&
+                String(x.id || '').replace(/^order_/, '') !== canonicalId
+            );
         }
+        fallbackAnalyticsCache = null;
         cache.invalidateOrders();
+        cache.invalidateProducts();
         try {
             if (typeof broadcastOrderDeleted === 'function') {
-                broadcastOrderDeleted(orderId);
+                broadcastOrderDeleted(deletedId);
+                if (deletedId !== orderId) broadcastOrderDeleted(orderId);
             }
         } catch (e) { }
-        console.log(`[Order Delete] Order #${orderId} was permanently deleted by Owner`);
+        console.log(`[Order Delete] Order #${deletedId} was permanently deleted by Owner`);
         res.json({
             success: true,
-            message: `Order #${orderId} was permanently deleted.`,
-            orderId
+            message: `Order #${deletedId} was permanently deleted.`,
+            orderId: deletedId
         });
     } catch (err) {
         console.error('[Delete Order Error]:', err.message);
-        res.status(500).json({ success: false, error: 'Failed to delete order.' });
+        const statusCode = err.status || (/not found/i.test(err.message) ? 404 : 500);
+        res.status(statusCode).json({ success: false, error: err.message || 'Failed to delete order.' });
     }
+}
+
+// DELETE /api/orders/:orderId (Permanently delete order - Owner Only)
+router.delete('/:orderId', requireAdmin, requireRole('owner'), async (req, res) => {
+    await executeAdminOrderDelete(req.params.orderId, res);
 });
 
 // DELETE /api/orders/admin/:orderId (Permanently delete order alias - Owner Only)
 router.delete('/admin/:orderId', requireAdmin, requireRole('owner'), async (req, res) => {
-    const { orderId } = req.params;
-    try {
-        await supabaseDb.orders.deleteOrder(orderId);
-        if (Array.isArray(fallbackOrdersCache)) {
-            fallbackOrdersCache = fallbackOrdersCache.filter(x => x.id !== orderId);
-        }
-        cache.invalidateOrders();
-        try {
-            if (typeof broadcastOrderDeleted === 'function') {
-                broadcastOrderDeleted(orderId);
-            }
-        } catch (e) { }
-        console.log(`[Order Delete] Order #${orderId} was permanently deleted by Owner`);
-        res.json({
-            success: true,
-            message: `Order #${orderId} was permanently deleted.`,
-            orderId
-        });
-    } catch (err) {
-        console.error('[Delete Order Error]:', err.message);
-        res.status(500).json({ success: false, error: 'Failed to delete order.' });
-    }
+    await executeAdminOrderDelete(req.params.orderId, res);
 });
 
 module.exports = router;

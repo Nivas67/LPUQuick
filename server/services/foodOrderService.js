@@ -486,7 +486,6 @@ async function syncFoodMetaFromCloud(force = false) {
     if (!force && _cachedFoodMeta && (Date.now() - _lastMetaSync < 6000)) {
         return _cachedFoodMeta;
     }
-    const baseMeta = { ...(loadFoodMeta() || {}) };
     try {
         const supabase = getSupabaseClient();
         if (supabase) {
@@ -496,10 +495,18 @@ async function syncFoodMetaFromCloud(force = false) {
                 .eq('id', 'food_orders_registry')
                 .maybeSingle();
 
-            if (!error && data && data.message) {
-                const parsed = JSON.parse(data.message);
-                if (parsed && typeof parsed === 'object') {
-                    _cachedFoodMeta = { ...baseMeta, ...parsed };
+            if (!error) {
+                if (data && data.message) {
+                    const parsed = JSON.parse(data.message);
+                    if (parsed && typeof parsed === 'object') {
+                        // Cloud registry is authoritative when Supabase responds cleanly (never re-seed deleted rows from disk)
+                        _cachedFoodMeta = { ...parsed };
+                        _lastMetaSync = Date.now();
+                        return _cachedFoodMeta;
+                    }
+                } else if (data === null) {
+                    const diskSeed = { ...(loadFoodMeta() || {}) };
+                    _cachedFoodMeta = diskSeed;
                     _lastMetaSync = Date.now();
                     return _cachedFoodMeta;
                 }
@@ -508,6 +515,7 @@ async function syncFoodMetaFromCloud(force = false) {
     } catch (e) {
         console.warn('[Food Meta Cloud Sync Note]:', e.message);
     }
+    const baseMeta = { ...(loadFoodMeta() || {}) };
     _cachedFoodMeta = baseMeta;
     _lastMetaSync = Date.now();
     return _cachedFoodMeta;
@@ -552,10 +560,16 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
                             merged[k] = _cachedFoodMeta[k];
                         } else {
                             delete merged[k];
+                            const targetCanon = canonicalOrderKey(k);
+                            for (const mk of Object.keys(merged)) {
+                                if (canonicalOrderKey(mk) === targetCanon) {
+                                    delete merged[mk];
+                                }
+                            }
                         }
                     }
                 } else {
-                    merged = { ...merged, ..._cachedFoodMeta };
+                    merged = { ..._cachedFoodMeta };
                 }
 
                 const nowIso = new Date().toISOString();
@@ -1144,8 +1158,7 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
         );
         const isMainDrawerDirectBypass = Boolean(
             !isCookActorOnly &&
-            options.fromMainOrderDrawer &&
-            (targetStatus === 'Picked Up / Delivered' || targetStatus === 'Ready for Delivery' || targetStatus === 'Ready for Pickup' || targetStatus === 'Cancelled')
+            options.fromMainOrderDrawer
         );
         if (!isMainDrawerDirectBypass && !allowedNext.includes(targetStatus)) {
             const invErr = new Error(
@@ -1301,7 +1314,7 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
         await saveFoodMeta(foodMeta, [key]);
 
         // Synchronize main PostgreSQL orders table cleanly
-        const mainStatus = toMainOrderStatus(targetStatus);
+        const mainStatus = options.overrideMainStatus ? String(options.overrideMainStatus).trim() : toMainOrderStatus(targetStatus);
         if (!options.skipMainOrderSync) {
             try {
                 const sqlOptions = {
@@ -1888,6 +1901,33 @@ async function rejectFoodOrder(orderId, actor = null, reason = '', options = {})
     );
 }
 
+async function removeFoodOrderRecord(orderId) {
+    if (!orderId) return false;
+    return await withOrderFoodLock(orderId, async () => {
+        const foodMeta = await syncFoodMetaFromCloud(true);
+        const targetCanon = canonicalOrderKey(orderId);
+        const touchedKeys = [];
+        let oldCookId = null;
+
+        for (const k of Object.keys(foodMeta || {})) {
+            if (k === orderId || canonicalOrderKey(k) === targetCanon) {
+                if (foodMeta[k]?.cook_id) oldCookId = foodMeta[k].cook_id;
+                delete foodMeta[k];
+                touchedKeys.push(k);
+            }
+        }
+        if (touchedKeys.length === 0) {
+            return false;
+        }
+        await saveFoodMeta(foodMeta, touchedKeys);
+        if (oldCookId) {
+            await recalculateCookAutoAvailability(oldCookId, foodMeta).catch(() => {});
+        }
+        cache.invalidateOrders();
+        return true;
+    });
+}
+
 module.exports = {
     KITCHEN_STATUSES,
     ACTIVE_KITCHEN_STATUSES,
@@ -1924,6 +1964,7 @@ module.exports = {
     rejectFoodOrder,
     reassignFoodOrder,
     cancelFoodOrder,
+    removeFoodOrderRecord,
     isOrderPaidAndCompletedFood,
     calculateFoodLineAmount,
     computeFoodRevenueAnalytics

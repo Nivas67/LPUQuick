@@ -199,6 +199,20 @@ class AdminNotificationService {
         if (changed) persistNotifications();
         return true;
     }
+
+    removeOrderNotification(orderId) {
+        if (!orderId) return false;
+        loadNotifications();
+        const norm = (v) => String(v || '').replace(/^#/, '').replace(/^order_/i, '').trim().toLowerCase();
+        const target = norm(orderId);
+        const before = memoryNotifs.length;
+        memoryNotifs = memoryNotifs.filter(n => norm(n.order_id) !== target && norm(n.id) !== target);
+        if (memoryNotifs.length !== before) {
+            persistNotifications();
+            return true;
+        }
+        return false;
+    }
 }
 
 module.exports = new AdminNotificationService();
