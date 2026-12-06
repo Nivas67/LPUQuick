@@ -9,6 +9,7 @@ dist-cf
 vercel-proxy
 wrangler.jsonc
 android
+index.ts
 scratch
 scripts
 load-balancer

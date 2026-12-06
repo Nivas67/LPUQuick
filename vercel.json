@@ -474,6 +474,10 @@
       "destination": "/client/$1.$2"
     },
     {
+      "source": "/",
+      "destination": "/client/index.html"
+    },
+    {
       "source": "/((?!api/|ad-new/|admin/|partner/).*)",
       "destination": "/client/index.html"
     }
