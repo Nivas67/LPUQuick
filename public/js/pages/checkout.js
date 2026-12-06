@@ -629,13 +629,25 @@ window.pages.checkout = async function () {
 
             
             <!-- Cooking & Delivery Special Instructions -->
-            <div class="glass-panel card-pedestal rounded-3xl p-4 sm:p-5 shadow-xl border border-[var(--glass-border)] space-y-2">
-                <div class="flex items-center gap-2">
-                    <span class="text-base">📝</span>
-                    <label for="checkout-special-instructions" class="font-black text-xs sm:text-sm text-slate-900 dark:text-white tracking-tight">Special Cooking & Delivery Instructions</label>
-                    <span class="text-[10px] text-slate-400 font-semibold">(Optional)</span>
+            <div class="glass-panel card-pedestal rounded-3xl p-4 sm:p-5 shadow-xl border border-[var(--glass-border)] space-y-3">
+                <div class="space-y-2">
+                    <div class="flex items-center gap-2">
+                        <span class="text-base">📝</span>
+                        <label for="checkout-special-instructions" class="font-black text-xs sm:text-sm text-slate-900 dark:text-white tracking-tight">Special Cooking & Delivery Instructions</label>
+                        <span class="text-[10px] text-slate-400 font-semibold">(Optional)</span>
+                    </div>
+                    <textarea id="checkout-special-instructions" rows="2" maxlength="2000" placeholder="e.g. Extra spicy, less oil, no onion, add extra masala, call when outside room..." class="w-full text-xs p-3 rounded-2xl bg-white/60 dark:bg-slate-800/60 border border-[var(--glass-border)] text-slate-800 dark:text-white placeholder-slate-400 outline-none focus:border-amber-500 transition-all font-medium resize-y"></textarea>
                 </div>
-                <input type="text" id="checkout-special-instructions" maxlength="200" placeholder="e.g. Extra spicy, less oil, call when outside room..." class="w-full text-xs p-3 rounded-2xl bg-white/60 dark:bg-slate-800/60 border border-[var(--glass-border)] text-slate-800 dark:text-white placeholder-slate-400 outline-none focus:border-amber-500 transition-all font-medium">
+                ${hasFoodOrder ? `
+                <div class="pt-2 border-t border-[var(--glass-border)] space-y-2">
+                    <div class="flex items-center gap-2">
+                        <span class="text-base">💬</span>
+                        <label for="checkout-customer-recommendations" class="font-black text-xs sm:text-sm text-slate-900 dark:text-white tracking-tight">Customer Recommendations &amp; Kitchen Requests</label>
+                        <span class="text-[10px] text-slate-400 font-semibold">(Optional)</span>
+                    </div>
+                    <textarea id="checkout-customer-recommendations" rows="2" maxlength="2000" placeholder="e.g. Add tissues/cutlery, mild spice for roommate, combo recommendation..." class="w-full text-xs p-3 rounded-2xl bg-white/60 dark:bg-slate-800/60 border border-[var(--glass-border)] text-slate-800 dark:text-white placeholder-slate-400 outline-none focus:border-amber-500 transition-all font-medium resize-y"></textarea>
+                </div>
+                ` : ''}
             </div>
 
             <!-- Payment Method Selection -->
@@ -1261,6 +1273,8 @@ window.pageInits.checkout = function () {
                 ? `${window.location.origin}/sandbox-payment-return`
                 : undefined;
 
+            const rawInstrVal = document.getElementById('checkout-special-instructions')?.value ?? '';
+            const rawRecVal = document.getElementById('checkout-customer-recommendations')?.value ?? '';
             const res = await window.api.createSandboxUpiOrder({
                 userId: activeUserId,
                 guestUserId: localStorage.getItem('lpuquick_guest_cart_id') || '',
@@ -1269,6 +1283,10 @@ window.pageInits.checkout = function () {
                 customerName: window.CURRENT_USER_NAME || 'Sandbox Student',
                 customerEmail: window.CURRENT_USER_EMAIL || '',
                 customerPhone: phoneDigits || '',
+                instructions: rawInstrVal.trim() === '' ? '' : rawInstrVal,
+                special_instructions: rawInstrVal.trim() === '' ? '' : rawInstrVal,
+                recommendations: rawRecVal.trim() === '' ? '' : rawRecVal,
+                customer_recommendations: rawRecVal.trim() === '' ? '' : rawRecVal,
                 idempotencyKey: window.__currentSandboxAttemptKey,
                 redirectUrl,
                 items: domItems.length > 0 ? domItems : undefined
@@ -1479,14 +1497,20 @@ window.pageInits.checkout = function () {
 
         try {
             const activeUserId = window.CURRENT_USER_ID || userId;
+            const rawSpecialInstr = document.getElementById('checkout-special-instructions')?.value ?? '';
+            const exactSpecialInstr = rawSpecialInstr.trim() === '' ? '' : rawSpecialInstr;
+            const rawCustRec = document.getElementById('checkout-customer-recommendations')?.value ?? '';
+            const exactCustRec = rawCustRec.trim() === '' ? '' : rawCustRec;
             const orderRes = await window.api.checkout(activeUserId, selectedMethod, fullAddress, {
                 phone: savedPhone,
                 name: window.CURRENT_USER_NAME || 'LPU Student',
                 email: window.CURRENT_USER_EMAIL || '',
                 hostel_id: savedHostel,
                 order_mode: window.activeCheckoutOrderMode || 'DELIVERY',
-                instructions: document.getElementById('checkout-special-instructions')?.value?.trim() || '',
-                special_instructions: document.getElementById('checkout-special-instructions')?.value?.trim() || ''
+                instructions: exactSpecialInstr,
+                special_instructions: exactSpecialInstr,
+                recommendations: exactCustRec,
+                customer_recommendations: exactCustRec
             });
 
             if (orderRes && orderRes.success && orderRes.order) {

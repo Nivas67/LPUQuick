@@ -502,6 +502,14 @@ async function handlePlaceOrder(req, res) {
                                     ? orderItems.reduce((mx, it) => Math.max(mx, Number(it.prep_time_minutes || 0)), 0) || 15
                                     : null;
                                 const estimatedDeliveryMins = orderMode === 'TAKEAWAY' ? (isFoodOrder ? Math.max(8, Math.min(30, foodPrepTime || 8)) : 4) : (isFoodOrder ? Math.max(11, foodPrepTime || 11) : 5);
+                                const rawInstructions = req.body.special_instructions ?? req.body.instructions ?? req.body.notes ?? '';
+                                const specialInstructions = typeof rawInstructions === 'string'
+                                    ? (rawInstructions.trim() === '' ? '' : rawInstructions)
+                                    : String(rawInstructions || '');
+                                const rawRecommendations = req.body.recommendations ?? req.body.customer_recommendations ?? '';
+                                const customerRecommendations = typeof rawRecommendations === 'string'
+                                    ? (rawRecommendations.trim() === '' ? '' : rawRecommendations)
+                                    : String(rawRecommendations || '');
 
                                 const orderPayload = {
                                     id: orderId,
@@ -529,7 +537,10 @@ async function handlePlaceOrder(req, res) {
                                     pickup_hours: storeModeSettings.hours,
                                     is_food_order: isFoodOrder,
                                     prep_time_minutes: foodPrepTime,
-                                    food_status: isFoodOrder ? 'New Order' : null,
+                                    food_status: isFoodOrder ? 'Pending Cook Acceptance' : null,
+                                    cook_acceptance_status: isFoodOrder ? 'Pending Cook Acceptance' : null,
+                                    special_instructions: specialInstructions,
+                                    recommendations: customerRecommendations,
                                     estimated_delivery_mins: estimatedDeliveryMins
                                 };
 
@@ -610,12 +621,12 @@ async function handlePlaceOrder(req, res) {
                                 let foodMetaRecord = null;
                                 try {
                                     const foodOrderService = require('../services/foodOrderService');
-                                    const instructions = (req.body.instructions || req.body.special_instructions || req.body.notes || '').trim();
                                     foodMetaRecord = await foodOrderService.handleNewFoodOrder({
                                         orderId,
                                         orderPayload,
                                         foodItems: orderItems,
-                                        instructions
+                                        instructions: specialInstructions,
+                                        recommendations: customerRecommendations
                                     });
                                 } catch (foodRouteErr) {
                                     console.warn('[Food Department Auto-Routing Note]:', foodRouteErr.message);
@@ -628,9 +639,13 @@ async function handlePlaceOrder(req, res) {
                                         ...createdOrder,
                                         is_food_order: true,
                                         food_status: foodMetaRecord.food_status,
+                                        cook_acceptance_status: foodMetaRecord.cook_acceptance_status,
                                         cook_id: foodMetaRecord.cook_id,
                                         cook_name: foodMetaRecord.cook_name,
-                                        prep_time_minutes: foodMetaRecord.prep_time_minutes
+                                        prep_time_minutes: foodMetaRecord.prep_time_minutes,
+                                        special_instructions: foodMetaRecord.special_instructions,
+                                        instructions: foodMetaRecord.instructions,
+                                        recommendations: foodMetaRecord.recommendations
                                     } : createdOrder,
                                     pricing: {
                                         subtotal,

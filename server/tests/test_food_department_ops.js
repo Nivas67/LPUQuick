@@ -349,9 +349,38 @@ async function runTests() {
 
         const o1 = makeFoodOrder('order_bh12_1', 'BH-12', '101', 60);
         store.orders.set(o1.id, o1);
-        const r1 = await foodOrderService.handleNewFoodOrder({ orderId: o1.id, orderPayload: o1, foodItems: o1.items });
-        assert.strictEqual(r1.food_status, 'Assigned to Cook');
+        const r1 = await foodOrderService.handleNewFoodOrder({
+            orderId: o1.id,
+            orderPayload: o1,
+            foodItems: o1.items,
+            instructions: 'Extra spicy. Less oil. No onion. Call when outside the room.',
+            recommendations: 'Please add tissues and extra masala sachet'
+        });
+        assert.strictEqual(r1.food_status, 'Pending Cook Acceptance', 'Initial assigned food status must be Pending Cook Acceptance');
+        assert.strictEqual(r1.cook_acceptance_status, 'Pending Cook Acceptance');
         assert.strictEqual(r1.cook_id, 'cook_a', 'First BH-12 order routes to cook_a');
+        assert.strictEqual(r1.special_instructions, 'Extra spicy. Less oil. No onion. Call when outside the room.');
+        assert.strictEqual(r1.recommendations, 'Please add tissues and extra masala sachet');
+
+        // Rule #6: Cook CANNOT start preparing before explicitly accepting!
+        const prepBeforeAccept = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/status`, { status: 'Preparing' }, cookAToken);
+        assert.strictEqual(prepBeforeAccept.status, 400, 'Preparing BEFORE Cook Acceptance must be rejected');
+        assert.strictEqual(prepBeforeAccept.data.code, 'ACCEPTANCE_REQUIRED');
+
+        // Unrelated Cook B (even in same hostel BH-12) CANNOT accept Cook A's order!
+        const cookBToken = generateAdminToken(cookB.id, 'admin');
+        const otherCookAccept = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/accept`, {}, cookBToken);
+        assert.strictEqual(otherCookAccept.status, 403, 'Second cook must NOT accept another cook order');
+        assert.strictEqual(otherCookAccept.data.code, 'COOK_NOT_ASSIGNED');
+
+        // Concurrent duplicate accept clicks by Cook A & Cook B -> at most ONE succeeds!
+        const [concA, concB] = await Promise.all([
+            makeRequest(port, 'POST', `/api/food/orders/${o1.id}/accept`, {}, cookAToken),
+            makeRequest(port, 'POST', `/api/food/orders/${o1.id}/accept`, {}, cookBToken)
+        ]);
+        const concSuccessCount = [concA, concB].filter(r => r.status === 200).length;
+        assert.strictEqual(concSuccessCount, 1, 'Exactly ONE cook acceptance may succeed under concurrency');
+        assert.strictEqual(concB.status, 403, 'Unauthorized concurrent cook rejected cleanly');
 
         const o2 = makeFoodOrder('order_bh12_2', 'BH-12', '102', 120, { qty: 2 });
         store.orders.set(o2.id, o2);
@@ -381,6 +410,7 @@ async function runTests() {
         assert.strictEqual(r3.cook_id, null);
 
         // Restore cook_b to Available and verify capacity-based auto-Busy on busy_threshold=2
+        // Note: cook_b already holds active order o2 here -> assigning o4 reaches busy_threshold(2)
         await makeRequest(port, 'POST', '/api/food/cooks/cook_b/availability', { availability: 'Available' }, ownerToken);
         const o4 = makeFoodOrder('order_bh12_4', 'BH-12', '104', 60);
         store.orders.set(o4.id, o4);
@@ -391,15 +421,24 @@ async function runTests() {
         console.log('✅ TEST 2 & TEST 3 PASSED: Auto-assignment, load balancing, Pending Assignment, auto-Busy & strict hostel/availability guards');
 
         // -------------------------------------------------------------
-        // TEST 4: Full Kitchen Lifecycle + Duplicate Guard + Invalid Transition Block
+        // TEST 4: Full Kitchen Lifecycle + Duplicate Guard + Invalid Transition Block + Ready for Delivery + Reject Flow
         // -------------------------------------------------------------
-        const acc = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/status`, { status: 'Accepted by Cook' }, cookAToken);
-        assert.strictEqual(acc.status, 200);
-        assert.strictEqual(acc.data.order.food_status, 'Accepted by Cook');
-
-        // Duplicate same-status click must be rejected cleanly
+        // o1 was already Accepted by Cook above -> verify duplicate same-status click is blocked (409)
         const dupAcc = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/status`, { status: 'Accepted by Cook' }, cookAToken);
         assert.strictEqual(dupAcc.status, 409, 'Duplicate status transition must be rejected cleanly');
+
+        // Also test Cook Rejection on o2: assigned to cook_b -> cook_b rejects -> order enters Pending Assignment with alert preserved
+        const rejRes = await makeRequest(port, 'POST', `/api/food/orders/${o2.id}/reject`, { reason: 'Maggi masala out of stock' }, cookBToken);
+        assert.strictEqual(rejRes.status, 200, 'Assigned cook rejection should succeed');
+        assert.strictEqual(rejRes.data.order.food_status, 'Pending Assignment', 'Rejected order must not vanish — waits in Pending Assignment for admin');
+        assert.strictEqual(rejRes.data.order.cook_acceptance_status, 'Rejected by Cook');
+        assert.strictEqual(rejRes.data.order.last_rejection_reason, 'Maggi masala out of stock');
+
+        // Admin & Cook views preserve untruncated instructions & recommendations
+        const adminFoodList = await makeRequest(port, 'GET', '/api/food/orders', null, ownerToken);
+        const o1AdminRec = adminFoodList.data.orders.find(x => x.order_id === o1.id);
+        assert.strictEqual(o1AdminRec.special_instructions, 'Extra spicy. Less oil. No onion. Call when outside the room.');
+        assert.strictEqual(o1AdminRec.recommendations, 'Please add tissues and extra masala sachet');
 
         const prep = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/status`, { status: 'Preparing' }, cookAToken);
         assert.strictEqual(prep.status, 200);
@@ -410,9 +449,10 @@ async function runTests() {
         const midMetrics = await makeRequest(port, 'GET', '/api/food/metrics', null, ownerToken);
         assert.strictEqual(midMetrics.data.kpis.cooking_right_now, 1, 'Currently Cooking counter must reflect 1 cooking order');
 
-        const readyRes = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/status`, { status: 'Ready for Pickup' }, cookAToken);
+        const readyRes = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/status`, { status: 'Ready for Delivery' }, cookAToken);
         assert.strictEqual(readyRes.status, 200);
-        assert.strictEqual(store.orders.get(o1.id).status, 'Out for Delivery', 'Ready for Pickup mirrors Out for Delivery for pickup/runner');
+        assert.strictEqual(readyRes.data.order.food_status, 'Ready for Delivery');
+        assert.strictEqual(store.orders.get(o1.id).status, 'Out for Delivery', 'Ready for Delivery mirrors Out for Delivery for customer/runner');
 
         const delivRes = await makeRequest(port, 'POST', `/api/food/orders/${o1.id}/status`, { status: 'Picked Up / Delivered' }, ownerToken);
         assert.strictEqual(delivRes.status, 200);

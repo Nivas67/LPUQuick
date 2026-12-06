@@ -984,8 +984,10 @@ const api = {
                         customerEmail: savedEmail,
                         hostel_id: extraData.hostel_id || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13',
                         order_mode: extraData.order_mode || 'DELIVERY',
-                        instructions: extraData.instructions || extraData.special_instructions || '',
-                        special_instructions: extraData.instructions || extraData.special_instructions || '',
+                        instructions: extraData.instructions !== undefined ? extraData.instructions : (extraData.special_instructions || ''),
+                        special_instructions: extraData.special_instructions !== undefined ? extraData.special_instructions : (extraData.instructions || ''),
+                        recommendations: extraData.recommendations !== undefined ? extraData.recommendations : (extraData.customer_recommendations || ''),
+                        customer_recommendations: extraData.customer_recommendations !== undefined ? extraData.customer_recommendations : (extraData.recommendations || ''),
                         items
                     })
                 });

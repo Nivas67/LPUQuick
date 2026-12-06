@@ -517,6 +517,18 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                 const snap = orderSnapshots[order.id] || null;
                 const isTakeaway = snap?.order_mode === 'TAKEAWAY' || /\[takeaway\]/i.test(order.delivery_address || '');
 
+                const resolvedInstructions = (typeof order.special_instructions === 'string' && order.special_instructions !== '')
+                    ? order.special_instructions
+                    : ((typeof meta?.special_instructions === 'string' && meta.special_instructions !== '')
+                        ? meta.special_instructions
+                        : (typeof meta?.instructions === 'string' ? meta.instructions : (snap?.special_instructions || '')));
+                const resolvedRecommendations = (typeof order.recommendations === 'string' && order.recommendations !== '')
+                    ? order.recommendations
+                    : ((typeof meta?.recommendations === 'string' && meta.recommendations !== '')
+                        ? meta.recommendations
+                        : (typeof meta?.customer_recommendations === 'string' ? meta.customer_recommendations : (snap?.recommendations || '')));
+                const resolvedFoodStatus = order.food_status || meta?.food_status || meta?.status || (isFood ? foodOrderService.normalizeFoodStatus(order.status) : null);
+
                 return {
                     id: order.id,
                     hostel_id: hId,
@@ -549,11 +561,21 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                     items: resolvedFoodItems,
                     food_items: resolvedFoodItems,
                     is_food_order: isFood,
+                    special_instructions: resolvedInstructions,
+                    instructions: resolvedInstructions,
+                    recommendations: resolvedRecommendations,
                     estimated_delivery_mins: isFood ? (Number(order.prep_time_minutes || meta?.prep_time_minutes) || 11) : 5,
                     prep_time_minutes: isFood ? (Number(order.prep_time_minutes || meta?.prep_time_minutes) || 15) : null,
                     cook_name: order.cook_name || meta?.cook_name || (isFood ? 'Pending Assignment' : null),
                     cook_id: order.cook_id || meta?.cook_id || null,
-                    food_status: order.food_status || meta?.food_status || meta?.status || (isFood ? foodOrderService.normalizeFoodStatus(order.status) : null),
+                    food_status: resolvedFoodStatus,
+                    cook_acceptance_status: order.cook_acceptance_status || meta?.cook_acceptance_status || (isFood ? resolvedFoodStatus : null),
+                    cook_accepted_at: order.cook_accepted_at || meta?.cook_accepted_at || null,
+                    last_rejected_by_cook_name: order.cook_rejected_by || meta?.last_rejected_by_cook_name || null,
+                    last_rejection_reason: order.cook_rejection_reason || meta?.last_rejection_reason || '',
+                    last_rejected_at: order.cook_rejected_at || meta?.last_rejected_at || null,
+                    rejected_cooks: Array.isArray(order.rejected_cooks) && order.rejected_cooks.length > 0 ? order.rejected_cooks : (meta?.rejected_cooks || []),
+                    status_history: Array.isArray(order.status_history) && order.status_history.length > 0 ? order.status_history : (meta?.status_history || []),
                     refund_amount: Number(order.refund_amount ?? meta?.refund_amount ?? 0)
                 };
             });
@@ -589,10 +611,16 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                             item_summary: (m.food_items || []).map(i => `${i.name} (x${i.quantity})`).join(', ') || "Quick's Instant Food",
                             items: m.food_items || [],
                             is_food_order: true,
+                            special_instructions: m.special_instructions || m.instructions || '',
+                            instructions: m.special_instructions || m.instructions || '',
+                            recommendations: m.recommendations || m.customer_recommendations || '',
                             estimated_delivery_mins: 11,
                             cook_name: m.cook_name || null,
                             cook_id: m.cook_id || null,
-                            food_status: m.status || 'Cooking'
+                            food_status: m.food_status || m.status || 'Pending Cook Acceptance',
+                            cook_acceptance_status: m.cook_acceptance_status || m.food_status || m.status || 'Pending Cook Acceptance',
+                            last_rejected_by_cook_name: m.last_rejected_by_cook_name || null,
+                            last_rejection_reason: m.last_rejection_reason || ''
                         });
                         existingIds.add(oid);
                     }
@@ -904,6 +932,27 @@ router.get('/admin/detail/:orderId', requireAdmin, requireRole('owner', 'store_m
             quantity: Number(i.quantity) || 1
         }));
 
+        let foodMetaRecord = null;
+        try {
+            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+            foodMetaRecord = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
+        } catch (e) {}
+        const isFoodOrder = Boolean(
+            (foodMetaRecord && Array.isArray(foodMetaRecord.food_items) && foodMetaRecord.food_items.length > 0) ||
+            order.is_food_order === true ||
+            enrichedItems.some(it => foodOrderService.isFoodProduct(it))
+        );
+        const resolvedInstructions = (typeof order.special_instructions === 'string' && order.special_instructions !== '')
+            ? order.special_instructions
+            : ((typeof foodMetaRecord?.special_instructions === 'string' && foodMetaRecord.special_instructions !== '')
+                ? foodMetaRecord.special_instructions
+                : (typeof foodMetaRecord?.instructions === 'string' ? foodMetaRecord.instructions : ''));
+        const resolvedRecommendations = (typeof order.recommendations === 'string' && order.recommendations !== '')
+            ? order.recommendations
+            : ((typeof foodMetaRecord?.recommendations === 'string' && foodMetaRecord.recommendations !== '')
+                ? foodMetaRecord.recommendations
+                : (typeof foodMetaRecord?.customer_recommendations === 'string' ? foodMetaRecord.customer_recommendations : ''));
+
         res.json({
             order: {
                 ...order,
@@ -913,7 +962,21 @@ router.get('/admin/detail/:orderId', requireAdmin, requireRole('owner', 'store_m
                 delivery_address: deliveryAddress,
                 rider_name: deliveryInfo.assigned_to_name || (deliveryInfo.is_claimed ? (order.rider_name || 'Assigned') : 'Unassigned'),
                 delivery_assignment: deliveryInfo,
-                items: enrichedItems
+                items: enrichedItems,
+                is_food_order: isFoodOrder,
+                special_instructions: resolvedInstructions,
+                instructions: resolvedInstructions,
+                recommendations: resolvedRecommendations,
+                cook_id: order.cook_id || foodMetaRecord?.cook_id || null,
+                cook_name: order.cook_name || foodMetaRecord?.cook_name || (isFoodOrder ? 'Pending Assignment' : null),
+                food_status: order.food_status || foodMetaRecord?.food_status || foodMetaRecord?.status || null,
+                cook_acceptance_status: order.cook_acceptance_status || foodMetaRecord?.cook_acceptance_status || null,
+                cook_accepted_at: order.cook_accepted_at || foodMetaRecord?.cook_accepted_at || null,
+                last_rejected_by_cook_name: order.cook_rejected_by || foodMetaRecord?.last_rejected_by_cook_name || null,
+                last_rejection_reason: order.cook_rejection_reason || foodMetaRecord?.last_rejection_reason || '',
+                last_rejected_at: order.cook_rejected_at || foodMetaRecord?.last_rejected_at || null,
+                rejected_cooks: Array.isArray(order.rejected_cooks) && order.rejected_cooks.length > 0 ? order.rejected_cooks : (foodMetaRecord?.rejected_cooks || []),
+                status_history: Array.isArray(order.status_history) && order.status_history.length > 0 ? order.status_history : (foodMetaRecord?.status_history || [])
             }
         });
     } catch (err) {
@@ -1033,6 +1096,8 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
             updateOptions.food_status = updatedFoodMeta.food_status || updatedFoodMeta.status;
             updateOptions.cook_id = updatedFoodMeta.cook_id;
             updateOptions.cook_name = updatedFoodMeta.cook_name;
+            updateOptions.cook_acceptance_status = updatedFoodMeta.cook_acceptance_status;
+            updateOptions.cook_accepted_at = updatedFoodMeta.cook_accepted_at;
             updateOptions.ready_at = updatedFoodMeta.ready_at;
             updateOptions.completed_at = updatedFoodMeta.completed_at;
             updateOptions.cancelled_at = updatedFoodMeta.cancelled_at;
@@ -2532,10 +2597,16 @@ router.get('/', requireAdmin, requireRole('owner', 'store_manager', 'delivery_pe
             return {
                 ...o,
                 is_food_order: isFood,
+                special_instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
+                instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
+                recommendations: o.recommendations || meta?.recommendations || meta?.customer_recommendations || '',
                 estimated_delivery_mins: isFood ? (Number(o.prep_time_minutes || meta?.prep_time_minutes) || 11) : 5,
                 cook_name: o.cook_name || meta?.cook_name || null,
                 cook_id: o.cook_id || meta?.cook_id || null,
-                food_status: o.food_status || meta?.food_status || meta?.status || null
+                food_status: o.food_status || meta?.food_status || meta?.status || null,
+                cook_acceptance_status: o.cook_acceptance_status || meta?.cook_acceptance_status || null,
+                last_rejected_by_cook_name: o.cook_rejected_by || meta?.last_rejected_by_cook_name || null,
+                last_rejection_reason: o.cook_rejection_reason || meta?.last_rejection_reason || ''
             };
         });
 
@@ -2565,10 +2636,14 @@ router.get('/', requireAdmin, requireRole('owner', 'store_manager', 'delivery_pe
                         status: m.status || 'Cooking',
                         created_at: m.created_at || m.order_date,
                         is_food_order: true,
+                        special_instructions: m.special_instructions || m.instructions || '',
+                        instructions: m.special_instructions || m.instructions || '',
+                        recommendations: m.recommendations || m.customer_recommendations || '',
                         estimated_delivery_mins: 11,
                         cook_name: m.cook_name || null,
                         cook_id: m.cook_id || null,
-                        food_status: m.status || 'Cooking'
+                        food_status: m.food_status || m.status || 'Pending Cook Acceptance',
+                        cook_acceptance_status: m.cook_acceptance_status || m.food_status || m.status || 'Pending Cook Acceptance'
                     });
                     existingIds.add(oid);
                 }
@@ -2602,7 +2677,31 @@ router.get('/detail/:orderId', async (req, res) => {
             return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Access denied to order details.' });
         }
 
-        res.json(order);
+        let meta = null;
+        try {
+            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+            meta = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
+        } catch (e) {}
+        const hasFoodMeta = Boolean(meta && Array.isArray(meta.food_items) && meta.food_items.length > 0);
+        const isFood = Boolean(hasFoodMeta || order.is_food_order === true || (order.items || []).some(it => foodOrderService.isFoodProduct(it)));
+        const resolvedInstr = (typeof order.special_instructions === 'string' && order.special_instructions !== '')
+            ? order.special_instructions
+            : (meta?.special_instructions || meta?.instructions || '');
+        const resolvedRec = (typeof order.recommendations === 'string' && order.recommendations !== '')
+            ? order.recommendations
+            : (meta?.recommendations || meta?.customer_recommendations || '');
+
+        res.json({
+            ...order,
+            is_food_order: isFood,
+            special_instructions: resolvedInstr,
+            instructions: resolvedInstr,
+            recommendations: resolvedRec,
+            cook_name: order.cook_name || meta?.cook_name || null,
+            cook_id: order.cook_id || meta?.cook_id || null,
+            food_status: order.food_status || meta?.food_status || meta?.status || null,
+            cook_acceptance_status: order.cook_acceptance_status || meta?.cook_acceptance_status || null
+        });
     } catch (err) {
         console.error('[Order Detail Error]:', err.message);
         res.status(500).json({ error: 'Failed to fetch order details.' });
@@ -2653,7 +2752,11 @@ router.get('/:userId', async (req, res) => {
             return {
                 ...o,
                 is_food_order: isFood,
+                special_instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
+                instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
+                recommendations: o.recommendations || meta?.recommendations || meta?.customer_recommendations || '',
                 food_status: o.food_status || meta?.food_status || meta?.status || null,
+                cook_acceptance_status: o.cook_acceptance_status || meta?.cook_acceptance_status || null,
                 cook_name: o.cook_name || meta?.cook_name || null,
                 prep_time_minutes: o.prep_time_minutes || meta?.prep_time_minutes || null,
                 estimated_delivery_mins: isFood ? (Number(o.prep_time_minutes || meta?.prep_time_minutes) || 11) : 5
@@ -2708,7 +2811,11 @@ router.get('/:userId/active', async (req, res) => {
                 return {
                     ...fullOrder,
                     is_food_order: isFood,
+                    special_instructions: fullOrder.special_instructions || fm?.special_instructions || fm?.instructions || '',
+                    instructions: fullOrder.special_instructions || fm?.special_instructions || fm?.instructions || '',
+                    recommendations: fullOrder.recommendations || fm?.recommendations || fm?.customer_recommendations || '',
                     food_status: fullOrder.food_status || fm?.food_status || fm?.status || null,
+                    cook_acceptance_status: fullOrder.cook_acceptance_status || fm?.cook_acceptance_status || null,
                     cook_name: fullOrder.cook_name || fm?.cook_name || null,
                     prep_time_minutes: fullOrder.prep_time_minutes || fm?.prep_time_minutes || null,
                     estimated_delivery_mins: isFood ? (Number(fullOrder.prep_time_minutes || fm?.prep_time_minutes) || 11) : 5,

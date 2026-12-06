@@ -1,27 +1,57 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LPUQuick — Cook Kitchen Terminal (/food)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
+        rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0"
+        rel="stylesheet">
     <style>
-        body { font-family: 'Inter', sans-serif; background: #FFFBF5; color: #181c1f; }
-        .glass-card { background: rgba(255, 255, 255, 0.96); border: 1px solid #FDE68A; box-shadow: 0 4px 16px -4px rgba(245, 158, 11, 0.08); }
-        @keyframes urgentPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.35); } 50% { box-shadow: 0 0 0 8px rgba(225, 29, 72, 0); } }
-        .urgent-order { animation: urgentPulse 2s infinite; }
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #FFFBF5;
+            color: #181c1f;
+        }
+
+        .glass-card {
+            background: rgba(255, 255, 255, 0.96);
+            border: 1px solid #FDE68A;
+            box-shadow: 0 4px 16px -4px rgba(245, 158, 11, 0.08);
+        }
+
+        @keyframes urgentPulse {
+
+            0%,
+            100% {
+                box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.35);
+            }
+
+            50% {
+                box-shadow: 0 0 0 8px rgba(225, 29, 72, 0);
+            }
+        }
+
+        .urgent-order {
+            animation: urgentPulse 2s infinite;
+        }
     </style>
 </head>
+
 <body class="min-h-screen flex flex-col">
 
     <!-- Cook Login Overlay (shown when unauthenticated) -->
-    <div id="cook-auth-screen" class="fixed inset-0 z-50 bg-gradient-to-br from-amber-50 via-white to-orange-50 flex items-center justify-center p-4 hidden">
+    <div id="cook-auth-screen"
+        class="fixed inset-0 z-50 bg-gradient-to-br from-amber-50 via-white to-orange-50 flex items-center justify-center p-4 hidden">
         <div class="w-full max-w-md bg-white rounded-3xl border border-amber-200 shadow-2xl p-6 sm:p-8 space-y-5">
             <div class="flex items-center gap-3">
-                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-2xl shadow-md">🍳</div>
+                <div
+                    class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-2xl shadow-md">
+                    🍳</div>
                 <div>
                     <h1 class="text-lg font-black text-[#181c1f]">LPUQuick Cook Terminal</h1>
                     <p class="text-xs text-[#5c5f60]">Sign in with your assigned Cook / Kitchen credentials</p>
@@ -38,7 +68,9 @@
                     <input type="password" id="cook-login-password" required placeholder="••••••••"
                         class="w-full border border-[#DADCE0] rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-amber-500">
                 </div>
-                <div id="cook-login-error" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"></div>
+                <div id="cook-login-error"
+                    class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                </div>
                 <button type="submit" id="btn-cook-login"
                     class="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white text-sm font-extrabold shadow-md cursor-pointer transition-all">
                     Sign In to Kitchen Terminal
@@ -51,11 +83,14 @@
     <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-amber-200 px-3 sm:px-6 py-3">
         <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-xl shadow-md">🍳</div>
+                <div
+                    class="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-xl shadow-md">
+                    🍳</div>
                 <div>
                     <div class="flex items-center gap-2 flex-wrap">
                         <h1 class="text-base sm:text-lg font-black text-[#181c1f]">Quick's Kitchen Terminal</h1>
-                        <span id="live-sync-pill" class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                        <span id="live-sync-pill"
+                            class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
                             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span> LIVE
                         </span>
                     </div>
@@ -88,7 +123,8 @@
                 </button>
 
                 <button type="button" onclick="logoutCookTerminal()"
-                    class="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer" title="Sign Out">
+                    class="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    title="Sign Out">
                     <span class="material-symbols-outlined text-sm">logout</span>
                 </button>
             </div>
@@ -96,7 +132,9 @@
     </header>
 
     <!-- Toast Container -->
-    <div id="cook-toast" class="fixed bottom-4 right-4 z-50 hidden max-w-sm px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold"></div>
+    <div id="cook-toast"
+        class="fixed bottom-4 right-4 z-50 hidden max-w-sm px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold">
+    </div>
 
     <!-- Main Kitchen Workspace -->
     <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-5">
@@ -126,7 +164,8 @@
         </div>
 
         <!-- Tabs & Filter Bar -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-amber-200 shadow-xs">
+        <div
+            class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-amber-200 shadow-xs">
             <div class="flex items-center gap-2">
                 <button type="button" onclick="switchCookTab('active')" id="tab-btn-active"
                     class="px-4 py-2 rounded-xl text-xs font-black transition-all bg-amber-500 text-white shadow-xs cursor-pointer flex items-center gap-1.5">
@@ -201,7 +240,7 @@
                 gain.connect(audioCtx.destination);
                 osc.start(now);
                 osc.stop(now + 0.55);
-            } catch (e) {}
+            } catch (e) { }
         }
 
         function toggleKitchenSound() {
@@ -378,10 +417,12 @@
                 }
                 const data = await res.json();
                 if (data.success && Array.isArray(data.orders)) {
-                    const prevActionable = cachedOrders.filter(o => ['New Order', 'Assigned to Cook', 'Pending Assignment'].includes(o.food_status || o.status)).length;
-                    const newActionable = data.orders.filter(o => ['New Order', 'Assigned to Cook', 'Pending Assignment'].includes(o.food_status || o.status)).length;
-                    if (!manual && newActionable > prevActionable) {
+                    const pendingStates = ['New Order', 'Pending Assignment', 'Pending Cook Acceptance', 'Assigned to Cook'];
+                    const prevActionIds = new Set(cachedOrders.filter(o => pendingStates.includes(o.food_status || o.status)).map(o => o.order_id || o.id));
+                    const newlyArrived = data.orders.filter(o => pendingStates.includes(o.food_status || o.status) && !prevActionIds.has(o.order_id || o.id));
+                    if (!manual && cachedOrders.length >= 0 && newlyArrived.length > 0 && prevActionIds.size !== data.orders.length) {
                         playKitchenChime();
+                        showToast(`New Instant Food order assigned (#${String(newlyArrived[0].order_id || newlyArrived[0].id).replace(/^order_/, '')}) — Accept or Reject!`, 'info');
                     }
                     cachedOrders = data.orders;
                     updateStats();
@@ -396,10 +437,10 @@
 
         function updateStats() {
             const getSt = (o) => o.food_status || o.status || '';
-            const pending = cachedOrders.filter(o => ['New Order', 'Pending Assignment', 'Assigned to Cook'].includes(getSt(o))).length;
+            const pending = cachedOrders.filter(o => ['New Order', 'Pending Assignment', 'Pending Cook Acceptance', 'Assigned to Cook'].includes(getSt(o))).length;
             const preparing = cachedOrders.filter(o => ['Accepted by Cook', 'Preparing'].includes(getSt(o))).length;
             const cooking = cachedOrders.filter(o => getSt(o) === 'Cooking').length;
-            const ready = cachedOrders.filter(o => getSt(o) === 'Ready for Pickup').length;
+            const ready = cachedOrders.filter(o => ['Ready for Delivery', 'Ready for Pickup'].includes(getSt(o))).length;
             const completed = cachedOrders.filter(o => getSt(o) === 'Picked Up / Delivered').length;
 
             document.getElementById('stat-pending').textContent = pending;
@@ -416,10 +457,13 @@
             const map = {
                 'New Order': 'bg-sky-100 text-sky-900 border-sky-300',
                 'Pending Assignment': 'bg-rose-100 text-rose-900 border-rose-300',
+                'Pending Cook Acceptance': 'bg-indigo-100 text-indigo-900 border-indigo-300 animate-pulse',
                 'Assigned to Cook': 'bg-indigo-100 text-indigo-900 border-indigo-300',
+                'Rejected by Cook': 'bg-rose-100 text-rose-900 border-rose-300',
                 'Accepted by Cook': 'bg-amber-100 text-amber-900 border-amber-300',
                 'Preparing': 'bg-yellow-100 text-yellow-900 border-yellow-300',
                 'Cooking': 'bg-orange-100 text-orange-900 border-orange-300',
+                'Ready for Delivery': 'bg-emerald-100 text-emerald-900 border-emerald-300',
                 'Ready for Pickup': 'bg-emerald-100 text-emerald-900 border-emerald-300',
                 'Picked Up / Delivered': 'bg-blue-100 text-blue-900 border-blue-300',
                 'Cancelled': 'bg-gray-100 text-gray-500 border-gray-300 line-through'
@@ -428,7 +472,7 @@
         }
 
         function renderCookActionButtons(order) {
-            const st = order.food_status || order.status || 'New Order';
+            const st = order.food_status || order.status || 'Pending Cook Acceptance';
             const oid = order.order_id || order.id;
             if (st === 'Picked Up / Delivered') {
                 return `<div class="w-full py-2 text-center rounded-xl bg-blue-50 text-blue-800 border border-blue-200 text-xs font-extrabold">✓ Picked Up / Delivered</div>`;
@@ -438,20 +482,117 @@
             }
             const btns = [];
             const safeOid = escapeHtml(String(oid || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
-            if (st === 'New Order' || st === 'Pending Assignment' || st === 'Assigned to Cook') {
-                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Accepted by Cook', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Accept Order</button>`);
+            if (st === 'New Order' || st === 'Pending Assignment' || st === 'Pending Cook Acceptance' || st === 'Assigned to Cook') {
+                if (order.cook_id) {
+                    btns.push(`<button type="button" onclick="acceptOrder('${safeOid}', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Accept Order</button>`);
+                    btns.push(`<button type="button" onclick="promptRejectOrder('${safeOid}', this)" class="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-xs font-extrabold cursor-pointer">Reject Order</button>`);
+                } else {
+                    btns.push(`<div class="w-full py-2 text-center rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">⏳ Awaiting Admin Cook Assignment</div>`);
+                }
             } else if (st === 'Accepted by Cook') {
-                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Preparing', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Preparation</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Preparing', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Preparing</button>`);
                 btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Cooking', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Cooking</button>`);
             } else if (st === 'Preparing') {
                 btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Cooking', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Cooking</button>`);
-                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Ready for Pickup', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Ready</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Ready for Delivery', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Ready for Delivery</button>`);
             } else if (st === 'Cooking') {
-                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Ready for Pickup', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Ready for Pickup</button>`);
-            } else if (st === 'Ready for Pickup') {
-                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Picked Up / Delivered', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Picked Up / Delivered</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Ready for Delivery', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Ready for Delivery</button>`);
+            } else if (st === 'Ready for Delivery' || st === 'Ready for Pickup') {
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Picked Up / Delivered', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Delivered</button>`);
             }
             return `<div class="flex flex-wrap gap-2">${btns.join('')}</div>`;
+        }
+
+        async function acceptOrder(orderId, btnEl) {
+            if (!orderId || inFlightOrderIds.has(orderId)) return;
+            const token = getAuthToken();
+            if (!token) { showCookLoginScreen(); return; }
+
+            inFlightOrderIds.add(orderId);
+            if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Accepting...'; }
+            try {
+                const res = await fetch(`/api/food/orders/${encodeURIComponent(orderId)}/accept`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                    body: JSON.stringify({ reason: 'Accepted by Cook' })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) throw new Error(data.error || 'Failed to accept order');
+                showToast(`Order #${String(orderId).replace(/^order_/, '')} Accepted by Cook`, 'success');
+                await loadKitchenOrders(true);
+            } catch (err) {
+                showToast(err.message, 'error');
+                await loadKitchenOrders(true);
+            } finally {
+                inFlightOrderIds.delete(orderId);
+            }
+        }
+
+        function promptRejectOrder(orderId) {
+            if (!orderId || inFlightOrderIds.has(orderId)) return;
+            let modal = document.getElementById('cook-reject-modal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'cook-reject-modal';
+                modal.className = 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4';
+                modal.innerHTML = `
+                    <div class="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-rose-200 space-y-4">
+                        <div>
+                            <h3 class="font-black text-base text-rose-900">Reject Kitchen Order</h3>
+                            <p class="text-xs text-slate-600 mt-1" id="cook-reject-modal-sub">Order #--</p>
+                        </div>
+                        <div class="space-y-1.5">
+                            <label for="cook-reject-reason-input" class="text-xs font-bold text-slate-700 block">Reason for Rejection (sent to Admin immediately)</label>
+                            <textarea id="cook-reject-reason-input" rows="2" placeholder="e.g. Ingredient out of stock, overloaded kitchen, equipment issue..." class="w-full p-2.5 rounded-xl border border-slate-300 text-xs outline-none focus:border-rose-500"></textarea>
+                        </div>
+                        <div class="flex gap-2">
+                            <button type="button" onclick="closeCookRejectModal()" class="flex-1 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer">Cancel</button>
+                            <button type="button" id="cook-reject-confirm-btn" class="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer">Confirm Reject</button>
+                        </div>
+                    </div>
+                `;
+                document.body.appendChild(modal);
+            }
+            const sub = document.getElementById('cook-reject-modal-sub');
+            if (sub) sub.textContent = `Order #${String(orderId).replace(/^order_/, '').toUpperCase()} — Admin will be alerted immediately to reassign.`;
+            const inp = document.getElementById('cook-reject-reason-input');
+            if (inp) inp.value = '';
+            const btn = document.getElementById('cook-reject-confirm-btn');
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = 'Confirm Reject';
+                btn.onclick = () => submitRejectOrder(orderId, btn);
+            }
+            modal.classList.remove('hidden');
+        }
+
+        function closeCookRejectModal() {
+            document.getElementById('cook-reject-modal')?.classList.add('hidden');
+        }
+
+        async function submitRejectOrder(orderId, btnEl) {
+            const reason = (document.getElementById('cook-reject-reason-input')?.value || '').trim() || 'Cook could not accept order';
+            const token = getAuthToken();
+            if (!token) { showCookLoginScreen(); return; }
+            inFlightOrderIds.add(orderId);
+            if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Sending...'; }
+            try {
+                const res = await fetch(`/api/food/orders/${encodeURIComponent(orderId)}/reject`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                    body: JSON.stringify({ reason })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) throw new Error(data.error || 'Failed to reject order');
+                closeCookRejectModal();
+                showToast(`Order #${String(orderId).replace(/^order_/, '')} rejected — Admin notified`, 'info');
+                await loadKitchenOrders(true);
+            } catch (err) {
+                showToast(err.message, 'error');
+            } finally {
+                inFlightOrderIds.delete(orderId);
+                if (btnEl) { btnEl.disabled = false; btnEl.textContent = 'Confirm Reject'; }
+            }
         }
 
         async function transitionOrder(orderId, targetStatus, btnEl) {
@@ -535,9 +676,15 @@
                                 ${itemsHtml}
                             </div>
 
-                            ${o.instructions ? `
-                                <div class="p-2.5 rounded-xl bg-yellow-50 border border-yellow-300 text-yellow-900 text-xs">
-                                    <span class="font-extrabold">Instructions:</span> ${escapeHtml(o.instructions)}
+                            <div class="p-3 rounded-xl bg-yellow-50 border border-yellow-300 text-yellow-950 text-xs space-y-1">
+                                <span class="font-black text-[10px] uppercase tracking-wider text-yellow-800 block">📝 Special Cooking Instructions</span>
+                                <p class="font-semibold whitespace-pre-wrap break-words">${(o.special_instructions || o.instructions || '').trim() ? escapeHtml(o.special_instructions || o.instructions) : 'No special instructions'}</p>
+                            </div>
+
+                            ${(o.recommendations || o.customer_recommendations || '').trim() ? `
+                                <div class="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 text-xs space-y-1">
+                                    <span class="font-black text-[10px] uppercase tracking-wider text-sky-800 block">💬 Customer Recommendations</span>
+                                    <p class="font-semibold whitespace-pre-wrap break-words">${escapeHtml(o.recommendations || o.customer_recommendations)}</p>
                                 </div>
                             ` : ''}
                         </div>
@@ -565,14 +712,17 @@
                     wsConnection.onmessage = (evt) => {
                         try {
                             const pkt = JSON.parse(evt.data);
-                            if (['food_order_placed', 'food_order_status_update', 'NEW_ORDER', 'ORDER_STATUS_UPDATE', 'COOK_AVAILABILITY_CHANGED'].includes(pkt.type)) {
-                                if (pkt.type === 'food_order_placed') playKitchenChime();
+                            if (['food_order_placed', 'food_order_status_update', 'food_order_rejected', 'NEW_ORDER', 'ORDER_STATUS_UPDATE', 'COOK_AVAILABILITY_CHANGED'].includes(pkt.type)) {
+                                const pktTargetCook = pkt.target_cook_id || pkt.cook_id || pkt.order?.cook_id || null;
+                                if (pkt.type === 'food_order_placed' && (!pktTargetCook || !currentCookProfile?.id || pktTargetCook === currentCookProfile.id)) {
+                                    playKitchenChime();
+                                }
                                 loadKitchenOrders(false);
                             }
-                        } catch (e) {}
+                        } catch (e) { }
                     };
                     wsConnection.onclose = () => { wsConnection = null; };
-                } catch (e) {}
+                } catch (e) { }
             }
 
             if (!supabaseRtChannel && window.supabase?.createClient) {
@@ -582,15 +732,19 @@
                     if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
                         supabaseRtClient = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
                         supabaseRtChannel = supabaseRtClient.channel('lpuquick_global_realtime');
-                        ['FOOD_ORDER_PLACED', 'FOOD_STATUS_UPDATE', 'ORDER_STATUS_UPDATE', 'NEW_ORDER', 'COOK_AVAILABILITY_CHANGED'].forEach(ev => {
-                            supabaseRtChannel.on('broadcast', { event: ev }, () => {
-                                if (ev === 'FOOD_ORDER_PLACED') playKitchenChime();
+                        ['FOOD_ORDER_PLACED', 'FOOD_STATUS_UPDATE', 'FOOD_ORDER_REJECTED', 'ORDER_STATUS_UPDATE', 'NEW_ORDER', 'COOK_AVAILABILITY_CHANGED'].forEach(ev => {
+                            supabaseRtChannel.on('broadcast', { event: ev }, (payload) => {
+                                const pkt = payload?.payload || {};
+                                const pktTargetCook = pkt.target_cook_id || pkt.order?.cook_id || null;
+                                if (ev === 'FOOD_ORDER_PLACED' && (!pktTargetCook || !currentCookProfile?.id || pktTargetCook === currentCookProfile.id)) {
+                                    playKitchenChime();
+                                }
                                 loadKitchenOrders(false);
                             });
                         });
                         supabaseRtChannel.subscribe();
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
         }
 
@@ -598,4 +752,5 @@
         setInterval(() => loadKitchenOrders(false), 6000);
     </script>
 </body>
+
 </html>

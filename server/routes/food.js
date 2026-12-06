@@ -223,6 +223,24 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
         const isDelayed = !isTerminal && elapsedMins > prepMins;
         const isUrgent = !isTerminal && (elapsedMins >= Math.max(8, Math.round(prepMins * 0.75)) || foodStatus === 'Pending Assignment');
 
+        const rawInstructions = (typeof meta.special_instructions === 'string' && meta.special_instructions !== '')
+            ? meta.special_instructions
+            : ((typeof meta.instructions === 'string' && meta.instructions !== '')
+                ? meta.instructions
+                : (typeof dbO?.special_instructions === 'string' ? dbO.special_instructions : ''));
+        const rawRecommendations = (typeof meta.recommendations === 'string' && meta.recommendations !== '')
+            ? meta.recommendations
+            : ((typeof meta.customer_recommendations === 'string' && meta.customer_recommendations !== '')
+                ? meta.customer_recommendations
+                : (typeof dbO?.recommendations === 'string' ? dbO.recommendations : ''));
+        const cookAcceptanceStatus = dbO?.cook_acceptance_status || meta.cook_acceptance_status || (
+            foodStatus === 'Pending Assignment'
+                ? 'Pending Assignment'
+                : (['Pending Cook Acceptance', 'Assigned to Cook', 'New Order'].includes(foodStatus)
+                    ? 'Pending Cook Acceptance'
+                    : (foodStatus === 'Rejected by Cook' ? 'Rejected by Cook' : 'Accepted by Cook'))
+        );
+
         mergedByCanonId.set(cKey, {
             ...meta,
             id: dbO?.id || meta.order_id,
@@ -239,10 +257,22 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
             total_order_amount: totalOrderAmount,
             total: totalOrderAmount,
             food_items: rawFoodItems,
+            instructions: rawInstructions,
+            special_instructions: rawInstructions,
+            recommendations: rawRecommendations,
+            customer_recommendations: rawRecommendations,
             cook_id: dbO?.cook_id !== undefined && dbO.cook_id !== null ? dbO.cook_id : (meta.cook_id || null),
             cook_name: dbO?.cook_name || meta.cook_name || ((dbO?.cook_id || meta.cook_id) ? 'Assigned Cook' : 'Pending Assignment'),
             status: foodStatus,
             food_status: foodStatus,
+            cook_acceptance_status: cookAcceptanceStatus,
+            cook_accepted_at: dbO?.cook_accepted_at || meta.cook_accepted_at || meta.accepted_at || null,
+            last_rejected_by_cook_name: dbO?.cook_rejected_by || meta.last_rejected_by_cook_name || null,
+            last_rejection_reason: dbO?.cook_rejection_reason || meta.last_rejection_reason || '',
+            last_rejected_at: dbO?.cook_rejected_at || meta.last_rejected_at || null,
+            rejected_cooks: Array.isArray(dbO?.rejected_cooks) && dbO.rejected_cooks.length > 0
+                ? dbO.rejected_cooks
+                : (Array.isArray(meta.rejected_cooks) ? meta.rejected_cooks : []),
             main_order_status: dbO?.status || foodOrderService.toMainOrderStatus(foodStatus),
             prep_time_minutes: prepMins,
             cook_assigned_at: dbO?.cook_assigned_at || meta.cook_assigned_at || null,
@@ -255,6 +285,7 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
                 : (Array.isArray(meta.status_history) ? meta.status_history : []),
             available_actions: foodOrderService.getAvailableActionsForStatus(foodStatus),
             elapsed_minutes: elapsedMins,
+            awaiting_acceptance_minutes: ['Pending Cook Acceptance', 'Pending Assignment'].includes(foodStatus) ? elapsedMins : 0,
             is_delayed: isDelayed,
             is_urgent: isUrgent,
             created_at: createdAt,
@@ -294,6 +325,18 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
         const isTerminal = foodOrderService.TERMINAL_STATUSES.has(foodStatus);
         const elapsedMins = Math.max(0, Math.round((Date.now() - new Date(dbO.created_at || Date.now()).getTime()) / 60000));
 
+        const rawDbInstructions = (typeof dbO.special_instructions === 'string' && dbO.special_instructions !== '')
+            ? dbO.special_instructions
+            : (typeof dbO.instructions === 'string' ? dbO.instructions : '');
+        const rawDbRecommendations = typeof dbO.recommendations === 'string' ? dbO.recommendations : '';
+        const dbCookAcceptanceStatus = dbO.cook_acceptance_status || (
+            foodStatus === 'Pending Assignment'
+                ? 'Pending Assignment'
+                : (['Pending Cook Acceptance', 'Assigned to Cook', 'New Order'].includes(foodStatus)
+                    ? 'Pending Cook Acceptance'
+                    : (foodStatus === 'Rejected by Cook' ? 'Rejected by Cook' : 'Accepted by Cook'))
+        );
+
         mergedByCanonId.set(cKey, {
             order_id: dbO.id,
             id: dbO.id,
@@ -309,10 +352,20 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
             total_order_amount: Number(dbO.total) || 0,
             total: Number(dbO.total) || 0,
             food_items: detectedFoodItems.length > 0 ? detectedFoodItems : dbItems,
+            instructions: rawDbInstructions,
+            special_instructions: rawDbInstructions,
+            recommendations: rawDbRecommendations,
+            customer_recommendations: rawDbRecommendations,
             cook_id: dbO.cook_id || null,
             cook_name: dbO.cook_name || (dbO.cook_id ? 'Assigned Cook' : 'Pending Assignment'),
             status: foodStatus,
             food_status: foodStatus,
+            cook_acceptance_status: dbCookAcceptanceStatus,
+            cook_accepted_at: dbO.cook_accepted_at || null,
+            last_rejected_by_cook_name: dbO.cook_rejected_by || null,
+            last_rejection_reason: dbO.cook_rejection_reason || '',
+            last_rejected_at: dbO.cook_rejected_at || null,
+            rejected_cooks: Array.isArray(dbO.rejected_cooks) ? dbO.rejected_cooks : [],
             main_order_status: dbO.status || foodOrderService.toMainOrderStatus(foodStatus),
             prep_time_minutes: prepMins,
             cook_assigned_at: dbO.cook_assigned_at || null,
@@ -323,6 +376,7 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
             status_history: Array.isArray(dbO.status_history) ? dbO.status_history : [],
             available_actions: foodOrderService.getAvailableActionsForStatus(foodStatus),
             elapsed_minutes: elapsedMins,
+            awaiting_acceptance_minutes: ['Pending Cook Acceptance', 'Pending Assignment'].includes(foodStatus) ? elapsedMins : 0,
             is_delayed: !isTerminal && elapsedMins > prepMins,
             is_urgent: !isTerminal && (elapsedMins >= Math.max(8, Math.round(prepMins * 0.75)) || foodStatus === 'Pending Assignment'),
             created_at: dbO.created_at,
@@ -709,6 +763,51 @@ router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook'
     }
     router.post('/orders/:id/status', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), handleFoodStatusUpdate);
     router.put('/orders/:id/status', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), handleFoodStatusUpdate);
+
+    // POST /api/food/orders/:id/accept (Dedicated atomic cook acceptance endpoint)
+    router.post('/orders/:id/accept', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
+        try {
+            const { id } = req.params;
+            const updated = await foodOrderService.acceptFoodOrder(id, req.admin, { reason: req.body?.reason || 'Accepted by Cook' });
+            res.json({
+                success: true,
+                order: {
+                    ...updated,
+                    available_actions: foodOrderService.getAvailableActionsForStatus(updated.food_status || updated.status)
+                },
+                message: `Order accepted by ${updated.cook_name || req.admin?.name || 'Cook'}.`
+            });
+        } catch (err) {
+            res.status(err.status || 400).json({
+                success: false,
+                code: err.code || 'ACCEPT_ERROR',
+                error: err.message
+            });
+        }
+    });
+
+    // POST /api/food/orders/:id/reject (Non-destructive cook rejection -> alerts admin & queues reassignment)
+    router.post('/orders/:id/reject', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
+        try {
+            const { id } = req.params;
+            const reason = req.body?.reason || 'Cook unavailable / rejected';
+            const updated = await foodOrderService.rejectFoodOrder(id, req.admin, reason);
+            res.json({
+                success: true,
+                order: {
+                    ...updated,
+                    available_actions: foodOrderService.getAvailableActionsForStatus(updated.food_status || updated.status)
+                },
+                message: 'Order rejection logged and admin notified for immediate reassignment.'
+            });
+        } catch (err) {
+            res.status(err.status || 400).json({
+                success: false,
+                code: err.code || 'REJECT_ERROR',
+                error: err.message
+            });
+        }
+    });
 
     // POST /api/food/orders/:id/reassign (Manual assign/reassign with hostel & availability checks)
     router.post('/orders/:id/reassign', requireAdmin, requireRole('owner', 'store_manager'), async (req, res) => {

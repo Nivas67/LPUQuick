@@ -155,7 +155,16 @@ function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFoo
         : `Order placed! ${hostelName} Dark Store received your items.`;
     let eta = isFood ? '11 Mins' : '5 Mins';
 
-    if (s.includes('pending assignment')) {
+    if (s.includes('rejected by cook') || s.includes('reassign')) {
+        percent = 18;
+        pinLeft = '12%';
+        pinTop = '50%';
+        step = 1;
+        icon = 'hourglass_top';
+        badge = 'Kitchen · Reassigning Chef';
+        msg = `Chef unavailable at ${hostelName} Kitchen — admin is assigning another chef right now.`;
+        eta = '12 Mins';
+    } else if (s.includes('pending assignment')) {
         percent = 15;
         pinLeft = '12%';
         pinTop = '50%';
@@ -164,17 +173,24 @@ function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFoo
         badge = 'Kitchen · Assigning Cook';
         msg = `Order placed! Finding an available chef at ${hostelName} Kitchen.`;
         eta = '12 Mins';
-    } else if (s.includes('confirm') || s.includes('accept') || s.includes('assigned to cook')) {
-        percent = isFood ? 38 : 40;
-        pinLeft = '20%';
+    } else if (s.includes('pending cook acceptance') || s.includes('awaiting cook') || s.includes('assigned to cook')) {
+        percent = isFood ? 26 : 30;
+        pinLeft = '16%';
+        pinTop = '48%';
+        step = 1;
+        icon = 'hourglass_top';
+        badge = 'Pending Cook Acceptance';
+        msg = `Order sent to chef at ${hostelName} Kitchen — awaiting cook acceptance.`;
+        eta = '11 Mins';
+    } else if (s.includes('confirm') || s.includes('accept')) {
+        percent = isFood ? 42 : 40;
+        pinLeft = '24%';
         pinTop = '45%';
         step = 2;
         icon = isFood ? 'skillet' : 'thumb_up';
-        badge = isFood ? (s.includes('assigned') ? 'Cook Assigned · Confirmed' : 'Accepted by Cook · Fresh Prep') : `${riderName} · Confirmed`;
+        badge = isFood ? 'Accepted by Cook · Fresh Prep Next' : `${riderName} · Confirmed`;
         msg = isFood
-            ? (s.includes('assigned')
-                ? `Chef assigned at ${hostelName} Kitchen! Preparing to start your fresh meal.`
-                : `Order accepted by Cook! Your hot meal at ${hostelName} Kitchen is starting now.`)
+            ? `Accepted by Cook! Chef at ${hostelName} Kitchen accepted your order.`
             : `Order confirmed by ${hostelName} Dark Store. Runner ${riderName} assigned.`;
         eta = isFood ? '9 Mins' : '4 Mins';
     } else if (s.includes('prepar') || s.includes('pack') || s.includes('cook')) {
@@ -187,7 +203,7 @@ function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFoo
         msg = isFood
             ? (s === 'cooking'
                 ? `Your meal is sizzling fresh in the ${hostelName} Kitchen right now!`
-                : `Kitchen chef is preparing ingredients for your fresh meal at ${hostelName} Hub.`)
+                : `Kitchen chef is preparing your fresh meal at ${hostelName} Hub.`)
             : `${riderName} is packing your items in a tamper-proof bag at ${hostelName} Hub.`;
         eta = isFood ? (s === 'cooking' ? '4 Mins' : '6 Mins') : '2.5 Mins';
     } else if (s.includes('out') || s.includes('route') || s.includes('dispatch') || s.includes('ready')) {
@@ -196,9 +212,9 @@ function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFoo
         pinTop = '46%';
         step = 4;
         icon = isFood ? 'takeout_dining' : 'directions_walk';
-        badge = isFood ? 'Ready for Pickup / Dispatch ✨' : `${riderName} · Walking to Room`;
+        badge = isFood ? (s.includes('pickup') ? 'Ready for Pickup ✨' : 'Ready for Delivery ✨') : `${riderName} · Walking to Room`;
         msg = isFood
-            ? `Your freshly prepared food is Ready for Pickup from ${hostelName} Kitchen!`
+            ? `Your freshly prepared food is ${s.includes('pickup') ? 'Ready for Pickup' : 'Ready for Delivery'} from ${hostelName} Kitchen!`
             : `${riderName} picked up your snacks from ${hostelName} Hub and is walking to ${address || hostelName}.`;
         eta = isFood ? '2 Mins' : '1 Min';
     } else if (s.includes('deliver') || s.includes('picked up')) {
@@ -529,15 +545,18 @@ window.pages.orders = async function () {
     const hostelAddress = savedRoom ? `${currentH} (${savedBlock}), Room ${savedRoom}` : `${currentH} (${savedBlock})`;
     const hostelShort = currentH;
 
-    window.CURRENT_ACTIVE_ORDER_ID = activeOrder ? activeOrder.id : null;
-    window.CURRENT_ACTIVE_ORDER_STATUS = activeOrder ? activeOrder.status : 'Order Placed';
-
     const isFoodOrder = checkOrderIsFood(activeOrder);
     window.__activeOrderIsFood = isFoodOrder;
+    const effectiveActiveStatus = isFoodOrder
+        ? (activeOrder?.food_status || activeOrder?.status || 'Pending Cook Acceptance')
+        : (activeOrder ? activeOrder.status : 'Order Placed');
+
+    window.CURRENT_ACTIVE_ORDER_ID = activeOrder ? activeOrder.id : null;
+    window.CURRENT_ACTIVE_ORDER_STATUS = effectiveActiveStatus;
 
     // Accurate calculation for initial screen render based on real activeOrder status
     const initialTracking = getOrderTrackingDetails(
-        activeOrder ? activeOrder.status : 'Order Placed',
+        effectiveActiveStatus,
         activeRiderName,
         activeOrder?.delivery_address || hostelAddress,
         isFoodOrder
@@ -619,6 +638,18 @@ window.pages.orders = async function () {
                         <span class="text-emerald-700 dark:text-emerald-400">₹${o.total}</span>
                     </div>
                 </div>
+                ${checkOrderIsFood(o) ? `
+                <div class="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-500/25 space-y-1.5 text-xs">
+                    <div>
+                        <span class="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 block">Special Cooking Instructions</span>
+                        <p class="font-semibold text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words">${(o.special_instructions || o.instructions || '').trim() ? escapeHtml(o.special_instructions || o.instructions) : 'No special instructions'}</p>
+                    </div>
+                    ${(o.recommendations || '').trim() ? `
+                    <div class="pt-1 border-t border-amber-500/20">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 block">Customer Recommendations</span>
+                        <p class="font-semibold text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words">${escapeHtml(o.recommendations)}</p>
+                    </div>` : ''}
+                </div>` : ''}
                 <div class="flex items-center justify-between text-[11px] text-slate-500 px-1">
                     <span>Payment: <strong>${formatCustomerPaymentMethod(o.payment_method)}</strong></span>
                     <span class="font-bold capitalize text-emerald-600">${o.payment_status || 'Completed'}</span>
@@ -834,6 +865,29 @@ window.pages.orders = async function () {
                             `}
                         </div>
 
+                        ${isFoodOrder ? `
+                        <div class="p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-500/30 space-y-2 text-xs">
+                            <div class="flex items-center justify-between flex-wrap gap-2">
+                                <span class="text-[11px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1">
+                                    <span>👨‍🍳</span>
+                                    <span>Kitchen Chef: ${escapeHtml(activeOrder.cook_name || 'Pending Assignment')}</span>
+                                </span>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                                    ${escapeHtml(activeOrder.food_status || activeOrder.status || 'Pending Cook Acceptance')}
+                                </span>
+                            </div>
+                            <div>
+                                <span class="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 block">Special Cooking Instructions</span>
+                                <p class="font-semibold text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words">${(activeOrder.special_instructions || activeOrder.instructions || '').trim() ? escapeHtml(activeOrder.special_instructions || activeOrder.instructions) : 'No special instructions'}</p>
+                            </div>
+                            ${(activeOrder.recommendations || '').trim() ? `
+                            <div class="pt-1.5 border-t border-amber-500/20">
+                                <span class="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 block">Customer Recommendations</span>
+                                <p class="font-semibold text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words">${escapeHtml(activeOrder.recommendations)}</p>
+                            </div>` : ''}
+                        </div>
+                        ` : ''}
+
                         <!-- Financial Calculation Breakdown -->
                         <div class="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-900/80 border border-[var(--glass-border)] space-y-1.5 text-xs">
                             <div class="flex justify-between text-slate-600 dark:text-slate-400 font-medium">
@@ -1013,7 +1067,7 @@ window.pageInits.orders = function () {
                     const activeRes = await window.api.getActiveOrder(userId);
                     const currentActive = activeRes?.active;
                     if (currentActive) {
-                        const newStatus = currentActive.status;
+                        const newStatus = isFood ? (currentActive.food_status || currentActive.status) : currentActive.status;
                         const rInfo = formatClientRiderInfo(currentActive.rider_name);
                         const rName = rInfo.name;
                         const rPhone = currentActive.rider_phone || rInfo.phone || '7671836211';

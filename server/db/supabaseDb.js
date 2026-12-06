@@ -2214,8 +2214,11 @@ const supabaseDb = {
                     rider_lng: orderPayload.rider_lng || 75.7030,
                     delivery_address: orderAddr,
                     is_food_order: Boolean(orderPayload.is_food_order),
-                    food_status: orderPayload.is_food_order ? (orderPayload.food_status || 'New Order') : null,
+                    food_status: orderPayload.is_food_order ? (orderPayload.food_status || 'Pending Cook Acceptance') : null,
                     prep_time_minutes: orderPayload.prep_time_minutes !== undefined ? (parseInt(orderPayload.prep_time_minutes, 10) || 15) : null,
+                    special_instructions: typeof orderPayload.special_instructions === 'string' ? orderPayload.special_instructions : '',
+                    recommendations: typeof orderPayload.recommendations === 'string' ? orderPayload.recommendations : '',
+                    cook_acceptance_status: orderPayload.is_food_order ? (orderPayload.cook_acceptance_status || 'Pending Cook Acceptance') : null,
                     refund_amount: Number(orderPayload.refund_amount) || 0
                 };
 
@@ -2237,12 +2240,22 @@ const supabaseDb = {
                         orderErr = e;
                     }
 
-                    if (orderErr && orderErr.message && (orderErr.message.includes('hostel_id') || orderErr.message.includes('is_food_order') || orderErr.message.includes('food_status') || orderErr.code === '42703')) {
+                    const isMissingColErr = Boolean(
+                        orderErr && (
+                            orderErr.code === '42703' ||
+                            orderErr.code === 'PGRST204' ||
+                            (orderErr.message && /hostel_id|is_food_order|food_status|special_instructions|recommendations|cook_acceptance_status|prep_time_minutes|refund_amount|column/i.test(orderErr.message))
+                        )
+                    );
+                    if (isMissingColErr) {
                         const fallbackPayload = { ...coreOrderPayload };
-                        if (orderErr.message.includes('hostel_id')) delete fallbackPayload.hostel_id;
+                        if (orderErr.message && orderErr.message.includes('hostel_id')) delete fallbackPayload.hostel_id;
                         delete fallbackPayload.is_food_order;
                         delete fallbackPayload.food_status;
                         delete fallbackPayload.prep_time_minutes;
+                        delete fallbackPayload.special_instructions;
+                        delete fallbackPayload.recommendations;
+                        delete fallbackPayload.cook_acceptance_status;
                         delete fallbackPayload.refund_amount;
                         const res2 = await supabase
                             .from('orders')
@@ -2351,6 +2364,8 @@ const supabaseDb = {
                     ...orderData,
                     hostel_id: cleanHostel,
                     delivery_address: orderAddr,
+                    special_instructions: orderData?.special_instructions ?? coreOrderPayload.special_instructions ?? '',
+                    recommendations: orderData?.recommendations ?? coreOrderPayload.recommendations ?? '',
                     items: formattedItems.map(it => ({ ...it, price: it.unit_price })),
                     stockUpdates: allGroupStockUpdates.length > 0 ? allGroupStockUpdates : stockUpdates
                 };
@@ -2387,6 +2402,13 @@ const supabaseDb = {
                     pickup_contact: extraMeta.pickup_contact || existingSnapshots[orderId]?.pickup_contact || null,
                     pickup_maps_url: extraMeta.pickup_maps_url || existingSnapshots[orderId]?.pickup_maps_url || null,
                     pickup_hours: extraMeta.pickup_hours || existingSnapshots[orderId]?.pickup_hours || null,
+                    is_food_order: extraMeta.is_food_order !== undefined ? Boolean(extraMeta.is_food_order) : Boolean(existingSnapshots[orderId]?.is_food_order),
+                    special_instructions: typeof extraMeta.special_instructions === 'string'
+                        ? extraMeta.special_instructions
+                        : (existingSnapshots[orderId]?.special_instructions || ''),
+                    recommendations: typeof extraMeta.recommendations === 'string'
+                        ? extraMeta.recommendations
+                        : (existingSnapshots[orderId]?.recommendations || ''),
                     items: itemSnapshots,
                     stock_restored: existingSnapshots[orderId]?.stock_restored || false
                 };
@@ -2526,6 +2548,8 @@ const supabaseDb = {
             return {
                 ...order,
                 hostel_id: hId,
+                special_instructions: (typeof order.special_instructions === 'string' && order.special_instructions !== '') ? order.special_instructions : (snapshot?.special_instructions || ''),
+                recommendations: (typeof order.recommendations === 'string' && order.recommendations !== '') ? order.recommendations : (snapshot?.recommendations || ''),
                 rider_name: isTakeaway ? 'Store Counter (Self Pickup)' : humanRiderName,
                 delivery_assignment: deliveryMeta,
                 order_mode: isTakeaway ? 'TAKEAWAY' : 'DELIVERY',
@@ -2602,6 +2626,8 @@ const supabaseDb = {
                 const full = {
                     ...o,
                     hostel_id: hId,
+                    special_instructions: (typeof o.special_instructions === 'string' && o.special_instructions !== '') ? o.special_instructions : (snap?.special_instructions || ''),
+                    recommendations: (typeof o.recommendations === 'string' && o.recommendations !== '') ? o.recommendations : (snap?.recommendations || ''),
                     rider_name: humanRiderName,
                     delivery_assignment: deliveryMeta,
                     items: formattedItems,
@@ -2768,6 +2794,8 @@ const supabaseDb = {
                 return {
                     ...o,
                     hostel_id: hId,
+                    special_instructions: (typeof o.special_instructions === 'string' && o.special_instructions !== '') ? o.special_instructions : (snap?.special_instructions || ''),
+                    recommendations: (typeof o.recommendations === 'string' && o.recommendations !== '') ? o.recommendations : (snap?.recommendations || ''),
                     rider_name: humanRiderName,
                     delivery_assignment: deliveryMeta,
                     items: formattedItems,
@@ -2942,6 +2970,14 @@ const supabaseDb = {
             if (options.prep_time_minutes !== undefined) updatePayload.prep_time_minutes = options.prep_time_minutes;
             if (options.refund_amount !== undefined) updatePayload.refund_amount = Number(options.refund_amount) || 0;
             if (options.cook_assigned_at !== undefined) updatePayload.cook_assigned_at = options.cook_assigned_at;
+            if (options.cook_acceptance_status !== undefined) updatePayload.cook_acceptance_status = options.cook_acceptance_status;
+            if (options.cook_accepted_at !== undefined) updatePayload.cook_accepted_at = options.cook_accepted_at;
+            if (options.cook_rejected_by !== undefined) updatePayload.cook_rejected_by = options.cook_rejected_by;
+            if (options.cook_rejection_reason !== undefined) updatePayload.cook_rejection_reason = options.cook_rejection_reason;
+            if (options.cook_rejected_at !== undefined) updatePayload.cook_rejected_at = options.cook_rejected_at;
+            if (options.rejected_cooks !== undefined) updatePayload.rejected_cooks = options.rejected_cooks;
+            if (options.special_instructions !== undefined) updatePayload.special_instructions = options.special_instructions;
+            if (options.recommendations !== undefined) updatePayload.recommendations = options.recommendations;
             if (options.cooking_started_at !== undefined) updatePayload.cooking_started_at = options.cooking_started_at;
             if (options.ready_at !== undefined) updatePayload.ready_at = options.ready_at;
             if (options.completed_at !== undefined) updatePayload.completed_at = options.completed_at;
@@ -2955,6 +2991,20 @@ const supabaseDb = {
                 .select()
                 .maybeSingle();
 
+            if (error && (error.code === '42703' || error.code === 'PGRST204' || /column/i.test(error.message || ''))) {
+                const safeFallbackPayload = { status: normStatus };
+                if (options.payment_method) safeFallbackPayload.payment_method = options.payment_method;
+                if (options.payment_status) safeFallbackPayload.payment_status = options.payment_status;
+                const retryCol = await supabase
+                    .from('orders')
+                    .update(safeFallbackPayload)
+                    .eq('id', orderId)
+                    .select()
+                    .maybeSingle();
+                data = retryCol.data;
+                error = retryCol.error;
+            }
+
             if (!data && !error) {
                 // Try alternate prefix normalization in case orderId was stripped or added
                 const altId = orderId.startsWith('order_') ? orderId.replace('order_', '') : `order_${orderId}`;
@@ -2966,6 +3016,17 @@ const supabaseDb = {
                     .maybeSingle();
                 if (retry.data) {
                     data = retry.data;
+                } else if (retry.error && (retry.error.code === '42703' || retry.error.code === 'PGRST204' || /column/i.test(retry.error.message || ''))) {
+                    const safeFallbackPayload = { status: normStatus };
+                    if (options.payment_method) safeFallbackPayload.payment_method = options.payment_method;
+                    if (options.payment_status) safeFallbackPayload.payment_status = options.payment_status;
+                    const retryColAlt = await supabase
+                        .from('orders')
+                        .update(safeFallbackPayload)
+                        .eq('id', altId)
+                        .select()
+                        .maybeSingle();
+                    if (retryColAlt.data) data = retryColAlt.data;
                 }
             }
 

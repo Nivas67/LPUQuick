@@ -3406,10 +3406,21 @@ function dispatchClientRealtimeEvent(data) {
         handleLiveCatalogChange(data);
     }
     // 2. Live Order Status Updates from Admin & Kitchen
-    else if (data.type === 'STATUS_UPDATE' || data.type === 'ORDER_STATUS_UPDATE' || data.type === 'food_order_status_update' || data.type === 'FOOD_STATUS_UPDATE') {
+    else if (
+        data.type === 'STATUS_UPDATE' ||
+        data.type === 'ORDER_STATUS_UPDATE' ||
+        data.type === 'food_order_status_update' ||
+        data.type === 'FOOD_STATUS_UPDATE' ||
+        data.type === 'food_order_rejected' ||
+        data.type === 'FOOD_ORDER_REJECTED'
+    ) {
+        const isRej = data.type === 'food_order_rejected' || data.type === 'FOOD_ORDER_REJECTED';
+        const resolvedStatus = isRej
+            ? 'Rejected by Cook'
+            : (data.food_status || data.order?.food_status || data.status || 'Preparing');
         handleLiveOrderStatusChange({
             ...data,
-            status: data.status || data.food_status || 'Preparing'
+            status: resolvedStatus
         });
     }
     // 3. New Order Confirmation
@@ -3596,6 +3607,7 @@ async function initClientSupabaseRealtime() {
 
         const events = [
             'INVENTORY_UPDATE', 'CATALOG_UPDATE', 'STATUS_UPDATE', 'ORDER_STATUS_UPDATE', 'FOOD_STATUS_UPDATE',
+            'FOOD_ORDER_PLACED', 'FOOD_ORDER_REJECTED',
             'NEW_ORDER', 'ORDER_DELETED', 'CLIENT_LOCK_UPDATE', 'USER_BLOCKED', 'USER_UNBLOCKED',
             'ADVERTISEMENTS_UPDATED', 'ORDER_CLAIMED', 'HOSTEL_STATUS_CHANGED'
         ];

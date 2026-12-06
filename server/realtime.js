@@ -950,16 +950,20 @@ function broadcastFoodOrder(data) {
     const adminPayload = JSON.stringify({
         type: 'food_order_placed',
         order: rawOrder,
-        target_cook_id: data.target_cook_id,
+        target_cook_id: data.target_cook_id || rawOrder.cook_id || null,
+        cook_id: rawOrder.cook_id || null,
         timestamp: new Date().toISOString()
     });
     const publicNonPii = {
         type: 'food_order_placed',
+        target_cook_id: data.target_cook_id || rawOrder.cook_id || null,
         order: {
             id: rawOrder.id,
             hostel_id: orderHostel,
             status: rawOrder.status,
-            food_status: rawOrder.food_status
+            food_status: rawOrder.food_status,
+            cook_id: rawOrder.cook_id || null,
+            cook_acceptance_status: rawOrder.cook_acceptance_status || null
         },
         timestamp: new Date().toISOString()
     };
@@ -979,6 +983,8 @@ function broadcastFoodStatus(data) {
         type: 'food_order_status_update',
         orderId: data.orderId,
         status: data.status,
+        food_status: rawOrder.food_status || data.status,
+        cook_acceptance_status: rawOrder.cook_acceptance_status || null,
         updatedBy: data.updatedBy,
         reason: data.reason,
         order: rawOrder,
@@ -988,11 +994,16 @@ function broadcastFoodStatus(data) {
         type: 'food_order_status_update',
         orderId: data.orderId,
         status: data.status,
+        food_status: rawOrder.food_status || data.status,
+        cook_acceptance_status: rawOrder.cook_acceptance_status || null,
         order: rawOrder.id ? {
             id: rawOrder.id,
             hostel_id: orderHostel,
             status: rawOrder.status,
-            food_status: rawOrder.food_status
+            food_status: rawOrder.food_status,
+            cook_id: rawOrder.cook_id || null,
+            cook_name: rawOrder.cook_name || null,
+            cook_acceptance_status: rawOrder.cook_acceptance_status || null
         } : null,
         timestamp: new Date().toISOString()
     };
@@ -1005,6 +1016,51 @@ function broadcastFoodStatus(data) {
         broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(userScopedNotice));
     }
     try { broadcastToSupabase('FOOD_STATUS_UPDATE', publicNonPii); } catch (e) { }
+}
+
+function broadcastFoodOrderRejected(data) {
+    const rawOrder = data.order || {};
+    const orderHostel = rawOrder.hostel_id || 'BH-13';
+    const ts = new Date().toISOString();
+    const adminPayload = JSON.stringify({
+        type: 'food_order_rejected',
+        orderId: data.orderId,
+        hostel_id: orderHostel,
+        rejected_by: data.rejectedBy || rawOrder.last_rejected_by_cook_name || 'Cook',
+        rejected_by_id: data.rejectedById || rawOrder.last_rejected_by_cook_id || null,
+        reason: data.reason || '',
+        message: data.message || `Cook rejected Order #${data.orderId}. Immediate reassignment required!`,
+        order: rawOrder,
+        timestamp: ts
+    });
+    const publicNonPii = {
+        type: 'food_order_rejected',
+        orderId: data.orderId,
+        hostel_id: orderHostel,
+        status: rawOrder.status || 'Order Placed',
+        food_status: rawOrder.food_status || 'Pending Assignment',
+        cook_acceptance_status: 'Rejected by Cook',
+        rejected_by: data.rejectedBy || rawOrder.last_rejected_by_cook_name || 'Cook',
+        reason: data.reason || '',
+        message: data.message || `Kitchen order #${data.orderId} requires chef reassignment.`,
+        order: rawOrder.id ? {
+            id: rawOrder.id,
+            hostel_id: orderHostel,
+            status: rawOrder.status,
+            food_status: rawOrder.food_status,
+            cook_acceptance_status: 'Rejected by Cook'
+        } : null,
+        timestamp: ts
+    };
+    const userScopedNotice = {
+        ...publicNonPii,
+        order: publicNonPii.order ? { ...publicNonPii.order, user_id: rawOrder.user_id } : null
+    };
+    broadcastAdminScoped(orderHostel, adminPayload);
+    if (rawOrder.user_id) {
+        broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(userScopedNotice));
+    }
+    try { broadcastToSupabase('FOOD_ORDER_REJECTED', publicNonPii); } catch (e) { }
 }
 
 // Generic broadcast helper (strips sensitive fields on public Supabase / client broadcasts)
@@ -1029,6 +1085,7 @@ module.exports = {
     broadcast,
     broadcastFoodOrderPlaced: broadcastFoodOrder,
     broadcastFoodStatusUpdate: broadcastFoodStatus,
+    broadcastFoodOrderRejected,
     setupRealtime,
     broadcastOrderPlaced: notifyAdminNewOrder,
     broadcastStatusUpdate,

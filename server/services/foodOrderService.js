@@ -5,7 +5,7 @@ const { getSupabaseClient } = require('../supabase');
 const supabaseDb = require('../db/supabaseDb');
 const cache = require('../cache');
 const { getRiderStatus, setRiderStatus } = require('./riderAvailability');
-const { broadcastFoodOrderPlaced, broadcastFoodStatusUpdate, broadcastStatusUpdate, broadcast } = require('../realtime');
+const { broadcastFoodOrderPlaced, broadcastFoodStatusUpdate, broadcastFoodOrderRejected, broadcastStatusUpdate, broadcast } = require('../realtime');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'food_config.json');
@@ -17,16 +17,20 @@ const TMP_COOK_AVAIL_FILE = path.join(os.tmpdir(), 'lpuquick_cook_availability.j
 const KITCHEN_STATUSES = [
     'New Order',
     'Pending Assignment',
+    'Pending Cook Acceptance',
     'Assigned to Cook',
+    'Rejected by Cook',
     'Accepted by Cook',
     'Preparing',
     'Cooking',
+    'Ready for Delivery',
     'Ready for Pickup',
     'Picked Up / Delivered',
     'Cancelled'
 ];
 
 const COOK_WORKLOAD_STATUSES = new Set([
+    'Pending Cook Acceptance',
     'Assigned to Cook',
     'Accepted to Cook',
     'Accepted by Cook',
@@ -37,10 +41,13 @@ const COOK_WORKLOAD_STATUSES = new Set([
 const ACTIVE_KITCHEN_STATUSES = new Set([
     'New Order',
     'Pending Assignment',
+    'Pending Cook Acceptance',
     'Assigned to Cook',
+    'Rejected by Cook',
     'Accepted by Cook',
     'Preparing',
     'Cooking',
+    'Ready for Delivery',
     'Ready for Pickup'
 ]);
 
@@ -50,12 +57,15 @@ const TERMINAL_STATUSES = new Set([
 ]);
 
 const VALID_TRANSITIONS = {
-    'New Order': ['Pending Assignment', 'Assigned to Cook', 'Accepted by Cook', 'Cancelled'],
-    'Pending Assignment': ['Assigned to Cook', 'Accepted by Cook', 'Cancelled'],
-    'Assigned to Cook': ['Accepted by Cook', 'Preparing', 'Cooking', 'Cancelled'],
-    'Accepted by Cook': ['Preparing', 'Cooking', 'Ready for Pickup', 'Cancelled'],
-    'Preparing': ['Cooking', 'Ready for Pickup', 'Cancelled'],
-    'Cooking': ['Ready for Pickup', 'Cancelled'],
+    'New Order': ['Pending Assignment', 'Pending Cook Acceptance', 'Cancelled'],
+    'Pending Assignment': ['Pending Cook Acceptance', 'Cancelled'],
+    'Pending Cook Acceptance': ['Accepted by Cook', 'Rejected by Cook', 'Cancelled'],
+    'Assigned to Cook': ['Accepted by Cook', 'Rejected by Cook', 'Cancelled'],
+    'Rejected by Cook': ['Pending Assignment', 'Pending Cook Acceptance', 'Cancelled'],
+    'Accepted by Cook': ['Preparing', 'Cooking', 'Cancelled'],
+    'Preparing': ['Cooking', 'Ready for Delivery', 'Ready for Pickup', 'Cancelled'],
+    'Cooking': ['Ready for Delivery', 'Ready for Pickup', 'Cancelled'],
+    'Ready for Delivery': ['Picked Up / Delivered', 'Cancelled'],
     'Ready for Pickup': ['Picked Up / Delivered', 'Cancelled'],
     'Picked Up / Delivered': [],
     'Cancelled': []
@@ -122,10 +132,20 @@ function normalizeFoodStatus(rawStatus) {
     if (s === 'pending' || s === 'pending assignment' || s === 'unassigned') {
         return 'Pending Assignment';
     }
-    if (s === 'assigned' || s === 'assigned to cook') {
-        return 'Assigned to Cook';
+    if (
+        s === 'pending cook acceptance' ||
+        s === 'awaiting cook acceptance' ||
+        s === 'waiting for cook' ||
+        s === 'waiting for cook acceptance' ||
+        s === 'assigned' ||
+        s === 'assigned to cook'
+    ) {
+        return 'Pending Cook Acceptance';
     }
-    if (s === 'accepted' || s === 'accepted by cook' || s === 'order confirmed' || s === 'confirmed') {
+    if (s === 'rejected' || s === 'rejected by cook' || s === 'reject' || s === 'reject order') {
+        return 'Rejected by Cook';
+    }
+    if (s === 'accepted' || s === 'accept' || s === 'accept order' || s === 'accepted by cook' || s === 'order confirmed' || s === 'confirmed') {
         return 'Accepted by Cook';
     }
     if (s === 'preparing' || s === 'prep' || s === 'in progress') {
@@ -134,13 +154,16 @@ function normalizeFoodStatus(rawStatus) {
     if (s === 'cooking') {
         return 'Cooking';
     }
-    if (s === 'ready' || s === 'ready for pickup' || s === 'out for delivery') {
+    if (s === 'ready for pickup') {
         return 'Ready for Pickup';
+    }
+    if (s === 'ready' || s === 'ready for delivery' || s === 'ready in kitchen' || s === 'out for delivery' || s === 'out_for_delivery') {
+        return 'Ready for Delivery';
     }
     if (s === 'delivered' || s === 'completed' || s === 'picked up' || s === 'picked up / delivered') {
         return 'Picked Up / Delivered';
     }
-    if (s === 'cancelled' || s === 'canceled' || s === 'rejected') {
+    if (s === 'cancelled' || s === 'canceled') {
         return 'Cancelled';
     }
     return 'New Order';
@@ -151,13 +174,16 @@ function toMainOrderStatus(foodStatus) {
     switch (norm) {
         case 'New Order':
         case 'Pending Assignment':
+        case 'Pending Cook Acceptance':
         case 'Assigned to Cook':
+        case 'Rejected by Cook':
             return 'Order Placed';
         case 'Accepted by Cook':
             return 'Order Confirmed';
         case 'Preparing':
         case 'Cooking':
             return 'Preparing';
+        case 'Ready for Delivery':
         case 'Ready for Pickup':
             return 'Out for Delivery';
         case 'Picked Up / Delivered':
@@ -177,9 +203,10 @@ function getAvailableActionsForStatus(rawStatus) {
     const nextStatuses = VALID_TRANSITIONS[s] || [];
     const labels = {
         'Accepted by Cook': 'Accept Order',
-        'Preparing': 'Start Preparation',
+        'Rejected by Cook': 'Reject Order',
+        'Preparing': 'Preparing',
         'Cooking': 'Start Cooking',
-        'Ready for Pickup': 'Mark Ready',
+        'Ready for Delivery': 'Ready for Delivery',
         'Picked Up / Delivered': 'Mark Delivered',
         'Cancelled': 'Cancel Order'
     };
@@ -781,7 +808,7 @@ function findFoodMetaKey(foodMeta, orderId) {
     return Object.keys(foodMeta).find(k => canonicalOrderKey(k) === targetCanon) || null;
 }
 
-async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructions = '' }) {
+async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructions = '', recommendations = '' }) {
     if (!orderId || !Array.isArray(foodItems) || foodItems.length === 0) return null;
 
     const actualFoodItems = foodItems.filter(isFoodProduct);
@@ -808,7 +835,22 @@ async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructio
 
         const assignedCook = await resolveAssignedCook(hostelId, { config, foodMeta });
         const nowIso = new Date().toISOString();
-        const initialKitchenStatus = assignedCook ? 'Assigned to Cook' : 'Pending Assignment';
+        const initialKitchenStatus = assignedCook ? 'Pending Cook Acceptance' : 'Pending Assignment';
+        const initialAcceptanceStatus = assignedCook ? 'Pending Cook Acceptance' : 'Pending Assignment';
+
+        const rawInstr = (typeof instructions === 'string' && instructions !== '')
+            ? instructions
+            : (orderPayload?.special_instructions ?? orderPayload?.instructions ?? '');
+        const cleanInstructions = typeof rawInstr === 'string'
+            ? (rawInstr.trim() === '' ? '' : rawInstr)
+            : String(rawInstr || '');
+
+        const rawRec = (typeof recommendations === 'string' && recommendations !== '')
+            ? recommendations
+            : (orderPayload?.recommendations ?? orderPayload?.customer_recommendations ?? '');
+        const cleanRecommendations = typeof rawRec === 'string'
+            ? (rawRec.trim() === '' ? '' : rawRec)
+            : String(rawRec || '');
 
         const foodSubtotal = actualFoodItems.reduce((sum, it) => {
             const qty = Math.max(1, Number(it.quantity) || 1);
@@ -818,6 +860,7 @@ async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructio
 
         const record = {
             order_id: orderId,
+            user_id: orderPayload?.user_id || null,
             customer_name: orderPayload.customer_name || 'Student',
             customer_phone: orderPayload.customer_phone || '',
             customer_email: orderPayload.customer_email || '',
@@ -845,7 +888,17 @@ async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructio
             cook_name: assignedCook ? assignedCook.name : 'Pending Assignment',
             status: initialKitchenStatus,
             food_status: initialKitchenStatus,
-            instructions: instructions || '',
+            cook_acceptance_status: initialAcceptanceStatus,
+            cook_accepted_at: null,
+            last_rejected_by_cook_id: null,
+            last_rejected_by_cook_name: null,
+            last_rejection_reason: '',
+            last_rejected_at: null,
+            rejected_cooks: [],
+            instructions: cleanInstructions,
+            special_instructions: cleanInstructions,
+            recommendations: cleanRecommendations,
+            customer_recommendations: cleanRecommendations,
             prep_time_minutes: prepTimeMins,
             cook_assigned_at: assignedCook ? nowIso : null,
             cooking_started_at: null,
@@ -874,6 +927,9 @@ async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructio
                 food_status: initialKitchenStatus,
                 cook_id: record.cook_id,
                 cook_name: record.cook_name,
+                cook_acceptance_status: initialAcceptanceStatus,
+                special_instructions: cleanInstructions,
+                recommendations: cleanRecommendations,
                 prep_time_minutes: prepTimeMins,
                 cook_assigned_at: record.cook_assigned_at,
                 status_history: record.status_history
@@ -938,8 +994,14 @@ async function buildFoodRecordFromDbOrder(orderId, foodMeta) {
             ? normalizeFoodStatus(dbOrder.food_status)
             : normalizeFoodStatus(dbOrder.status);
 
+        const rawInstructions = (typeof dbOrder.special_instructions === 'string' && dbOrder.special_instructions !== '')
+            ? dbOrder.special_instructions
+            : (typeof dbOrder.instructions === 'string' ? dbOrder.instructions : '');
+        const rawRec = typeof dbOrder.recommendations === 'string' ? dbOrder.recommendations : '';
+
         const rec = {
             order_id: dbOrder.id,
+            user_id: dbOrder.user_id || null,
             customer_name: dbOrder.customer_name || 'Student',
             customer_phone: dbOrder.customer_phone || '',
             customer_email: dbOrder.customer_email || '',
@@ -964,6 +1026,16 @@ async function buildFoodRecordFromDbOrder(orderId, foodMeta) {
             cook_name: dbOrder.cook_name || (dbOrder.cook_id ? 'Assigned Cook' : 'Pending Assignment'),
             status: currentKitchenStatus,
             food_status: currentKitchenStatus,
+            cook_acceptance_status: dbOrder.cook_acceptance_status || (currentKitchenStatus === 'Pending Assignment' ? 'Pending Assignment' : currentKitchenStatus),
+            cook_accepted_at: dbOrder.cook_accepted_at || null,
+            last_rejected_by_cook_name: dbOrder.cook_rejected_by || null,
+            last_rejection_reason: dbOrder.cook_rejection_reason || '',
+            last_rejected_at: dbOrder.cook_rejected_at || null,
+            rejected_cooks: Array.isArray(dbOrder.rejected_cooks) ? dbOrder.rejected_cooks : [],
+            instructions: rawInstructions,
+            special_instructions: rawInstructions,
+            recommendations: rawRec,
+            customer_recommendations: rawRec,
             prep_time_minutes: Number(dbOrder.prep_time_minutes) || 15,
             cook_assigned_at: dbOrder.cook_assigned_at || null,
             cooking_started_at: dbOrder.cooking_started_at || null,
@@ -1005,6 +1077,35 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
             throw err;
         }
 
+        // Actor scoping BEFORE status checks: prevent unauthorized cooks/managers from probing or mutating other orders
+        if (options.actor && !options.actor.is_owner) {
+            const actorRoles = options.actor.roles || [];
+            const isManager = actorRoles.includes('store_manager') || actorRoles.includes('inventory_manager');
+            if (!isManager) {
+                if (!isCookAuthorizedForHostel(options.actor, record.hostel_id)) {
+                    const hostErr = new Error(`Forbidden: You are not authorized for ${record.hostel_id} kitchen orders.`);
+                    hostErr.status = 403;
+                    hostErr.code = 'FORBIDDEN';
+                    throw hostErr;
+                }
+                if (!record.cook_id || record.cook_id !== options.actor.id) {
+                    const cookErr = new Error(
+                        record.cook_id
+                            ? `Forbidden: Order #${key} is assigned to ${record.cook_name || 'another cook'}. Only the assigned cook may update it.`
+                            : `Forbidden: Order #${key} has not been assigned to you yet.`
+                    );
+                    cookErr.status = 403;
+                    cookErr.code = 'COOK_NOT_ASSIGNED';
+                    throw cookErr;
+                }
+            } else if (options.actor.canAccessHostel && !options.actor.canAccessHostel(record.hostel_id)) {
+                const mgrErr = new Error(`Forbidden: You are not authorized to update orders for ${record.hostel_id}.`);
+                mgrErr.status = 403;
+                mgrErr.code = 'FORBIDDEN';
+                throw mgrErr;
+            }
+        }
+
         // Pull latest SQL order status so admin/main-drawer changes stay synchronized
         let dbOrder = null;
         try {
@@ -1035,45 +1136,136 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
         }
 
         const allowedNext = VALID_TRANSITIONS[currentStatus] || [];
-        const isMainDrawerDirectBypass = Boolean(options.fromMainOrderDrawer && (targetStatus === 'Picked Up / Delivered' || targetStatus === 'Ready for Pickup' || targetStatus === 'Cancelled'));
+        const isCookActorOnly = Boolean(
+            options.actor &&
+            !options.actor.is_owner &&
+            !(options.actor.roles || []).includes('store_manager') &&
+            !(options.actor.roles || []).includes('inventory_manager')
+        );
+        const isMainDrawerDirectBypass = Boolean(
+            !isCookActorOnly &&
+            options.fromMainOrderDrawer &&
+            (targetStatus === 'Picked Up / Delivered' || targetStatus === 'Ready for Delivery' || targetStatus === 'Ready for Pickup' || targetStatus === 'Cancelled')
+        );
         if (!isMainDrawerDirectBypass && !allowedNext.includes(targetStatus)) {
-            const invErr = new Error(`Invalid status transition from "${currentStatus}" to "${targetStatus}". Allowed next states: ${allowedNext.join(', ') || 'None'}.`);
+            const invErr = new Error(
+                (currentStatus === 'Pending Cook Acceptance' || currentStatus === 'Assigned to Cook' || currentStatus === 'New Order' || currentStatus === 'Pending Assignment') &&
+                ['Preparing', 'Cooking', 'Ready for Delivery', 'Ready for Pickup'].includes(targetStatus)
+                    ? `Cook must accept order #${key} before starting preparation (current status: "${currentStatus}").`
+                    : `Invalid status transition from "${currentStatus}" to "${targetStatus}". Allowed next states: ${allowedNext.join(', ') || 'None'}.`
+            );
             invErr.status = 400;
-            invErr.code = 'INVALID_STATUS_TRANSITION';
+            invErr.code = (currentStatus === 'Pending Cook Acceptance' || currentStatus === 'Assigned to Cook') && ['Preparing', 'Cooking', 'Ready for Delivery', 'Ready for Pickup'].includes(targetStatus)
+                ? 'ACCEPTANCE_REQUIRED'
+                : 'INVALID_STATUS_TRANSITION';
             throw invErr;
         }
 
-        // Actor scoping: non-owner/non-manager cook may only act on their assigned orders & authorized hostels
-        if (options.actor && !options.actor.is_owner) {
-            const actorRoles = options.actor.roles || [];
-            const isManager = actorRoles.includes('store_manager') || actorRoles.includes('inventory_manager');
-            if (!isManager) {
-                if (!isCookAuthorizedForHostel(options.actor, record.hostel_id)) {
-                    const hostErr = new Error(`Forbidden: You are not authorized for ${record.hostel_id} kitchen orders.`);
-                    hostErr.status = 403;
-                    hostErr.code = 'FORBIDDEN';
-                    throw hostErr;
+        const nowIso = new Date().toISOString();
+        if (!Array.isArray(record.status_history)) record.status_history = [];
+
+        // Dedicated non-destructive Cook Rejection workflow: alert admin & queue for reassignment so order is never lost
+        if (targetStatus === 'Rejected by Cook') {
+            const rejectingCookId = options.actor?.id || record.cook_id || null;
+            const rejectingCookName = options.actor?.name || updatedBy || record.cook_name || 'Cook';
+            const rejectReason = (typeof reason === 'string' && reason.trim()) ? reason.trim() : 'Cook declined order';
+            if (!Array.isArray(record.rejected_cooks)) record.rejected_cooks = [];
+            record.rejected_cooks.push({
+                cook_id: rejectingCookId,
+                cook_name: rejectingCookName,
+                reason: rejectReason,
+                rejected_at: nowIso
+            });
+            record.last_rejected_by_cook_id = rejectingCookId;
+            record.last_rejected_by_cook_name = rejectingCookName;
+            record.last_rejection_reason = rejectReason;
+            record.last_rejected_at = nowIso;
+            record.cook_acceptance_status = 'Rejected by Cook';
+            record.cook_id = null;
+            record.cook_name = 'Rejected — Needs Reassignment';
+            record.status = 'Pending Assignment';
+            record.food_status = 'Pending Assignment';
+            record.updated_at = nowIso;
+            record.updated_by = rejectingCookName;
+            record.status_history.push({ status: 'Rejected by Cook', at: nowIso, by: rejectingCookName, reason: rejectReason });
+            record.status_history.push({ status: 'Pending Assignment', at: nowIso, by: 'System', reason: `Awaiting admin reassignment after ${rejectingCookName} rejected` });
+
+            foodMeta[key] = record;
+            await saveFoodMeta(foodMeta, [key]);
+
+            if (!options.skipMainOrderSync) {
+                try {
+                    await supabaseDb.orders.updateStatus(key, 'Order Placed', {
+                        is_food_order: true,
+                        food_status: 'Pending Assignment',
+                        cook_id: null,
+                        cook_name: null,
+                        cook_acceptance_status: 'Rejected by Cook',
+                        cook_rejected_by: rejectingCookName,
+                        cook_rejection_reason: rejectReason,
+                        cook_rejected_at: nowIso,
+                        rejected_cooks: record.rejected_cooks,
+                        status_history: record.status_history
+                    });
+                } catch (syncErr) {
+                    console.warn('[Cook Rejection SQL Sync Warning]:', syncErr.message);
                 }
-                if (record.cook_id && record.cook_id !== options.actor.id) {
-                    const cookErr = new Error(`Forbidden: Order #${key} is assigned to ${record.cook_name || 'another cook'}.`);
-                    cookErr.status = 403;
-                    cookErr.code = 'FORBIDDEN';
-                    throw cookErr;
-                }
-                if (!record.cook_id && targetStatus === 'Accepted by Cook') {
-                    record.cook_id = options.actor.id;
-                    record.cook_name = options.actor.name || 'Chef';
-                    record.cook_assigned_at = record.cook_assigned_at || new Date().toISOString();
-                }
-            } else if (options.actor.canAccessHostel && !options.actor.canAccessHostel(record.hostel_id)) {
-                const mgrErr = new Error(`Forbidden: You are not authorized to update orders for ${record.hostel_id}.`);
-                mgrErr.status = 403;
-                mgrErr.code = 'FORBIDDEN';
-                throw mgrErr;
             }
+
+            if (rejectingCookId) {
+                await recalculateCookAutoAvailability(rejectingCookId, foodMeta);
+            }
+            cache.invalidateOrders();
+
+            try {
+                const adminNotificationService = require('./adminNotificationService');
+                if (typeof adminNotificationService.saveOrderNotification === 'function') {
+                    adminNotificationService.saveOrderNotification({
+                        id: key,
+                        total: record.total_order_amount,
+                        delivery_address: `[${record.hostel_id}] COOK REJECTED (${rejectingCookName}): ${rejectReason}`,
+                        hostel_id: record.hostel_id,
+                        room: record.room_number,
+                        customer_name: `${record.customer_name} (Rejected by ${rejectingCookName})`
+                    }, record.food_items);
+                }
+            } catch (notifErr) {}
+
+            try {
+                broadcastFoodOrderRejected({
+                    orderId: key,
+                    rejectedBy: rejectingCookName,
+                    rejectedById: rejectingCookId,
+                    reason: rejectReason,
+                    message: `Chef ${rejectingCookName} rejected Order #${key} (${record.hostel_id}): "${rejectReason}". Please reassign immediately!`,
+                    order: record
+                });
+                broadcastFoodStatusUpdate({
+                    orderId: key,
+                    status: 'Pending Assignment',
+                    updatedBy: rejectingCookName,
+                    reason: rejectReason,
+                    order: record
+                });
+                broadcast('FOOD_PENDING_ASSIGNMENT', {
+                    orderId: key,
+                    hostel_id: record.hostel_id,
+                    rejected_by: rejectingCookName,
+                    reason: rejectReason,
+                    message: `Chef ${rejectingCookName} rejected Order #${key} (${record.hostel_id}). Immediate reassignment needed!`,
+                    order: record
+                });
+                broadcastStatusUpdate(key, 'Order Placed', 'Reassigning Chef', {
+                    food_status: 'Pending Assignment',
+                    cook_acceptance_status: 'Rejected by Cook',
+                    cook_rejection_reason: rejectReason,
+                    prep_time_minutes: record.prep_time_minutes
+                });
+            } catch (e) {}
+
+            return record;
         }
 
-        const nowIso = new Date().toISOString();
         record.status = targetStatus;
         record.food_status = targetStatus;
         record.updated_at = nowIso;
@@ -1081,13 +1273,17 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
         if (reason) record.status_reason = reason;
 
         if (targetStatus === 'Accepted by Cook') {
+            record.cook_acceptance_status = 'Accepted by Cook';
+            record.cook_accepted_at = record.cook_accepted_at || nowIso;
             record.accepted_at = record.accepted_at || nowIso;
         } else if (targetStatus === 'Preparing') {
+            record.cook_acceptance_status = record.cook_acceptance_status || 'Accepted by Cook';
             record.prep_started_at = record.prep_started_at || nowIso;
             record.cooking_started_at = record.cooking_started_at || nowIso;
         } else if (targetStatus === 'Cooking') {
+            record.cook_acceptance_status = record.cook_acceptance_status || 'Accepted by Cook';
             record.cooking_started_at = record.cooking_started_at || nowIso;
-        } else if (targetStatus === 'Ready for Pickup') {
+        } else if (targetStatus === 'Ready for Delivery' || targetStatus === 'Ready for Pickup') {
             record.cooking_started_at = record.cooking_started_at || record.prep_started_at || record.accepted_at || record.cook_assigned_at || record.created_at;
             record.ready_at = nowIso;
         } else if (targetStatus === 'Picked Up / Delivered') {
@@ -1099,7 +1295,6 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
             }
         }
 
-        if (!Array.isArray(record.status_history)) record.status_history = [];
         record.status_history.push({ status: targetStatus, at: nowIso, by: updatedBy, reason: reason || '' });
 
         foodMeta[key] = record;
@@ -1114,6 +1309,8 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
                     food_status: targetStatus,
                     cook_id: record.cook_id,
                     cook_name: record.cook_name,
+                    cook_acceptance_status: record.cook_acceptance_status,
+                    cook_accepted_at: record.cook_accepted_at,
                     prep_time_minutes: record.prep_time_minutes,
                     cook_assigned_at: record.cook_assigned_at,
                     cooking_started_at: record.cooking_started_at,
@@ -1232,14 +1429,17 @@ async function reassignFoodOrder(orderId, targetCookId, reason = '', actor = nul
 
         const previousCookId = record.cook_id;
         const nowIso = new Date().toISOString();
-        const nextStatus = (currentStatus === 'New Order' || currentStatus === 'Pending Assignment')
-            ? 'Assigned to Cook'
-            : currentStatus;
+        const resetToPendingAcceptance = ['New Order', 'Pending Assignment', 'Pending Cook Acceptance', 'Assigned to Cook', 'Rejected by Cook'].includes(currentStatus);
+        const nextStatus = resetToPendingAcceptance ? 'Pending Cook Acceptance' : currentStatus;
 
         record.cook_id = targetCook.id;
         record.cook_name = targetCook.name;
         record.status = nextStatus;
         record.food_status = nextStatus;
+        if (resetToPendingAcceptance) {
+            record.cook_acceptance_status = 'Pending Cook Acceptance';
+            record.cook_accepted_at = null;
+        }
         record.cook_assigned_at = nowIso;
         record.reassigned_reason = reason || 'Manual assignment/reassignment';
         record.reassigned_at = nowIso;
@@ -1261,6 +1461,8 @@ async function reassignFoodOrder(orderId, targetCookId, reason = '', actor = nul
                 food_status: nextStatus,
                 cook_id: record.cook_id,
                 cook_name: record.cook_name,
+                cook_acceptance_status: record.cook_acceptance_status,
+                cook_accepted_at: record.cook_accepted_at,
                 cook_assigned_at: record.cook_assigned_at,
                 status_history: record.status_history
             });
@@ -1463,10 +1665,12 @@ function computeFoodRevenueAnalytics({ orders = [], cooks = [], range = 'today',
 
     // Live kitchen queue counts across all orders (independent of completed date window)
     let pendingOrders = 0;
+    let awaitingAcceptanceOrders = 0;
     let assignedOrders = 0;
     let activeInKitchen = 0;
     let cookingRightNow = 0;
     let readyForPickup = 0;
+    let rejectedOrders = 0;
 
     const hostelMap = new Map();
     const cookMap = new Map();
@@ -1504,9 +1708,13 @@ function computeFoodRevenueAnalytics({ orders = [], cooks = [], range = 'today',
 
         // Live Kitchen Counters
         if (fStatus === 'New Order' || fStatus === 'Pending Assignment') pendingOrders++;
-        if (fStatus === 'Assigned to Cook') assignedOrders++;
+        if (fStatus === 'Pending Cook Acceptance' || fStatus === 'Assigned to Cook') {
+            awaitingAcceptanceOrders++;
+            assignedOrders++;
+        }
+        if (fStatus === 'Pending Assignment' && o.cook_acceptance_status === 'Rejected by Cook') rejectedOrders++;
         if (fStatus === 'Cooking' || fStatus === 'Preparing') cookingRightNow++;
-        if (fStatus === 'Ready for Pickup') readyForPickup++;
+        if (fStatus === 'Ready for Delivery' || fStatus === 'Ready for Pickup') readyForPickup++;
         if (ACTIVE_KITCHEN_STATUSES.has(fStatus)) activeInKitchen++;
 
         const eligibleCompleted = isOrderPaidAndCompletedFood(o);
@@ -1633,6 +1841,8 @@ function computeFoodRevenueAnalytics({ orders = [], cooks = [], range = 'today',
         today_date: todayWindow.todayIst,
         kpis: {
             pending_orders: pendingOrders,
+            awaiting_acceptance_orders: awaitingAcceptanceOrders,
+            rejected_orders: rejectedOrders,
             assigned_orders: assignedOrders,
             active_in_kitchen: activeInKitchen,
             cooking_right_now: cookingRightNow,
@@ -1656,6 +1866,26 @@ function computeFoodRevenueAnalytics({ orders = [], cooks = [], range = 'today',
         hostel_breakdown: hostelBreakdown,
         cook_performance: cookPerformance
     };
+}
+
+async function acceptFoodOrder(orderId, actor = null, options = {}) {
+    return await updateFoodOrderStatus(
+        orderId,
+        'Accepted by Cook',
+        actor?.name || 'Cook',
+        options.reason || 'Accepted by Cook',
+        { ...options, actor }
+    );
+}
+
+async function rejectFoodOrder(orderId, actor = null, reason = '', options = {}) {
+    return await updateFoodOrderStatus(
+        orderId,
+        'Rejected by Cook',
+        actor?.name || 'Cook',
+        reason || 'Cook declined order',
+        { ...options, actor }
+    );
 }
 
 module.exports = {
@@ -1690,6 +1920,8 @@ module.exports = {
     resolveAssignedCook,
     handleNewFoodOrder,
     updateFoodOrderStatus,
+    acceptFoodOrder,
+    rejectFoodOrder,
     reassignFoodOrder,
     cancelFoodOrder,
     isOrderPaidAndCompletedFood,
