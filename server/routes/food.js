@@ -142,7 +142,10 @@ async function buildEnrichedCooksList(reqAdmin) {
 }
 
 async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
-    const foodMeta = await foodOrderService.syncFoodMetaFromCloud(true);
+    const [foodMeta, orderNotes] = await Promise.all([
+        foodOrderService.syncFoodMetaFromCloud(true),
+        (typeof supabaseDb.orders?.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+    ]);
     const supabase = getSupabaseClient();
     const isOwner = Boolean(reqAdmin?.is_owner || (reqAdmin?.roles || []).includes('owner'));
     const managerMode = isManagerOrOwner(reqAdmin);
@@ -240,16 +243,21 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
         const isDelayed = !isTerminal && elapsedMins > prepMins;
         const isUrgent = !isTerminal && (elapsedMins >= Math.max(8, Math.round(prepMins * 0.75)) || foodStatus === 'Pending Assignment');
 
-        const rawInstructions = (typeof meta.special_instructions === 'string' && meta.special_instructions !== '')
-            ? meta.special_instructions
-            : ((typeof meta.instructions === 'string' && meta.instructions !== '')
-                ? meta.instructions
-                : (typeof dbO?.special_instructions === 'string' ? dbO.special_instructions : ''));
-        const rawRecommendations = (typeof meta.recommendations === 'string' && meta.recommendations !== '')
-            ? meta.recommendations
-            : ((typeof meta.customer_recommendations === 'string' && meta.customer_recommendations !== '')
-                ? meta.customer_recommendations
-                : (typeof dbO?.recommendations === 'string' ? dbO.recommendations : ''));
+        const noteRec = orderNotes[dbO?.id || meta.order_id] || orderNotes[foodOrderService.canonicalOrderKey(dbO?.id || meta.order_id)] || null;
+        const rawInstructions = [
+            meta.special_instructions,
+            meta.instructions,
+            dbO?.special_instructions,
+            dbO?.instructions,
+            noteRec?.special_instructions
+        ].find(v => typeof v === 'string' && v.trim() !== '') || '';
+        const rawRecommendations = [
+            meta.recommendations,
+            meta.customer_recommendations,
+            dbO?.recommendations,
+            dbO?.customer_recommendations,
+            noteRec?.recommendations
+        ].find(v => typeof v === 'string' && v.trim() !== '') || '';
         const cookAcceptanceStatus = dbO?.cook_acceptance_status || meta.cook_acceptance_status || (
             foodStatus === 'Pending Assignment'
                 ? 'Pending Assignment'
@@ -342,10 +350,17 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
         const isTerminal = foodOrderService.TERMINAL_STATUSES.has(foodStatus);
         const elapsedMins = Math.max(0, Math.round((Date.now() - new Date(dbO.created_at || Date.now()).getTime()) / 60000));
 
-        const rawDbInstructions = (typeof dbO.special_instructions === 'string' && dbO.special_instructions !== '')
-            ? dbO.special_instructions
-            : (typeof dbO.instructions === 'string' ? dbO.instructions : '');
-        const rawDbRecommendations = typeof dbO.recommendations === 'string' ? dbO.recommendations : '';
+        const noteRec = orderNotes[dbO.id] || orderNotes[cKey] || null;
+        const rawDbInstructions = [
+            dbO.special_instructions,
+            dbO.instructions,
+            noteRec?.special_instructions
+        ].find(v => typeof v === 'string' && v.trim() !== '') || '';
+        const rawDbRecommendations = [
+            dbO.recommendations,
+            dbO.customer_recommendations,
+            noteRec?.recommendations
+        ].find(v => typeof v === 'string' && v.trim() !== '') || '';
         const dbCookAcceptanceStatus = dbO.cook_acceptance_status || (
             foodStatus === 'Pending Assignment'
                 ? 'Pending Assignment'

@@ -229,7 +229,7 @@ function createMockSupabase(state) {
             };
             return ch;
         },
-        removeChannel() {}
+        removeChannel() { }
     };
 }
 
@@ -249,10 +249,14 @@ function createAdminVmHarness() {
     const guardBlock = extractBlock('// ================= ORDER STATUS RECONCILIATION GUARD =================', '// ================= 2. PRODUCTS LOAD =================');
     const loadDashboardBlock = extractBlock('async function loadDashboard() {', 'function getAdminAssignedHostels() {');
     const loadOrdersBlock = extractBlock('async function loadOrders() {', '// WEB PUSH NOTIFICATION CLIENT ENGINE (RFC 8291)');
+    const foodDrawerHelpersBlock = extractBlock('function populateDrawerFoodDetails(o) {', 'async function openOrderDrawer(orderId) {');
     const deleteBlock = extractBlock('async function deleteOrderPermanently(orderId) {', '// PAYMENT COLLECTION MODE HANDLERS (Cash, UPI, Both)');
     const drawerAndQuickBlock = extractBlock('async function applyDrawerStatusUpdate() {', '// ================= 6. PRODUCT MODAL (ADD / EDIT & PHOTO UPLOAD) =================');
     const forceAndSyncBlock = extractBlock('async function forceLiveDbSync() {', 'const ORDER_POLL_REALTIME_MS');
     const handleRtStatusBlock = extractBlock('function handleRealtimeStatusUpdate(data) {', '// Show Real-Time Toast (Single Toast per Order)');
+    const isFoodDeptBlock = extractBlock('function isOrderFoodDept(o) {', 'let foodProductsCache = [];');
+    const foodActionUiBlock = extractBlock('function normalizeKitchenStatusClient(rawStatus) {', 'function filterFoodOrdersByStatus(status) {');
+    const foodAcceptHandlersBlock = extractBlock('function syncLocalFoodOrderUpdate(orderId, updatedOrder, fallbackFoodStatus = null) {', 'function renderFoodOrdersAdmin(allOrders) {');
 
     // Extract just the WebSocket dispatch body inside handleAdminRealtimeMessage(data)
     const wsHandlerBlock = extractBlock("    if (data.type === 'NEW_ORDER' && data.order) {", "    } else if (data.type === 'CONNECTED') {") + '\n    }';
@@ -322,12 +326,12 @@ function createAdminVmHarness() {
         currentProductRequestSeq: 0,
         isInitialOrderPoll: false,
         reconcileWithRecentStockUpdates: (x) => x,
-        renderAnalyticsCharts: () => {},
-        updateDashboardMetrics: () => {},
-        updatePendingOrdersBadge: () => {},
-        loadClientLockState: () => {},
-        checkFinancialStatus: () => {},
-        renderDashboardHostelCards: () => {},
+        renderAnalyticsCharts: () => { },
+        updateDashboardMetrics: () => { },
+        updatePendingOrdersBadge: () => { },
+        loadClientLockState: () => { },
+        checkFinancialStatus: () => { },
+        renderDashboardHostelCards: () => { },
         isFoodDeptAdmin: () => false,
         // Test-controllable hooks
         _toasts: toasts,
@@ -341,28 +345,31 @@ function createAdminVmHarness() {
         getActiveAdminHostelFilter: () => null,
         formatAdminPaymentDisplay: (pm) => pm || 'Cash',
         getStatusPill: (s) => `<span>${s}</span>`,
-        updateDrawerDispatchCard: () => {},
+        updateDrawerDispatchCard: () => { },
         selectDrawerPaymentMode: (m) => { sandbox.currentDrawerPaymentMode = m; },
         closeOrderDrawer: () => { sandbox.currentDrawerOrderId = null; drawerOpen = false; },
-        updateDailyRevenue: () => {},
-        updateKpiCountersFromCache: () => {},
-        updateDashboardKPIs: () => {},
-        renderAnalyticsCharts: () => {},
-        renderRecentOrdersTable: () => {},
-        renderOrdersTable: () => {},
-        renderFoodOrdersAdmin: () => {},
-        filterOrders: () => {},
-        loadDeliveryEarnings: () => {},
-        updateConnectionStatus: () => {},
-        handleAdminAuthError: () => {},
+        updateDailyRevenue: () => { },
+        updateKpiCountersFromCache: () => { },
+        updateDashboardKPIs: () => { },
+        renderAnalyticsCharts: () => { },
+        renderRecentOrdersTable: () => { },
+        renderOrdersTable: () => { },
+        renderFoodOrdersAdmin: () => { },
+        filterOrders: () => { },
+        loadDeliveryEarnings: () => { },
+        updateConnectionStatus: () => { },
+        handleAdminAuthError: () => { },
+        escapeHtml: (s) => String(s || ''),
+        loadFoodDeptAdmin: async () => { },
+        loadDashboardFoodQueue: async () => { },
         handleRealtimeNewOrder: (o) => { sandbox.ordersCache.unshift(o); },
-        handleRealtimeInventoryUpdate: () => {},
-        handleRealtimeCatalogUpdate: () => {},
-        handleRealtimeOrderClaimed: () => {},
-        handleRealtimeTransferRequested: () => {},
-        handleRealtimeTransferResolved: () => {},
-        handleRealtimeOrderEdited: () => {},
-        handleRealtimeAdvertisementsUpdated: () => {},
+        handleRealtimeInventoryUpdate: () => { },
+        handleRealtimeCatalogUpdate: () => { },
+        handleRealtimeOrderClaimed: () => { },
+        handleRealtimeTransferRequested: () => { },
+        handleRealtimeTransferResolved: () => { },
+        handleRealtimeOrderEdited: () => { },
+        handleRealtimeAdvertisementsUpdated: () => { },
         showToast: (msg, type = 'info') => { toasts.push({ msg, type, at: Date.now() }); },
         fetchWithTimeout: null,
         fetch: null
@@ -371,10 +378,15 @@ function createAdminVmHarness() {
     sandbox.window.confirm = () => true;
 
     const vmCode = [
+        'window.__foodStatusInFlight = new Set();',
         guardBlock,
         'function getOrderSignature(o) { return o ? `${o.status}|${o.payment_status || ""}` : ""; }',
         loadDashboardBlock,
         loadOrdersBlock,
+        isFoodDeptBlock,
+        foodActionUiBlock,
+        foodDrawerHelpersBlock,
+        foodAcceptHandlersBlock,
         deleteBlock,
         drawerAndQuickBlock,
         forceAndSyncBlock,
@@ -382,6 +394,7 @@ function createAdminVmHarness() {
         `function dispatchRealtimeTestEvent(data) { const now = Date.now(); ${wsHandlerBlock} }`,
         'function getOrdersCache() { return ordersCache; }',
         'function setOrdersCache(arr) { ordersCache = arr; }',
+        'function setAdminProfile(p) { currentAdminProfile = p; }',
         'function getStateSnapshot() { return { ordersCache, foodOrdersCache, knownIds: Array.from(knownOrderMap.keys()), currentOrdersRequestSeq, latestOrdersMutationAt, activeOrderMutationsCount, recentlyDeleted: Array.from(recentlyDeletedOrders.keys()) }; }'
     ].join('\n\n');
 
@@ -396,7 +409,7 @@ async function runTests() {
     console.log('======================================================================\n');
 
     const dataDir = path.join(__dirname, '..', 'data');
-    const backupFiles = ['food_orders_meta.json', 'admin_order_notifications.json', 'order_snapshots.json'];
+    const backupFiles = ['food_orders_meta.json', 'admin_order_notifications.json', 'order_snapshots.json', 'hostel_inventory.json'];
     const backups = {};
     for (const f of backupFiles) {
         const p = path.join(dataDir, f);
@@ -759,6 +772,7 @@ async function runTests() {
             assert.strictEqual(peerStorage.some(o => o.id === 'order_vm_2'), false, 'Peer device localStorage must remove deleted order');
 
             // 4E. loadDashboard() stale-flight guard & analytics _t cache-busting check
+            vmEnv.makeEl('dash-low-stock-container', { innerHTML: '' });
             let releaseDashOrders;
             let requestedAnalyticsUrl = '';
             vmEnv.fetchWithTimeout = async (url) => {
@@ -789,13 +803,191 @@ async function runTests() {
             await dashPromise;
             assert.strictEqual(vmEnv.getStateSnapshot().ordersCache.find(o => o.id === 'order_vm_1').status, 'Cancelled', 'Stale loadDashboard response must NOT overwrite newer mutation');
 
-            // 4F. Mirror SHA-256 parity across admin bundles
+            // 4F. Mirror SHA-256 parity across admin & checkout bundles
             const crypto = require('crypto');
             const hashFile = (rel) => crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '..', '..', rel))).digest('hex');
+            assert.strictEqual(hashFile('admin/index.html'), hashFile('client/admin/index.html'));
+            assert.strictEqual(hashFile('admin/index.html'), hashFile('public/admin/index.html'));
             assert.strictEqual(hashFile('admin/js/admin.js'), hashFile('client/admin/js/admin.js'));
             assert.strictEqual(hashFile('admin/js/admin.js'), hashFile('public/admin/js/admin.js'));
+            assert.strictEqual(hashFile('client/js/pages/checkout.js'), hashFile('public/js/pages/checkout.js'));
 
             console.log('✓ 4. Admin frontend enforces DB-first toasts, rollbacks on failure, sequence/timestamp guards, delete tombstones, localStorage sync & multi-device WS sync');
+
+            // ------------------------------------------------------------------
+            // 5. Instructions/Recommendations Persistence Under 42703 + Concurrent Food Save Race + Drawer Accept UI
+            // ------------------------------------------------------------------
+            state.tables.products.push({
+                id: 'prod_momos',
+                name: 'Steam Momos',
+                category: "Quick's Instant Food",
+                price: 70,
+                mrp: 80,
+                in_stock: true,
+                stock_left: 10
+            });
+            await supabaseDb.inventory.setProductStock('GH-12', 'prod_momos', { stock_left: 10, in_stock: true, deleted: false });
+            await foodOrderService.syncFoodMetaFromCloud(true);
+
+            // Simulate concurrent cloud read running mid-write during saveFoodMeta
+            const concurrentFoodMeta = {
+                order_race_instr_1: {
+                    order_id: 'order_race_instr_1',
+                    hostel_id: 'GH-12',
+                    status: 'Pending Cook Acceptance',
+                    food_status: 'Pending Cook Acceptance',
+                    cook_acceptance_status: 'Pending Cook Acceptance',
+                    cook_id: 'cook_bh12',
+                    cook_name: 'Dharshana',
+                    special_instructions: 'Extra spicy, less oil, call when outside room',
+                    instructions: 'Extra spicy, less oil, call when outside room',
+                    recommendations: 'Add green chutney and napkins',
+                    food_items: [{ id: 'prod_momos', name: 'Steam Momos', quantity: 1, price: 70 }],
+                    created_at: new Date().toISOString()
+                }
+            };
+            await Promise.all([
+                foodOrderService.saveFoodMeta(concurrentFoodMeta, ['order_race_instr_1']),
+                foodOrderService.syncFoodMetaFromCloud(true)
+            ]);
+            const reloadedCloudMeta = await foodOrderService.syncFoodMetaFromCloud(true);
+            assert(reloadedCloudMeta.order_race_instr_1, 'Concurrent syncFoodMetaFromCloud MUST NOT wipe saved food order entry!');
+            assert.strictEqual(reloadedCloudMeta.order_race_instr_1.special_instructions, 'Extra spicy, less oil, call when outside room');
+            assert.strictEqual(reloadedCloudMeta.order_race_instr_1.recommendations, 'Add green chutney and napkins');
+
+            // Create SQL order with unmigrated 42703 columns pruned, then clear memory notes/snapshots to simulate cold Lambda
+            await supabaseDb.orders.createOrder({
+                id: 'order_race_instr_1',
+                user_id: 'cust_1',
+                hostel_id: 'GH-12',
+                customer_name: 'Nivas Naidu',
+                customer_phone: '7671836211',
+                delivery_address: '[GH-12] GH12 (Block B), Room 1119',
+                subtotal: 70,
+                delivery_fee: 0,
+                platform_fee: 0,
+                tax: 0,
+                total: 70,
+                payment_method: 'Cash',
+                status: 'Order Placed',
+                is_food_order: true,
+                food_status: 'Pending Cook Acceptance',
+                cook_acceptance_status: 'Pending Cook Acceptance',
+                cook_id: 'cook_bh12',
+                cook_name: 'Dharshana',
+                special_instructions: 'Extra spicy, less oil, call when outside room',
+                recommendations: 'Add green chutney and napkins',
+                items: [{ product_id: 'prod_momos', name: 'Steam Momos', quantity: 1, price: 70 }]
+            }, [{ product_id: 'prod_momos', name: 'Steam Momos', quantity: 1, price: 70 }]);
+            await supabaseDb.orders.updateStatus('order_race_instr_1', 'Order Placed', {
+                is_food_order: true,
+                food_status: 'Pending Cook Acceptance',
+                cook_id: 'cook_bh12',
+                cook_name: 'Dharshana'
+            });
+
+            // Simulate cold serverless container + verify notes STILL return via admin/all and admin/detail
+            supabaseDb.orders._memoryOrderNotes = null;
+            supabaseDb.orders._memoryOrderSnapshots = null;
+            const detailRes = await makeRequest(port, 'GET', '/api/orders/admin/detail/order_race_instr_1', null, ownerToken);
+            assert.strictEqual(detailRes.status, 200);
+            assert.strictEqual(detailRes.data.order.special_instructions, 'Extra spicy, less oil, call when outside room', 'Order Detail must preserve exact special_instructions');
+            assert.strictEqual(detailRes.data.order.recommendations, 'Add green chutney and napkins', 'Order Detail must preserve exact recommendations');
+
+            const allRes = await makeRequest(port, 'GET', '/api/orders/admin/all?force=true&_t=' + Date.now(), null, ownerToken);
+            const loadedRaceOrder = allRes.data.orders.find(o => o.id === 'order_race_instr_1');
+            assert(loadedRaceOrder, 'Admin all orders must contain order_race_instr_1');
+            assert.strictEqual(loadedRaceOrder.special_instructions, 'Extra spicy, less oil, call when outside room');
+            assert.strictEqual(loadedRaceOrder.recommendations, 'Add green chutney and napkins');
+            assert.strictEqual(loadedRaceOrder.is_food_order, true);
+
+            // Clean up order_notes_registry via DELETE and confirm purge
+            const delNotesOrder = await makeRequest(port, 'DELETE', '/api/orders/order_race_instr_1', null, ownerToken);
+            assert.strictEqual(delNotesOrder.status, 200);
+            const notesAfterDel = await supabaseDb.orders.loadOrderNotesCloud(true);
+            assert.strictEqual(notesAfterDel.order_race_instr_1, undefined, 'Deleting order must clean up order_notes_registry');
+
+            // Verify Admin Drawer HTML & VM Cook Acceptance Button + Instruction Display
+            const adminHtml = fs.readFileSync(path.join(__dirname, '..', '..', 'admin', 'index.html'), 'utf8');
+            assert(adminHtml.includes('id="drawer-food-actions"'), 'admin/index.html must include drawer-food-actions container');
+            assert(adminHtml.includes('id="drawer-general-instructions-box"'), 'admin/index.html must include drawer-general-instructions-box');
+
+            const drawerVm = createAdminVmHarness();
+            drawerVm.makeEl('drawer-food-details-box', { classes: ['hidden'] });
+            drawerVm.makeEl('drawer-general-instructions-box', { classes: ['hidden'] });
+            drawerVm.makeEl('drawer-general-instructions-text', {});
+            drawerVm.makeEl('drawer-food-cook', {});
+            drawerVm.makeEl('drawer-food-acceptance', {});
+            drawerVm.makeEl('drawer-food-status', {});
+            drawerVm.makeEl('drawer-food-instructions', {});
+            drawerVm.makeEl('drawer-food-recommendations', {});
+            drawerVm.makeEl('drawer-food-rejection', { classes: ['hidden'] });
+            drawerVm.makeEl('drawer-food-actions', {});
+            drawerVm.makeEl('drawer-status-select', { value: 'Order Placed' });
+
+            const foodDrawerOrder = {
+                id: 'order_ui_cook_1',
+                status: 'Order Placed',
+                is_food_order: true,
+                food_status: 'Pending Cook Acceptance',
+                cook_acceptance_status: 'Pending Cook Acceptance',
+                cook_id: 'cook_dharshana',
+                cook_name: 'Dharshana',
+                special_instructions: 'No onion, extra spicy',
+                recommendations: 'Add tissues'
+            };
+            drawerVm.setOrdersCache([foodDrawerOrder]);
+            drawerVm.currentDrawerOrderId = 'order_ui_cook_1';
+
+            // Assigned cook or owner sees Accept Order & Reject Order + instructions
+            drawerVm.setAdminProfile({ id: 'cook_dharshana', roles: ['cook', 'food_department'], is_owner: false });
+            drawerVm.isPlatformOwner = () => false;
+            drawerVm.populateDrawerFoodDetails(foodDrawerOrder);
+            assert.strictEqual(drawerVm._domElements.get('drawer-food-instructions').textContent, 'No onion, extra spicy');
+            assert.strictEqual(drawerVm._domElements.get('drawer-food-recommendations').textContent, 'Add tissues');
+            const cookActionsHtml = drawerVm._domElements.get('drawer-food-actions').innerHTML;
+            assert(cookActionsHtml.includes('handleAdminFoodAccept(') && cookActionsHtml.includes('Accept Order'), 'Drawer must render Accept Order button for assigned cook');
+            assert(cookActionsHtml.includes('rejectFoodOrderAdmin(') && cookActionsHtml.includes('Reject Order'), 'Drawer must render Reject Order button');
+
+            // Unrelated cook does NOT see Accept/Reject buttons
+            drawerVm.setAdminProfile({ id: 'cook_unrelated', roles: ['cook', 'food_department'], is_owner: false });
+            drawerVm.populateDrawerFoodDetails(foodDrawerOrder);
+            const unrelatedHtml = drawerVm._domElements.get('drawer-food-actions').innerHTML;
+            assert(!unrelatedHtml.includes('handleAdminFoodAccept('), 'Unrelated cook MUST NOT see Accept button');
+
+            // Owner clicking handleAdminFoodAccept transitions drawer & cache cleanly to Accepted by Cook
+            drawerVm.setAdminProfile({ id: 'owner_1', roles: ['owner'], is_owner: true });
+            drawerVm.isPlatformOwner = () => true;
+            drawerVm.populateDrawerFoodDetails(foodDrawerOrder);
+            let acceptedEndpointHit = '';
+            drawerVm.fetch = async (url) => {
+                acceptedEndpointHit = String(url);
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        success: true,
+                        order: { ...foodDrawerOrder, food_status: 'Accepted by Cook', cook_acceptance_status: 'Accepted by Cook', main_order_status: 'Order Confirmed' }
+                    })
+                };
+            };
+            await drawerVm.handleAdminFoodAccept('order_ui_cook_1');
+            assert.strictEqual(acceptedEndpointHit, '/api/food/orders/order_ui_cook_1/accept');
+            assert.strictEqual(drawerVm._domElements.get('drawer-food-acceptance').textContent, 'Accepted by Cook');
+            assert(drawerVm._domElements.get('drawer-food-actions').innerHTML.includes('Start Prep'), 'After acceptance, drawer must show Start Prep');
+
+            // Non-food order with instructions shows drawer-general-instructions-box cleanly
+            drawerVm.populateDrawerFoodDetails({
+                id: 'order_reg_note_1',
+                is_food_order: false,
+                delivery_address: 'GH12 Room 101',
+                items: [{ name: 'Lays', category: 'Snacks & Beverages', quantity: 1 }],
+                special_instructions: 'Call when outside door'
+            });
+            assert.strictEqual(drawerVm._domElements.get('drawer-general-instructions-box').classList.contains('hidden'), false);
+            assert.strictEqual(drawerVm._domElements.get('drawer-general-instructions-text').textContent, 'Call when outside door');
+
+            console.log('✓ 5. Concurrent food registry save race fixed, cloud notes persist across cold restarts/42703 pruning, and Admin drawer renders instructions + Accept/Reject buttons cleanly');
             console.log('\n🎉 ALL ORDER SYNC & DELETE PERSISTENCE VERIFICATION TESTS PASSED!');
         } finally {
             await new Promise(resolve => server.close(resolve));

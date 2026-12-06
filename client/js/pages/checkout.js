@@ -36,7 +36,10 @@ function isQuickInstantFoodProduct(p) {
         return false;
     }
 
-    // Direct Category Match for Quick's Instant Food kitchen department
+    // Direct Category / Flag / Tag Match for Quick's Instant Food kitchen department
+    if (Boolean(p.is_food_product) || Boolean(p.is_cooked)) return true;
+    const tags = (p.tags || '').toLowerCase();
+    if (tags.includes("quick's instant food") || tags.includes('quicks instant food') || tags.includes('kitchen_food')) return true;
     if (cat === "quick's instant food" || cat === "quicks instant food") return true;
     if (cat === 'instant food' && cat !== 'snacks & beverages' && cat !== 'grocery') return true;
     if (sub === "quick's instant food" || sub === "quicks instant food" || sub === 'kitchen food') return true;

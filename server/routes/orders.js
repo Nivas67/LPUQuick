@@ -15,6 +15,32 @@ const financialEngine = require('../utils/financialEngine');
 const foodOrderService = require('../services/foodOrderService');
 const { resolveRequestActor, isOwnerMatch } = require('../services/customerAuth');
 
+function resolveOrderTextNotes(order = {}, meta = null, notesMap = null, snap = null) {
+    const id = order?.id || order?.order_id || '';
+    const altId = id ? (id.startsWith('order_') ? id.replace(/^order_/, '') : `order_${id}`) : '';
+    const noteRec = (notesMap && (notesMap[id] || (altId && notesMap[altId]))) || null;
+
+    const special_instructions = [
+        order?.special_instructions,
+        order?.instructions,
+        meta?.special_instructions,
+        meta?.instructions,
+        noteRec?.special_instructions,
+        snap?.special_instructions
+    ].find(v => typeof v === 'string' && v.trim() !== '') || '';
+
+    const recommendations = [
+        order?.recommendations,
+        order?.customer_recommendations,
+        meta?.recommendations,
+        meta?.customer_recommendations,
+        noteRec?.recommendations,
+        snap?.recommendations
+    ].find(v => typeof v === 'string' && v.trim() !== '') || '';
+
+    return { special_instructions, recommendations };
+}
+
 function normalizeHostelId(input) {
     if (!input || input === 'all' || input === 'ALL') return null;
     const str = String(input).trim().toUpperCase();
@@ -466,7 +492,10 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
             }
 
             const foodOrderService = require('../services/foodOrderService');
-            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+            const [foodMeta, orderNotes] = await Promise.all([
+                foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
+                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+            ]);
 
             // Food Orders Batch Detection from order_items (uses lightweight 5-min cached food product index)
             const foodOrdersMap = new Map();
@@ -518,7 +547,7 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                 const meta = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
                 const dbFoodItems = foodOrdersMap.get(order.id) || [];
                 const hasGenuineFoodMeta = Boolean(meta && Array.isArray(meta.food_items) && meta.food_items.length > 0);
-                const isFood = Boolean(hasGenuineFoodMeta || dbFoodItems.length > 0 || (order.is_food_order === true && order.delivery_address && order.delivery_address.toLowerCase().includes("quick's instant food")));
+                const isFood = Boolean(hasGenuineFoodMeta || dbFoodItems.length > 0 || order.is_food_order === true);
                 const resolvedFoodItems = hasGenuineFoodMeta ? meta.food_items : dbFoodItems;
                 const itemSummary = resolvedFoodItems.length > 0
                     ? resolvedFoodItems.map(i => `${i.name} (x${i.quantity})`).join(', ')
@@ -527,16 +556,7 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
                 const snap = orderSnapshots[order.id] || null;
                 const isTakeaway = snap?.order_mode === 'TAKEAWAY' || /\[takeaway\]/i.test(order.delivery_address || '');
 
-                const resolvedInstructions = (typeof order.special_instructions === 'string' && order.special_instructions !== '')
-                    ? order.special_instructions
-                    : ((typeof meta?.special_instructions === 'string' && meta.special_instructions !== '')
-                        ? meta.special_instructions
-                        : (typeof meta?.instructions === 'string' ? meta.instructions : (snap?.special_instructions || '')));
-                const resolvedRecommendations = (typeof order.recommendations === 'string' && order.recommendations !== '')
-                    ? order.recommendations
-                    : ((typeof meta?.recommendations === 'string' && meta.recommendations !== '')
-                        ? meta.recommendations
-                        : (typeof meta?.customer_recommendations === 'string' ? meta.customer_recommendations : (snap?.recommendations || '')));
+                const { special_instructions: resolvedInstructions, recommendations: resolvedRecommendations } = resolveOrderTextNotes(order, meta, orderNotes, snap);
                 const resolvedFoodStatus = order.food_status || meta?.food_status || meta?.status || (isFood ? foodOrderService.normalizeFoodStatus(order.status) : null);
 
                 return {
@@ -944,25 +964,22 @@ router.get('/admin/detail/:orderId', requireAdmin, requireRole('owner', 'store_m
         }));
 
         let foodMetaRecord = null;
+        let orderNotes = {};
         try {
-            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+            const [foodMeta, notes] = await Promise.all([
+                foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
+                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+            ]);
             foodMetaRecord = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
+            orderNotes = notes || {};
         } catch (e) {}
+        const snap = typeof supabaseDb.orders.getOrderSnapshot === 'function' ? supabaseDb.orders.getOrderSnapshot(order.id) : null;
         const isFoodOrder = Boolean(
             (foodMetaRecord && Array.isArray(foodMetaRecord.food_items) && foodMetaRecord.food_items.length > 0) ||
             order.is_food_order === true ||
             enrichedItems.some(it => foodOrderService.isFoodProduct(it))
         );
-        const resolvedInstructions = (typeof order.special_instructions === 'string' && order.special_instructions !== '')
-            ? order.special_instructions
-            : ((typeof foodMetaRecord?.special_instructions === 'string' && foodMetaRecord.special_instructions !== '')
-                ? foodMetaRecord.special_instructions
-                : (typeof foodMetaRecord?.instructions === 'string' ? foodMetaRecord.instructions : ''));
-        const resolvedRecommendations = (typeof order.recommendations === 'string' && order.recommendations !== '')
-            ? order.recommendations
-            : ((typeof foodMetaRecord?.recommendations === 'string' && foodMetaRecord.recommendations !== '')
-                ? foodMetaRecord.recommendations
-                : (typeof foodMetaRecord?.customer_recommendations === 'string' ? foodMetaRecord.customer_recommendations : ''));
+        const { special_instructions: resolvedInstructions, recommendations: resolvedRecommendations } = resolveOrderTextNotes(order, foodMetaRecord, orderNotes, snap);
 
         res.json({
             order: {
@@ -2581,7 +2598,10 @@ router.get('/', requireAdmin, requireRole('owner', 'store_manager', 'delivery_pe
     try {
         const orders = await supabaseDb.orders.getAllOrders();
         const foodOrderService = require('../services/foodOrderService');
-        const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+        const [foodMeta, orderNotes] = await Promise.all([
+            foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
+            (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+        ]);
         const cookOnly = isCookOnlyOrdersCaller(req.admin);
         const scopedOrders = (orders || []).filter(o => {
             if (!canAdminAccessOrder(req.admin, o)) return false;
@@ -2593,13 +2613,14 @@ router.get('/', requireAdmin, requireRole('owner', 'store_manager', 'delivery_pe
             const items = Array.isArray(o.items) ? o.items : [];
             const hasFoodItem = items.some(it => foodOrderService.isFoodProduct(it));
             const hasGenuineFoodMeta = Boolean(meta && Array.isArray(meta.food_items) && meta.food_items.length > 0);
-            const isFood = Boolean(hasGenuineFoodMeta || hasFoodItem || (o.is_food_order === true && o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));
+            const isFood = Boolean(hasGenuineFoodMeta || hasFoodItem || o.is_food_order === true);
+            const { special_instructions: resolvedInstr, recommendations: resolvedRec } = resolveOrderTextNotes(o, meta, orderNotes);
             return {
                 ...o,
                 is_food_order: isFood,
-                special_instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
-                instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
-                recommendations: o.recommendations || meta?.recommendations || meta?.customer_recommendations || '',
+                special_instructions: resolvedInstr,
+                instructions: resolvedInstr,
+                recommendations: resolvedRec,
                 estimated_delivery_mins: isFood ? (Number(o.prep_time_minutes || meta?.prep_time_minutes) || 11) : 5,
                 cook_name: o.cook_name || meta?.cook_name || null,
                 cook_id: o.cook_id || meta?.cook_id || null,
@@ -2678,18 +2699,18 @@ router.get('/detail/:orderId', async (req, res) => {
         }
 
         let meta = null;
+        let orderNotes = {};
         try {
-            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+            const [foodMeta, notes] = await Promise.all([
+                foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
+                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+            ]);
             meta = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
+            orderNotes = notes || {};
         } catch (e) {}
         const hasFoodMeta = Boolean(meta && Array.isArray(meta.food_items) && meta.food_items.length > 0);
         const isFood = Boolean(hasFoodMeta || order.is_food_order === true || (order.items || []).some(it => foodOrderService.isFoodProduct(it)));
-        const resolvedInstr = (typeof order.special_instructions === 'string' && order.special_instructions !== '')
-            ? order.special_instructions
-            : (meta?.special_instructions || meta?.instructions || '');
-        const resolvedRec = (typeof order.recommendations === 'string' && order.recommendations !== '')
-            ? order.recommendations
-            : (meta?.recommendations || meta?.customer_recommendations || '');
+        const { special_instructions: resolvedInstr, recommendations: resolvedRec } = resolveOrderTextNotes(order, meta, orderNotes);
 
         res.json({
             ...order,
@@ -2744,17 +2765,21 @@ router.get('/:userId', async (req, res) => {
         }
         const uniqueOrders = Array.from(uniqueMap.values());
         const foodOrderService = require('../services/foodOrderService');
-        const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+        const [foodMeta, orderNotes] = await Promise.all([
+            foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
+            (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+        ]);
         const enrichOrder = o => {
             const meta = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
             const hasFoodItems = Boolean(meta && Array.isArray(meta.food_items) && meta.food_items.length > 0);
-            const isFood = Boolean(hasFoodItems || o.is_food_order === true || (o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));
+            const isFood = Boolean(hasFoodItems || o.is_food_order === true);
+            const { special_instructions: resolvedInstr, recommendations: resolvedRec } = resolveOrderTextNotes(o, meta, orderNotes);
             return {
                 ...o,
                 is_food_order: isFood,
-                special_instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
-                instructions: o.special_instructions || meta?.special_instructions || meta?.instructions || '',
-                recommendations: o.recommendations || meta?.recommendations || meta?.customer_recommendations || '',
+                special_instructions: resolvedInstr,
+                instructions: resolvedInstr,
+                recommendations: resolvedRec,
                 food_status: o.food_status || meta?.food_status || meta?.status || null,
                 cook_acceptance_status: o.cook_acceptance_status || meta?.cook_acceptance_status || null,
                 cook_name: o.cook_name || meta?.cook_name || null,
@@ -2804,16 +2829,20 @@ router.get('/:userId/active', async (req, res) => {
             if (fullOrder) {
                 const meta = fullOrder.delivery_assignment || supabaseDb.orders.parseDeliveryMeta(fullOrder.rider_name);
                 const foodOrderService = require('../services/foodOrderService');
-                const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+                const [foodMeta, orderNotes] = await Promise.all([
+                    foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
+                    (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+                ]);
                 const fm = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
                 const hasFoodItems = Boolean(fm && Array.isArray(fm.food_items) && fm.food_items.length > 0);
                 const isFood = Boolean(hasFoodItems || fullOrder.is_food_order === true || (fullOrder.delivery_address && fullOrder.delivery_address.toLowerCase().includes("quick's instant food")));
+                const { special_instructions: resolvedInstr, recommendations: resolvedRec } = resolveOrderTextNotes(fullOrder, fm, orderNotes);
                 return {
                     ...fullOrder,
                     is_food_order: isFood,
-                    special_instructions: fullOrder.special_instructions || fm?.special_instructions || fm?.instructions || '',
-                    instructions: fullOrder.special_instructions || fm?.special_instructions || fm?.instructions || '',
-                    recommendations: fullOrder.recommendations || fm?.recommendations || fm?.customer_recommendations || '',
+                    special_instructions: resolvedInstr,
+                    instructions: resolvedInstr,
+                    recommendations: resolvedRec,
                     food_status: fullOrder.food_status || fm?.food_status || fm?.status || null,
                     cook_acceptance_status: fullOrder.cook_acceptance_status || fm?.cook_acceptance_status || null,
                     cook_name: fullOrder.cook_name || fm?.cook_name || null,
@@ -2826,7 +2855,10 @@ router.get('/:userId/active', async (req, res) => {
             }
             const meta = supabaseDb.orders.parseDeliveryMeta(o.rider_name);
             const foodOrderService = require('../services/foodOrderService');
-            const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
+            const [foodMeta, orderNotes] = await Promise.all([
+                foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
+                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+            ]);
             const hasFoodItems = Boolean(foodMeta && foodMeta[o.id] && Array.isArray(foodMeta[o.id].food_items) && foodMeta[o.id].food_items.length > 0);
             const isFood = Boolean(hasFoodItems || (o.is_food_order === true && o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));
             return {

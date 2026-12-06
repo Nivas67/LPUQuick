@@ -2365,6 +2365,15 @@ const supabaseDb = {
 
                 try {
                     this.saveOrderSnapshot(orderId, itemSnapshots, cleanHostel, orderPayload);
+                    if (
+                        (typeof orderPayload?.special_instructions === 'string' && orderPayload.special_instructions.trim() !== '') ||
+                        (typeof orderPayload?.recommendations === 'string' && orderPayload.recommendations.trim() !== '')
+                    ) {
+                        await this.saveOrderNotesCloud(orderId, {
+                            special_instructions: orderPayload.special_instructions || '',
+                            recommendations: orderPayload.recommendations || ''
+                        });
+                    }
                 } catch (snapErr) {
                     console.warn('[Order Snapshot Save Warning]:', snapErr.message);
                 }
@@ -2465,6 +2474,125 @@ const supabaseDb = {
 
         getOrderSnapshot(orderId) {
             return this.getAllOrderSnapshots()[orderId] || null;
+        },
+
+        _memoryOrderNotes: null,
+        _memoryOrderNotesSyncAt: 0,
+
+        async loadOrderNotesCloud(force = false) {
+            if (!force && this._memoryOrderNotes && (Date.now() - this._memoryOrderNotesSyncAt < 3000)) {
+                return this._memoryOrderNotes;
+            }
+            const supabase = getSupabaseClient();
+            if (!supabase) return this._memoryOrderNotes || {};
+            try {
+                const { data, error } = await supabase
+                    .from('app_availability')
+                    .select('message')
+                    .eq('id', 'order_notes_registry')
+                    .maybeSingle();
+                if (!error && data && data.message) {
+                    const parsed = JSON.parse(data.message);
+                    if (parsed && typeof parsed === 'object') {
+                        this._memoryOrderNotes = parsed;
+                        this._memoryOrderNotesSyncAt = Date.now();
+                        return this._memoryOrderNotes;
+                    }
+                }
+            } catch (e) {
+                console.warn('[Order Notes Cloud Read Note]:', e.message);
+            }
+            return this._memoryOrderNotes || {};
+        },
+
+        async saveOrderNotesCloud(orderId, notes = {}) {
+            if (!orderId) return;
+            const instr = typeof notes.special_instructions === 'string'
+                ? notes.special_instructions
+                : (typeof notes.instructions === 'string' ? notes.instructions : '');
+            const rec = typeof notes.recommendations === 'string'
+                ? notes.recommendations
+                : (typeof notes.customer_recommendations === 'string' ? notes.customer_recommendations : '');
+            if (!instr.trim() && !rec.trim()) return;
+
+            const entry = {
+                special_instructions: instr,
+                recommendations: rec,
+                updated_at: new Date().toISOString()
+            };
+            this._memoryOrderNotes = { ...(this._memoryOrderNotes || {}), [orderId]: entry };
+            this._memoryOrderNotesSyncAt = Date.now();
+
+            const supabase = getSupabaseClient();
+            if (!supabase) return;
+            try {
+                const { data: row } = await supabase
+                    .from('app_availability')
+                    .select('message')
+                    .eq('id', 'order_notes_registry')
+                    .maybeSingle();
+                let merged = {};
+                if (row && row.message) {
+                    try { merged = JSON.parse(row.message) || {}; } catch (e) { merged = {}; }
+                }
+                merged[orderId] = entry;
+                const keys = Object.keys(merged);
+                if (keys.length > 250) {
+                    keys.sort((a, b) => String(merged[a]?.updated_at || '').localeCompare(String(merged[b]?.updated_at || '')));
+                    for (const dropKey of keys.slice(0, keys.length - 250)) {
+                        delete merged[dropKey];
+                    }
+                }
+                const nowIso = new Date().toISOString();
+                if (row) {
+                    await supabase.from('app_availability').update({ message: JSON.stringify(merged), updated_at: nowIso }).eq('id', 'order_notes_registry');
+                } else {
+                    await supabase.from('app_availability').insert([{
+                        id: 'order_notes_registry',
+                        is_locked: false,
+                        lock_type: 'NONE',
+                        message: JSON.stringify(merged),
+                        updated_at: nowIso
+                    }]);
+                }
+                this._memoryOrderNotes = merged;
+                this._memoryOrderNotesSyncAt = Date.now();
+            } catch (e) {
+                console.warn('[Order Notes Cloud Save Note]:', e.message);
+            }
+        },
+
+        async deleteOrderNotesCloud(candidateIds = []) {
+            const ids = Array.isArray(candidateIds) ? candidateIds.filter(Boolean) : [candidateIds].filter(Boolean);
+            if (ids.length === 0) return;
+            if (this._memoryOrderNotes) {
+                for (const cid of ids) delete this._memoryOrderNotes[cid];
+            }
+            const supabase = getSupabaseClient();
+            if (!supabase) return;
+            try {
+                const { data: row } = await supabase
+                    .from('app_availability')
+                    .select('message')
+                    .eq('id', 'order_notes_registry')
+                    .maybeSingle();
+                if (!row || !row.message) return;
+                const parsed = JSON.parse(row.message) || {};
+                let changed = false;
+                for (const cid of ids) {
+                    if (parsed[cid] !== undefined) {
+                        delete parsed[cid];
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    await supabase.from('app_availability').update({ message: JSON.stringify(parsed), updated_at: new Date().toISOString() }).eq('id', 'order_notes_registry');
+                    this._memoryOrderNotes = parsed;
+                    this._memoryOrderNotesSyncAt = Date.now();
+                }
+            } catch (e) {
+                console.warn('[Order Notes Cloud Delete Note]:', e.message);
+            }
         },
 
         _restockedOrdersSet: new Set(),
@@ -3661,7 +3789,10 @@ const supabaseDb = {
                 }
             } catch (e) { }
 
-            // 6. Clean up snapshots
+            // 6. Clean up snapshots & cloud order notes registry
+            try {
+                await this.deleteOrderNotesCloud(candidateIds);
+            } catch (e) { }
             try {
                 for (const cid of candidateIds) {
                     if (this._memoryOrderSnapshots && this._memoryOrderSnapshots[cid]) {

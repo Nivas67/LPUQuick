@@ -77,6 +77,8 @@ let _cachedConfig = null;
 let _lastConfigSync = 0;
 let _cachedFoodMeta = null;
 let _lastMetaSync = 0;
+let _activeMetaWrites = 0;
+let _inFlightMetaSync = null;
 let _cachedCookAvailability = null;
 let _lastCookAvailSync = 0;
 
@@ -486,60 +488,81 @@ async function syncFoodMetaFromCloud(force = false) {
     if (!force && _cachedFoodMeta && (Date.now() - _lastMetaSync < 6000)) {
         return _cachedFoodMeta;
     }
-    try {
-        const supabase = getSupabaseClient();
-        if (supabase) {
-            const { data, error } = await supabase
-                .from('app_availability')
-                .select('message, updated_at')
-                .eq('id', 'food_orders_registry')
-                .maybeSingle();
+    if (_inFlightMetaSync && _activeMetaWrites === 0) {
+        return _inFlightMetaSync;
+    }
+    const runSync = async () => {
+        try {
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                const { data, error } = await supabase
+                    .from('app_availability')
+                    .select('message, updated_at')
+                    .eq('id', 'food_orders_registry')
+                    .maybeSingle();
 
-            if (!error) {
-                if (data && data.message) {
-                    const parsed = JSON.parse(data.message);
-                    if (parsed && typeof parsed === 'object') {
-                        // Cloud registry is authoritative when Supabase responds cleanly (never re-seed deleted rows from disk)
-                        _cachedFoodMeta = { ...parsed };
+                if (!error) {
+                    if (data && data.message) {
+                        const parsed = JSON.parse(data.message);
+                        if (parsed && typeof parsed === 'object') {
+                            // Never let a read in-flight during a local write clobber uncommitted order keys
+                            if (_activeMetaWrites === 0) {
+                                _cachedFoodMeta = { ...parsed };
+                            }
+                            _lastMetaSync = Date.now();
+                            return { ...parsed };
+                        }
+                    } else if (data === null) {
+                        const diskSeed = { ...(loadFoodMeta() || {}) };
+                        if (_activeMetaWrites === 0) {
+                            _cachedFoodMeta = diskSeed;
+                        }
                         _lastMetaSync = Date.now();
-                        return _cachedFoodMeta;
+                        return diskSeed;
                     }
-                } else if (data === null) {
-                    const diskSeed = { ...(loadFoodMeta() || {}) };
-                    _cachedFoodMeta = diskSeed;
-                    _lastMetaSync = Date.now();
-                    return _cachedFoodMeta;
                 }
             }
+        } catch (e) {
+            console.warn('[Food Meta Cloud Sync Note]:', e.message);
         }
-    } catch (e) {
-        console.warn('[Food Meta Cloud Sync Note]:', e.message);
-    }
-    const baseMeta = { ...(loadFoodMeta() || {}) };
-    _cachedFoodMeta = baseMeta;
-    _lastMetaSync = Date.now();
-    return _cachedFoodMeta;
+        const baseMeta = { ...(loadFoodMeta() || {}) };
+        if (_activeMetaWrites === 0) {
+            _cachedFoodMeta = baseMeta;
+        }
+        _lastMetaSync = Date.now();
+        return baseMeta;
+    };
+
+    const p = runSync().finally(() => {
+        if (_inFlightMetaSync === p) _inFlightMetaSync = null;
+    });
+    _inFlightMetaSync = p;
+    return p;
 }
 
 async function saveFoodMeta(meta, touchedOrderKeys = null) {
-    _cachedFoodMeta = meta || {};
+    // Capture caller's exact snapshot BEFORE awaiting Supabase so concurrent reads never wipe touched keys
+    const localMetaSnapshot = (meta && typeof meta === 'object') ? { ...meta } : {};
+    _cachedFoodMeta = localMetaSnapshot;
     _lastMetaSync = Date.now();
 
     if (!process.env.VERCEL) {
         try {
             if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-            fs.writeFileSync(META_FILE, JSON.stringify(_cachedFoodMeta, null, 2), 'utf8');
+            fs.writeFileSync(META_FILE, JSON.stringify(localMetaSnapshot, null, 2), 'utf8');
         } catch (e) {}
     } else {
         try {
-            fs.writeFileSync(TMP_META_FILE, JSON.stringify(_cachedFoodMeta, null, 2), 'utf8');
+            fs.writeFileSync(TMP_META_FILE, JSON.stringify(localMetaSnapshot, null, 2), 'utf8');
         } catch (e) {}
     }
 
+    _activeMetaWrites++;
     try {
         const supabase = getSupabaseClient();
         if (supabase) {
-            const MAX_RETRIES = 3;
+            const MAX_RETRIES = 5;
+            let savedToCloud = false;
             for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
                 const { data: row, error: readErr } = await supabase
                     .from('app_availability')
@@ -556,8 +579,8 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
 
                 if (Array.isArray(touchedOrderKeys) && touchedOrderKeys.length > 0) {
                     for (const k of touchedOrderKeys) {
-                        if (_cachedFoodMeta[k] !== undefined) {
-                            merged[k] = _cachedFoodMeta[k];
+                        if (localMetaSnapshot[k] !== undefined) {
+                            merged[k] = localMetaSnapshot[k];
                         } else {
                             delete merged[k];
                             const targetCanon = canonicalOrderKey(k);
@@ -569,7 +592,7 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
                         }
                     }
                 } else {
-                    merged = { ..._cachedFoodMeta };
+                    merged = { ...localMetaSnapshot };
                 }
 
                 const nowIso = new Date().toISOString();
@@ -578,10 +601,15 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
                         .from('app_availability')
                         .update({ message: JSON.stringify(merged), updated_at: nowIso })
                         .eq('id', 'food_orders_registry');
-                    if (row.updated_at) query = query.eq('updated_at', row.updated_at);
+                    // Use CAS on updated_at for first attempts, and force final merge on last retry so metadata is never lost
+                    if (row.updated_at && attempt < MAX_RETRIES - 1) {
+                        query = query.eq('updated_at', row.updated_at);
+                    }
                     const { data: updated, error: updErr } = await query.select('id').maybeSingle();
                     if (!updErr && updated) {
                         _cachedFoodMeta = merged;
+                        _lastMetaSync = Date.now();
+                        savedToCloud = true;
                         break;
                     }
                 } else {
@@ -594,14 +622,21 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
                     }]);
                     if (!insErr) {
                         _cachedFoodMeta = merged;
+                        _lastMetaSync = Date.now();
+                        savedToCloud = true;
                         break;
                     }
                 }
-                await new Promise(r => setTimeout(r, 15 + Math.floor(Math.random() * 20)));
+                await new Promise(r => setTimeout(r, 15 + Math.floor(Math.random() * 25)));
+            }
+            if (!savedToCloud) {
+                console.warn('[Food Meta Cloud Save Warning]: Failed to commit touched keys to cloud after retries:', touchedOrderKeys);
             }
         }
     } catch (e) {
         console.warn('[Food Meta Cloud Save Note]:', e.message);
+    } finally {
+        _activeMetaWrites = Math.max(0, _activeMetaWrites - 1);
     }
 }
 

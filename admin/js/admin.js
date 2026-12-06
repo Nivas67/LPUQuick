@@ -4163,7 +4163,7 @@ function filterOrders() {
                     ` : ''}
                 </div>
                 ${isFoodOrder ? `
-                <div class="mt-1 space-y-0.5 text-[10px] font-sans font-normal">
+                <div class="mt-1 space-y-1 text-[10px] font-sans font-normal">
                     <div class="text-amber-900 font-bold flex items-center gap-1 flex-wrap">
                         <span>👨‍🍳 ${escapeHtml(o.cook_name || 'Pending Assignment')}</span>
                         <span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 border border-indigo-200 text-[9px] font-extrabold">${escapeHtml(o.cook_acceptance_status || o.food_status || 'Pending Cook Acceptance')}</span>
@@ -4172,8 +4172,9 @@ function filterOrders() {
                         📝 ${(o.special_instructions || o.instructions || '').trim() ? escapeHtml(o.special_instructions || o.instructions) : 'No special instructions'}
                     </p>
                     ${(o.recommendations || '').trim() ? `<p class="whitespace-normal break-words text-sky-900 font-semibold">💬 ${escapeHtml(o.recommendations)}</p>` : ''}
+                    ${(!isDone && typeof getFoodValidActionsHtml === 'function') ? `<div class="pt-1 flex items-center gap-1.5 flex-wrap" onclick="event.stopPropagation()">${getFoodValidActionsHtml({ ...o, order_id: o.id }, true)}</div>` : ''}
                 </div>
-                ` : ''}
+                ` : `${(o.special_instructions || o.instructions || '').trim() ? `<p class="mt-1 text-[10px] font-sans font-semibold text-amber-900 whitespace-normal break-words">📝 ${escapeHtml(o.special_instructions || o.instructions)}</p>` : ''}`}
             </td>
             <td class="p-4">
                 <p class="font-semibold text-[#181c1f]">${escapeHtml(displayName)}</p>
@@ -4219,15 +4220,28 @@ function viewCurrentDrawerCustomerHistory() {
 
 function populateDrawerFoodDetails(o) {
     const fdBox = document.getElementById('drawer-food-details-box');
-    if (!fdBox) return;
+    const genBox = document.getElementById('drawer-general-instructions-box');
+    const genText = document.getElementById('drawer-general-instructions-text');
+    const rawInstr = o ? (o.special_instructions || o.instructions || '') : '';
+    const rawRec = o ? (o.recommendations || o.customer_recommendations || '') : '';
+
     if (!o || !isOrderFoodDept(o)) {
-        fdBox.classList.add('hidden');
+        if (fdBox) fdBox.classList.add('hidden');
+        if (genBox && genText) {
+            if (String(rawInstr).trim()) {
+                genText.textContent = rawInstr;
+                genBox.classList.remove('hidden');
+            } else {
+                genBox.classList.add('hidden');
+            }
+        }
         return;
     }
+
+    if (genBox) genBox.classList.add('hidden');
+    if (!fdBox) return;
     fdBox.classList.remove('hidden');
     const setFd = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    const rawInstr = o.special_instructions || o.instructions || '';
-    const rawRec = o.recommendations || o.customer_recommendations || '';
     setFd('drawer-food-cook', o.cook_name || 'Pending Assignment');
     setFd('drawer-food-acceptance', o.cook_acceptance_status || o.food_status || 'Pending Cook Acceptance');
     setFd('drawer-food-status', o.food_status || o.status || 'Pending Cook Acceptance');
@@ -4241,6 +4255,12 @@ function populateDrawerFoodDetails(o) {
         } else {
             rejEl.classList.add('hidden');
         }
+    }
+    const actionsEl = document.getElementById('drawer-food-actions');
+    if (actionsEl && typeof getFoodValidActionsHtml === 'function') {
+        const html = getFoodValidActionsHtml({ ...o, order_id: o.order_id || o.id }, false);
+        actionsEl.innerHTML = html || '';
+        actionsEl.classList.toggle('hidden', !html);
     }
 }
 
@@ -6481,24 +6501,35 @@ function renderRecentOrdersTable(ordersList) {
     if (recentOrders.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-[#5c5f60]">No orders found in database.</td></tr>`;
     } else {
-        tbody.innerHTML = recentOrders.map(o => `
+        tbody.innerHTML = recentOrders.map(o => {
+            const isFoodOrder = typeof isOrderFoodDept === 'function' && isOrderFoodDept(o);
+            const rawInstr = (o.special_instructions || o.instructions || '').trim();
+            const isDone = ['Delivered', 'Cancelled', 'delivered', 'cancelled', 'Picked Up / Delivered'].includes(o.status) || ['Picked Up / Delivered', 'Cancelled'].includes(o.food_status);
+            const foodActions = (isFoodOrder && !isDone && typeof getFoodValidActionsHtml === 'function')
+                ? `<div class="mt-1 flex items-center gap-1 flex-wrap" onclick="event.stopPropagation()">${getFoodValidActionsHtml({ ...o, order_id: o.id }, true)}</div>`
+                : '';
+            return `
             <tr class="hover:bg-[#f7fafd] transition-colors cursor-pointer" onclick="openOrderDrawer('${o.id}')" id="order-row-${o.id}">
                 <td class="p-3.5 font-bold font-mono text-[#181c1f]">
                     <div class="flex items-center gap-1.5 flex-wrap">
                         <span>#${(o.id || '').replace('order_', '').toUpperCase()}</span>
                         <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-50 text-[#0066cc] border border-blue-200">${escapeHtml(o.hostel_id || 'BH-13')}</span>
+                        ${isFoodOrder ? `<span class="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-amber-100 text-amber-900 border border-amber-300">🍳 ${escapeHtml(o.cook_name || 'Kitchen')}</span>` : ''}
                     </div>
+                    ${rawInstr ? `<p class="mt-0.5 text-[10px] font-sans font-semibold text-amber-900 whitespace-normal break-words">📝 ${escapeHtml(rawInstr)}</p>` : (isFoodOrder ? '<p class="mt-0.5 text-[10px] font-sans italic text-slate-400">📝 No special instructions</p>' : '')}
+                    ${foodActions}
                 </td>
                 <td class="p-3.5 font-medium text-[#181c1f]">${formatCustomerDisplayName(o)}</td>
                 <td class="p-3.5 text-[#5c5f60] truncate max-w-[150px]">${o.item_summary || 'Campus items'}</td>
                 <td class="p-3.5 font-bold text-[#137333]">₹${o.total}</td>
                 <td class="p-3.5 text-[#5c5f60]">${o.payment_method || 'COD'}</td>
-                <td class="p-3.5" id="dash-status-pill-${o.id}" data-status-pill-id="${o.id}">${getStatusPill(o.status)}</td>
+                <td class="p-3.5" id="dash-status-pill-${o.id}" data-status-pill-id="${o.id}">${getStatusPill(o.status, isFoodOrder)}</td>
                 <td class="p-3.5">
                     <button onclick="event.stopPropagation(); openOrderDrawer('${o.id}')" class="text-xs font-semibold text-[#3c4043] hover:underline">View</button>
                 </td>
             </tr>
-        `).join('');
+        `;
+        }).join('');
     }
 }
 
@@ -16544,11 +16575,12 @@ function isOrderFoodDept(o) {
         return c === "quick's instant food" || c === "quicks instant food" || sc === "quick's instant food" || sc === "quicks instant food";
     })) return true;
 
-    // Backend flagged as food order with verified kitchen address or food items
+    // Backend flagged as food order with verified kitchen address, food items, or kitchen status metadata
     if (o.is_food_order === true || o.is_food_order === 'true') {
         const rawAddr = (o.delivery_address || '').toLowerCase();
         if (rawAddr.includes('kitchen') || rawAddr.includes("quick's instant food")) return true;
         if (Array.isArray(o.food_items) && o.food_items.length > 0) return true;
+        if (o.food_status || o.cook_name || o.cook_acceptance_status) return true;
     }
 
     if (typeof foodOrdersCache !== 'undefined' && Array.isArray(foodOrdersCache)) {
@@ -16801,6 +16833,17 @@ function getFoodStatusBadgeHtml(rawStatus) {
     return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black border ${cls}">${escapeHtml(st)}</span>`;
 }
 
+function canActorOperateFoodOrder(order) {
+    if (!order) return false;
+    if (isPlatformOwner()) return true;
+    const roles = Array.isArray(currentAdminProfile?.roles) ? currentAdminProfile.roles : [];
+    if (roles.includes('store_manager')) return true;
+    if (roles.includes('cook') || roles.includes('food_department') || roles.includes('food')) {
+        return Boolean(order.cook_id && currentAdminProfile?.id && order.cook_id === currentAdminProfile.id);
+    }
+    return false;
+}
+
 function getFoodValidActionsHtml(order, compact = false) {
     const st = normalizeKitchenStatusClient(order.food_status || order.status);
     const orderId = order.order_id || order.id;
@@ -16812,27 +16855,30 @@ function getFoodValidActionsHtml(order, compact = false) {
     if (st === 'Cancelled') {
         return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gray-100 text-gray-500 border border-gray-200 text-[10px] font-bold">✕ Cancelled</span>`;
     }
+    if (!canActorOperateFoodOrder(order)) {
+        return `<span class="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-100/80 text-amber-900 border border-amber-200 text-[10px] font-bold">${escapeHtml(st)}</span>`;
+    }
 
     const buttons = [];
     if (st === 'New Order' || st === 'Pending Assignment' || st === 'Rejected by Cook') {
-        buttons.push(`<button type="button" onclick="openReassignFoodModal('${orderId}', '${order.cook_id || ''}')" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer">Assign Cook</button>`);
-    } else if (st === 'Pending Cook Acceptance' || st === 'Assigned to Cook') {
-        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Accepted by Cook', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Accept</button>`);
-        if (!compact) {
-            buttons.push(`<button type="button" onclick="rejectFoodOrderAdmin('${orderId}', this)" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-bold cursor-pointer">Reject</button>`);
+        if (isPlatformOwner() || (currentAdminProfile?.roles || []).includes('store_manager')) {
+            buttons.push(`<button type="button" onclick="openReassignFoodModal('${orderId}', '${order.cook_id || ''}')" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer">Assign Cook</button>`);
         }
+    } else if (st === 'Pending Cook Acceptance' || st === 'Assigned to Cook') {
+        buttons.push(`<button type="button" onclick="handleAdminFoodAccept('${orderId}', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs cursor-pointer">✓ Accept Order</button>`);
+        buttons.push(`<button type="button" onclick="rejectFoodOrderAdmin('${orderId}', this)" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-bold cursor-pointer">✕ Reject Order</button>`);
     } else if (st === 'Accepted by Cook') {
-        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Preparing', this)" class="px-2.5 py-1 rounded-lg bg-yellow-500 hover:bg-yellow-600 text-white text-[11px] font-bold cursor-pointer">Start Prep</button>`);
+        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Preparing', this)" class="px-2.5 py-1 rounded-lg bg-yellow-500 hover:bg-yellow-600 text-white text-[11px] font-bold cursor-pointer">🍳 Start Prep</button>`);
         if (!compact) {
-            buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Cooking', this)" class="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold cursor-pointer">Cooking</button>`);
+            buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Cooking', this)" class="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold cursor-pointer">🔥 Cooking</button>`);
         }
     } else if (st === 'Preparing') {
-        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Cooking', this)" class="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold cursor-pointer">Start Cooking</button>`);
-        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Ready for Delivery', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Mark Ready for Delivery</button>`);
+        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Cooking', this)" class="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold cursor-pointer">🔥 Start Cooking</button>`);
+        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Ready for Delivery', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">🍲 Mark Ready for Delivery</button>`);
     } else if (st === 'Cooking') {
-        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Ready for Delivery', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Mark Ready for Delivery</button>`);
+        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Ready for Delivery', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">🍲 Mark Ready for Delivery</button>`);
     } else if (st === 'Ready for Delivery' || st === 'Ready for Pickup') {
-        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Picked Up / Delivered', this)" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer">Mark Delivered</button>`);
+        buttons.push(`<button type="button" onclick="updateFoodOrderStatus('${orderId}', 'Picked Up / Delivered', this)" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer">✓ Mark Delivered</button>`);
     }
 
     if (!compact && st !== 'New Order' && st !== 'Pending Assignment' && (isPlatformOwner() || (currentAdminProfile?.roles || []).includes('store_manager'))) {
@@ -16853,6 +16899,86 @@ function filterFoodOrdersByStatus(status) {
 }
 window.filterFoodOrdersByStatus = filterFoodOrdersByStatus;
 
+function syncLocalFoodOrderUpdate(orderId, updatedOrder, fallbackFoodStatus = null) {
+    latestOrdersMutationAt = Date.now();
+    const normId = normalizeSyncOrderId(orderId);
+    const nextFoodStatus = updatedOrder?.food_status || fallbackFoodStatus;
+    const nextMainStatus = updatedOrder?.status || nextFoodStatus;
+
+    const cachedOrder = ordersCache.find(o => o && (o.id === orderId || normalizeSyncOrderId(o.id) === normId));
+    if (cachedOrder) {
+        if (updatedOrder && typeof updatedOrder === 'object') {
+            Object.assign(cachedOrder, {
+                food_status: updatedOrder.food_status || cachedOrder.food_status,
+                cook_acceptance_status: updatedOrder.cook_acceptance_status || cachedOrder.cook_acceptance_status,
+                cook_id: updatedOrder.cook_id !== undefined ? updatedOrder.cook_id : cachedOrder.cook_id,
+                cook_name: updatedOrder.cook_name || cachedOrder.cook_name,
+                cook_accepted_at: updatedOrder.cook_accepted_at || cachedOrder.cook_accepted_at,
+                last_rejected_by_cook_name: updatedOrder.last_rejected_by_cook_name || cachedOrder.last_rejected_by_cook_name,
+                last_rejection_reason: updatedOrder.last_rejection_reason !== undefined ? updatedOrder.last_rejection_reason : cachedOrder.last_rejection_reason,
+                status: updatedOrder.main_order_status || updatedOrder.status || cachedOrder.status
+            });
+        } else if (nextMainStatus) {
+            cachedOrder.status = nextMainStatus;
+            if (nextFoodStatus) cachedOrder.food_status = nextFoodStatus;
+        }
+        if (typeof getOrderSignature === 'function') knownOrderMap.set(cachedOrder.id, getOrderSignature(cachedOrder));
+        registerRecentOrderStatusUpdate(cachedOrder.id, cachedOrder.status);
+        persistOrdersCacheToStorage();
+
+        if (currentDrawerOrderId && normalizeSyncOrderId(currentDrawerOrderId) === normId) {
+            const selectEl = document.getElementById('drawer-status-select');
+            if (selectEl && cachedOrder.status) selectEl.value = cachedOrder.status;
+            populateDrawerFoodDetails(cachedOrder);
+        }
+    }
+
+    if (typeof foodOrdersCache !== 'undefined' && Array.isArray(foodOrdersCache)) {
+        const fIdx = foodOrdersCache.findIndex(o => o && (o.order_id === orderId || normalizeSyncOrderId(o.order_id || o.id) === normId));
+        if (fIdx >= 0 && updatedOrder && typeof updatedOrder === 'object') {
+            Object.assign(foodOrdersCache[fIdx], updatedOrder);
+        }
+    }
+}
+
+async function handleAdminFoodAccept(orderId, btnEl = null) {
+    if (!orderId || window.__foodStatusInFlight.has(orderId)) return;
+    window.__foodStatusInFlight.add(orderId);
+    activeOrderMutationsCount++;
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.dataset.origHtml = btnEl.innerHTML;
+        btnEl.innerHTML = 'Accepting...';
+    }
+    try {
+        const res = await fetch(`/api/food/orders/${encodeURIComponent(orderId)}/accept`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            body: JSON.stringify({ reason: 'Accepted by Cook' })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || `Failed to accept order (${res.status})`);
+        syncLocalFoodOrderUpdate(orderId, data.order, 'Accepted by Cook');
+        showToast(`✓ Order #${String(orderId).replace(/^order_/i, '').toUpperCase()} Accepted by Cook!`, 'success');
+        await Promise.all([
+            loadFoodDeptAdmin(),
+            typeof loadDashboardFoodQueue === 'function' ? loadDashboardFoodQueue() : Promise.resolve()
+        ]);
+        if (typeof filterOrders === 'function') filterOrders();
+        if (activeView === 'dashboard' && typeof renderRecentOrdersTable === 'function') renderRecentOrdersTable(ordersCache);
+    } catch (e) {
+        showToast(e.message, 'error');
+    } finally {
+        window.__foodStatusInFlight.delete(orderId);
+        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (btnEl && btnEl.dataset.origHtml) {
+            btnEl.disabled = false;
+            btnEl.innerHTML = btnEl.dataset.origHtml;
+        }
+    }
+}
+window.handleAdminFoodAccept = handleAdminFoodAccept;
+
 async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
     if (!orderId || !newStatus) return;
     if (window.__foodStatusInFlight.has(orderId)) return;
@@ -16872,24 +16998,14 @@ async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
-            latestOrdersMutationAt = Date.now();
-            const normId = normalizeSyncOrderId(orderId);
-            const mainStatus = data.order?.status || data.order?.food_status || newStatus;
-            const cachedOrder = ordersCache.find(o => o && (o.id === orderId || normalizeSyncOrderId(o.id) === normId));
-            if (cachedOrder) {
-                cachedOrder.status = mainStatus;
-                cachedOrder.food_status = data.order?.food_status || newStatus;
-                if (data.order?.cook_acceptance_status) cachedOrder.cook_acceptance_status = data.order.cook_acceptance_status;
-                if (typeof getOrderSignature === 'function') knownOrderMap.set(cachedOrder.id, getOrderSignature(cachedOrder));
-                registerRecentOrderStatusUpdate(cachedOrder.id, mainStatus);
-                persistOrdersCacheToStorage();
-            }
+            syncLocalFoodOrderUpdate(orderId, data.order, newStatus);
             showToast(`Order #${String(orderId).slice(0, 10)} → ${data.order?.food_status || newStatus}`, 'success');
             await Promise.all([
                 loadFoodDeptAdmin(),
                 typeof loadDashboardFoodQueue === 'function' ? loadDashboardFoodQueue() : Promise.resolve()
             ]);
             if (typeof filterOrders === 'function') filterOrders();
+            if (activeView === 'dashboard' && typeof renderRecentOrdersTable === 'function') renderRecentOrdersTable(ordersCache);
         } else {
             throw new Error(data.error || `Failed to update status (${res.status})`);
         }
@@ -16922,22 +17038,14 @@ async function rejectFoodOrderAdmin(orderId, btnEl = null) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(data.error || 'Failed to reject order');
-        latestOrdersMutationAt = Date.now();
-        const normId = normalizeSyncOrderId(orderId);
-        const cachedOrder = ordersCache.find(o => o && (o.id === orderId || normalizeSyncOrderId(o.id) === normId));
-        if (cachedOrder && data.order) {
-            if (data.order.status) cachedOrder.status = data.order.status;
-            if (data.order.food_status) cachedOrder.food_status = data.order.food_status;
-            if (data.order.cook_acceptance_status) cachedOrder.cook_acceptance_status = data.order.cook_acceptance_status;
-            registerRecentOrderStatusUpdate(cachedOrder.id, cachedOrder.status);
-            persistOrdersCacheToStorage();
-        }
+        syncLocalFoodOrderUpdate(orderId, data.order, 'Pending Assignment');
         showToast(`Order #${String(orderId).slice(0, 10)} rejected — queued for reassignment!`, 'warning');
         await Promise.all([
             loadFoodDeptAdmin(),
             typeof loadDashboardFoodQueue === 'function' ? loadDashboardFoodQueue() : Promise.resolve()
         ]);
         if (typeof filterOrders === 'function') filterOrders();
+        if (activeView === 'dashboard' && typeof renderRecentOrdersTable === 'function') renderRecentOrdersTable(ordersCache);
     } catch (e) {
         showToast(e.message, 'error');
     } finally {
