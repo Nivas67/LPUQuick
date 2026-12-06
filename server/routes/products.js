@@ -171,7 +171,7 @@ async function resolveAssignedHostelsForAdmin(verifiedAdmin) {
         try {
             user = await supabaseDb.users.getUserById(verifiedAdmin.sub);
             if (user && staffUserCache) staffUserCache.set(user.id, { user, cachedAt: Date.now() });
-        } catch (e) {}
+        } catch (e) { }
     }
 
     let assignedHostels = (user?.assigned_hostels && Array.isArray(user.assigned_hostels) && user.assigned_hostels.length > 0)
@@ -186,7 +186,7 @@ async function resolveAssignedHostelsForAdmin(verifiedAdmin) {
             } else if (parsed.assigned_hostel_id && !assignedHostels.includes(parsed.assigned_hostel_id)) {
                 assignedHostels.push(parsed.assigned_hostel_id);
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     if (user?.assigned_hostel_id && !assignedHostels.includes(user.assigned_hostel_id)) {
@@ -259,7 +259,7 @@ function analyzeProductOwnership(existing, targetHostel) {
         const hostelGroupService = require('../services/hostelGroupService');
         const siblings = hostelGroupService.getSiblingHostels(targetHostel);
         isSharedSibling = siblings.some(s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '') === originNorm);
-    } catch (e) {}
+    } catch (e) { }
 
     const isCustomForThisHostel = !isCampusBaseline && (originNorm === targetNorm || isSharedSibling);
     const belongsToOtherHostel = !isCampusBaseline && !isCustomForThisHostel;
@@ -313,6 +313,18 @@ function findUnauthorizedCatalogDiffs(existing, bodyUpdates) {
     checkStr('image_url', bodyUpdates.image_url, existing.image_url);
     checkStr('image_alt', bodyUpdates.image_alt, existing.image_alt);
     checkStr('tags', bodyUpdates.tags, existing.tags);
+    if (bodyUpdates.prep_time_minutes !== undefined && bodyUpdates.prep_time_minutes !== '' && Number(bodyUpdates.prep_time_minutes) !== Number(existing.prep_time_minutes || 10)) {
+        diffs.push('prep_time_minutes');
+    }
+    if (bodyUpdates.assigned_hostels !== undefined) {
+        const prevHostels = Array.isArray(existing.assigned_hostels)
+            ? existing.assigned_hostels.map(h => normalizeHostelCode(h)).sort().join(',')
+            : '';
+        const nextHostels = Array.isArray(bodyUpdates.assigned_hostels)
+            ? bodyUpdates.assigned_hostels.map(h => normalizeHostelCode(h)).sort().join(',')
+            : '';
+        if (nextHostels !== prevHostels) diffs.push('assigned_hostels');
+    }
     if (bodyUpdates.bestseller !== undefined && Boolean(bodyUpdates.bestseller) !== Boolean(existing.bestseller)) diffs.push('bestseller');
     if (bodyUpdates.is_new !== undefined && Boolean(bodyUpdates.is_new) !== Boolean(existing.is_new)) diffs.push('is_new');
     return diffs;
@@ -388,7 +400,7 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
 
     try {
         await supabase.storage.createBucket('products', { public: true, fileSizeLimit: 5242880 });
-    } catch (e) {}
+    } catch (e) { }
 
     const { error: uploadErr } = await supabase.storage
         .from('products')
@@ -450,7 +462,7 @@ router.post('/admin/invalidate-cache', requireAdmin, async (req, res) => {
         supabaseDb.inventory._memoryHostelInventory.clear();
     }
     if (supabaseDb.products && typeof supabaseDb.products.bumpCatalogVersion === 'function') {
-        await supabaseDb.products.bumpCatalogVersion().catch(() => {});
+        await supabaseDb.products.bumpCatalogVersion().catch(() => { });
     }
     res.json({ success: true, message: 'Products and inventory cache cleared' });
 });
@@ -519,7 +531,7 @@ router.get('/:id', async (req, res) => {
             try {
                 const hostelGroupService = require('../services/hostelGroupService');
                 isSibling = checkHostel ? hostelGroupService.getSiblingHostels(checkHostel).some(s => normalizeHostelCode(s).replace(/[^A-Z0-9]/g, '') === originNorm) : false;
-            } catch (e) {}
+            } catch (e) { }
             if (!normSet.has(originNorm) && !matchesAssignedArr && !isSibling) {
                 return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: This product belongs to another hostel store.' });
             }

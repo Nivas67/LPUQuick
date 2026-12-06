@@ -506,6 +506,71 @@ function canonicalAdminHostel(h) {
     return m ? `${m[1].toUpperCase()}-${m[2]}` : str;
 }
 
+function isGlobalCampusCatalogItem(product) {
+    if (!product) return false;
+    if (Array.isArray(product.assigned_hostels) && product.assigned_hostels.length > 0) return false;
+    if (typeof product.is_campus_baseline === 'boolean') return product.is_campus_baseline;
+    const originNorm = normHostelToken(product.origin_hostel || product.hostel_id || 'BH-13');
+    return originNorm === 'BH13' || originNorm === 'ALL' || originNorm === 'CAMPUS';
+}
+
+function setProductCatalogInputsLocked(locked) {
+    const isLocked = Boolean(locked);
+    const catalogIds = [
+        'form-product-name',
+        'form-product-category',
+        'form-product-subcategory',
+        'form-product-subcategory-custom',
+        'form-product-cost',
+        'form-product-price',
+        'form-product-mrp',
+        'form-product-prep-time',
+        'form-product-image',
+        'form-product-file',
+        'form-product-desc'
+    ];
+    catalogIds.forEach(fid => {
+        const el = document.getElementById(fid);
+        if (!el) return;
+        el.disabled = isLocked;
+        el.classList.toggle('bg-gray-100', isLocked);
+        el.classList.toggle('opacity-75', isLocked);
+        el.classList.toggle('cursor-not-allowed', isLocked);
+    });
+    const dropzone = document.getElementById('product-dropzone');
+    if (dropzone) {
+        dropzone.classList.toggle('pointer-events-none', isLocked);
+        dropzone.classList.toggle('opacity-60', isLocked);
+    }
+    const removePhotoBtn = document.getElementById('btn-remove-photo');
+    if (removePhotoBtn) {
+        removePhotoBtn.disabled = isLocked;
+        removePhotoBtn.classList.toggle('hidden', isLocked);
+    }
+    const foodSection = document.getElementById('modal-food-hostels-section');
+    if (foodSection) {
+        foodSection.querySelectorAll('button').forEach(btn => {
+            btn.disabled = isLocked;
+            btn.classList.toggle('opacity-50', isLocked);
+            btn.classList.toggle('pointer-events-none', isLocked);
+        });
+    }
+    let lockNote = document.getElementById('modal-global-lock-note');
+    if (isLocked) {
+        if (!lockNote) {
+            lockNote = document.createElement('div');
+            lockNote.id = 'modal-global-lock-note';
+            lockNote.className = 'p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-900';
+            const formEl = document.getElementById('product-form');
+            if (formEl) formEl.insertBefore(lockNote, formEl.firstChild);
+        }
+        lockNote.textContent = 'Global campus catalog item: Name, price, category, and image are managed by the Platform Owner. You can update Stock & Availability for your assigned hostel(s) below.';
+        lockNote.classList.remove('hidden');
+    } else if (lockNote) {
+        lockNote.classList.add('hidden');
+    }
+}
+
 function applyAdminRolePermissions(profile) {
     if (!profile) return 'dashboard';
     currentAdminProfile = profile;
@@ -2520,7 +2585,8 @@ async function promptCustomStock(productId, name, current) {
     const hostelId = (typeof getActiveAdminHostelFilter === 'function')
         ? (getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products'))
         : null;
-    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p && (p.hostel_id || p.origin_hostel)) || 'BH-13');
+    const rawTargetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p && (p.hostel_id || p.origin_hostel)) || 'BH-13');
+    const targetHostel = canonicalAdminHostel(rawTargetHostel) || 'BH-13';
 
     await executeStockMutation({
         productId,
@@ -2543,7 +2609,8 @@ async function toggleProductStock(productId, inStock) {
     const hostelId = (typeof getActiveAdminHostelFilter === 'function')
         ? (getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products'))
         : null;
-    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p.hostel_id || p.origin_hostel) || 'BH-13');
+    const rawTargetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p.hostel_id || p.origin_hostel) || 'BH-13');
+    const targetHostel = canonicalAdminHostel(rawTargetHostel) || 'BH-13';
 
     let targetStock = 0;
     if (inStock) {
@@ -5022,11 +5089,13 @@ function openProductModal(product = null) {
     if (product) {
         const initAssignedHostels = Array.isArray(product.assigned_hostels) ? product.assigned_hostels : [];
         const initPrepTime = Number(product.prep_time_minutes) || 10;
+        const isGlobalItem = isGlobalCampusCatalogItem(product);
+        const isGlobalLocked = Boolean(!isOwner && isGlobalItem);
         window.modalInitialProductValues = {
             id: product.id,
-            name: product.name || '',
+            name: String(product.name || '').trim(),
             category: product.category || '',
-            subcategory: product.subcategory || '',
+            subcategory: String(product.subcategory || '').trim(),
             cost_price: product.cost_price !== undefined ? Number(product.cost_price) || 0 : (Number(product.cost) || 0),
             price: Number(product.price) || 0,
             mrp: Number(product.mrp) || Number(product.price) || 0,
@@ -5035,17 +5104,18 @@ function openProductModal(product = null) {
             prep_time_minutes: initPrepTime,
             assigned_hostels: initAssignedHostels,
             image_url: product.image_url || '',
-            description: product.description || '',
+            description: String(product.description || '').trim(),
             hostel_id: product.hostel_id || 'BH-13',
             origin_hostel: product.origin_hostel || product.hostel_id || 'BH-13',
-            is_campus_baseline: Boolean(product.is_campus_baseline),
+            is_campus_baseline: isGlobalItem,
+            is_global_locked: isGlobalLocked,
             version: Number(product.version) || 1,
             stock_updated_at: product.stock_updated_at || null
         };
 
-        document.getElementById('modal-product-title').textContent = 'Edit Product';
+        document.getElementById('modal-product-title').textContent = isGlobalLocked ? 'Update Stock & Availability' : 'Edit Product';
         document.getElementById('form-product-id').value = product.id;
-        document.getElementById('form-product-name').value = product.name;
+        document.getElementById('form-product-name').value = product.name || '';
         const catSelect = document.getElementById('form-product-category');
         if (catSelect && product.category) {
             if (!Array.from(catSelect.options).some(o => o.value === product.category)) {
@@ -5057,6 +5127,8 @@ function openProductModal(product = null) {
             catSelect.value = product.category;
         }
         populateSubcategoriesForCategory(product.category || 'Snacks & Beverages', product.subcategory || '');
+        const resolvedSubVal = (document.getElementById('form-product-subcategory')?.value || String(product.subcategory || '')).trim();
+        window.modalInitialProductValues.subcategory = resolvedSubVal;
         const costInput = document.getElementById('form-product-cost');
         if (costInput) {
             costInput.value = product.cost_price !== undefined ? product.cost_price : (product.cost || 0);
@@ -5068,15 +5140,16 @@ function openProductModal(product = null) {
         if (availSelect) {
             availSelect.value = (product.in_stock && Number(product.stock_left || 0) > 0) ? 'in_stock' : 'out_of_stock';
         }
-        toggleFoodHostelsVisibility(product.category, initAssignedHostels);
+        toggleFoodHostelsVisibility(isGlobalLocked ? '' : product.category, isGlobalLocked ? null : initAssignedHostels);
         populateFoodHostelsCheckboxes(
-            initAssignedHostels.length > 0 ? initAssignedHostels : (product.hostel_id ? [product.hostel_id] : []),
+            initAssignedHostels,
             myHostels,
             isOwner
         );
         document.getElementById('form-product-image').value = product.image_url || '';
         if (preview) preview.src = product.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=200';
         document.getElementById('form-product-desc').value = product.description || '';
+        setProductCatalogInputsLocked(isGlobalLocked);
         if (deleteBtn) {
             if (isOwner) {
                 deleteBtn.classList.remove('hidden');
@@ -5097,6 +5170,7 @@ function openProductModal(product = null) {
         window.modalInitialProductValues = null;
         document.getElementById('modal-product-title').textContent = 'Add New Product';
         document.getElementById('product-form').reset();
+        setProductCatalogInputsLocked(false);
         document.getElementById('form-product-id').value = '';
         const defaultCat = document.getElementById('form-product-category')?.value || 'Snacks & Beverages';
         populateSubcategoriesForCategory(defaultCat, '');
@@ -5215,12 +5289,20 @@ async function handleModalDeleteProduct() {
 async function editProduct(id) {
     const isOwner = isPlatformOwner();
     const myHostels = (currentAdminProfile?.assigned_hostels && currentAdminProfile.assigned_hostels.length > 0)
-        ? currentAdminProfile.assigned_hostels
-        : (currentAdminProfile?.assigned_hostel_id ? [currentAdminProfile.assigned_hostel_id] : []);
+        ? currentAdminProfile.assigned_hostels.map(canonicalAdminHostel)
+        : (currentAdminProfile?.assigned_hostel_id ? [canonicalAdminHostel(currentAdminProfile.assigned_hostel_id)] : []);
+    const myHostelsNorm = new Set(myHostels.map(normHostelToken).filter(Boolean));
     const activeFilter = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('products') : null;
+    const cachedProd = productsCache.find(x => x.id === id);
+    const cachedHostel = cachedProd ? canonicalAdminHostel(cachedProd.hostel_id || cachedProd.origin_hostel || '') : '';
+    const fallbackHostel = myHostels[0] || (currentAdminProfile?.assigned_hostel_id ? canonicalAdminHostel(currentAdminProfile.assigned_hostel_id) : null);
     const hostelId = (!isOwner && myHostels.length === 1)
         ? myHostels[0]
-        : (activeFilter && activeFilter !== 'ALL' ? activeFilter : (currentAdminProfile?.assigned_hostel_id || null));
+        : (activeFilter && activeFilter !== 'ALL'
+            ? canonicalAdminHostel(activeFilter)
+            : (cachedHostel && (isOwner || myHostelsNorm.has(normHostelToken(cachedHostel)))
+                ? cachedHostel
+                : fallbackHostel));
     const hostelParam = hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}&force=true` : '?force=true';
     try {
         const res = await fetchWithTimeout(`/api/products/${id}${hostelParam}&_t=${Date.now()}`, {
@@ -5324,13 +5406,18 @@ async function handleProductSubmit(e) {
             ? Array.from(document.querySelectorAll('.food-product-hostel-cb:checked')).map(cb => cb.value)
             : [];
 
-        if (isFoodHostelsActive && checkedFoodHostels.length === 0) {
+        const isGlobalLocked = Boolean(id && window.modalInitialProductValues && !isOwner && (window.modalInitialProductValues.is_global_locked || window.modalInitialProductValues.is_campus_baseline));
+        const initAssignedLen = Array.isArray(window.modalInitialProductValues?.assigned_hostels)
+            ? window.modalInitialProductValues.assigned_hostels.length
+            : 0;
+
+        if (!isGlobalLocked && isFoodHostelsActive && (!id || initAssignedLen > 0) && checkedFoodHostels.length === 0) {
             throw new Error('Please select at least one hostel for this food item.');
         }
 
         const effectiveStock = availMode === 'out_of_stock' ? 0 : stockVal;
         const effectiveInStock = availMode === 'out_of_stock' ? false : (effectiveStock > 0);
-        const primaryHostelVal = (checkedFoodHostels.length > 0 && (isOwner || myHostelsNorm.has(normHostelToken(checkedFoodHostels[0]))))
+        const primaryHostelVal = (!isGlobalLocked && checkedFoodHostels.length > 0 && (isOwner || myHostelsNorm.has(normHostelToken(checkedFoodHostels[0]))))
             ? canonicalAdminHostel(checkedFoodHostels[0])
             : hostelVal;
 
@@ -5339,8 +5426,8 @@ async function handleProductSubmit(e) {
             const init = window.modalInitialProductValues;
             const initCost = Number(init.cost_price) || 0;
             const initPrep = Number(init.prep_time_minutes) || 10;
-            const initAssignedStr = JSON.stringify((init.assigned_hostels || []).slice().sort());
-            const nextAssignedStr = JSON.stringify(checkedFoodHostels.slice().sort());
+            const initAssignedStr = JSON.stringify((init.assigned_hostels || []).map(canonicalAdminHostel).sort());
+            const nextAssignedStr = JSON.stringify(checkedFoodHostels.map(canonicalAdminHostel).sort());
             payload = {
                 id,
                 hostel_id: primaryHostelVal,
@@ -5349,25 +5436,27 @@ async function handleProductSubmit(e) {
             };
 
             let hasFieldChanges = false;
-            if (currentName !== init.name) { payload.name = currentName; hasFieldChanges = true; }
-            if (currentCategory !== init.category) { payload.category = currentCategory; hasFieldChanges = true; }
-            if (currentSubcategory !== (init.subcategory || '')) { payload.subcategory = currentSubcategory; hasFieldChanges = true; }
-            if (currentPrice !== init.price) { payload.price = currentPrice; hasFieldChanges = true; }
-            if (currentMrp !== init.mrp) { payload.mrp = currentMrp; hasFieldChanges = true; }
-            if (currentDesc !== (init.description || '')) { payload.description = currentDesc; hasFieldChanges = true; }
-            if (imageUrl && imageUrl !== (init.image_url || '')) { payload.image_url = imageUrl; hasFieldChanges = true; }
-            if (currentCost !== initCost) { payload.cost_price = currentCost; hasFieldChanges = true; }
-            if (prepVal !== initPrep) { payload.prep_time_minutes = prepVal; hasFieldChanges = true; }
-            if (isFoodHostelsActive && nextAssignedStr !== initAssignedStr) {
-                payload.assigned_hostels = checkedFoodHostels;
-                hasFieldChanges = true;
+            if (!isGlobalLocked) {
+                if (currentName !== String(init.name || '').trim()) { payload.name = currentName; hasFieldChanges = true; }
+                if (currentCategory !== init.category) { payload.category = currentCategory; hasFieldChanges = true; }
+                if (currentSubcategory !== String(init.subcategory || '').trim()) { payload.subcategory = currentSubcategory; hasFieldChanges = true; }
+                if (currentPrice !== init.price) { payload.price = currentPrice; hasFieldChanges = true; }
+                if (currentMrp !== init.mrp) { payload.mrp = currentMrp; hasFieldChanges = true; }
+                if (currentDesc !== String(init.description || '').trim()) { payload.description = currentDesc; hasFieldChanges = true; }
+                if (imageUrl && imageUrl !== (init.image_url || '')) { payload.image_url = imageUrl; hasFieldChanges = true; }
+                if (currentCost !== initCost) { payload.cost_price = currentCost; hasFieldChanges = true; }
+                if (prepVal !== initPrep) { payload.prep_time_minutes = prepVal; hasFieldChanges = true; }
+                if (isFoodHostelsActive && nextAssignedStr !== initAssignedStr) {
+                    payload.assigned_hostels = checkedFoodHostels;
+                    hasFieldChanges = true;
+                }
             }
 
             // Only send stock/availability if changed from what was loaded into modal
             if (effectiveStock !== init.stock_left || effectiveInStock !== Boolean(init.in_stock)) {
                 payload.stock_left = effectiveStock;
                 payload.in_stock = effectiveInStock;
-                if (isFoodHostelsActive && checkedFoodHostels.length > 0) {
+                if (!isGlobalLocked && isFoodHostelsActive && checkedFoodHostels.length > 0) {
                     payload.assigned_hostels = checkedFoodHostels;
                     payload.sync_assigned_hostels = true;
                 }
@@ -5471,7 +5560,8 @@ async function deactivateProduct(id, name) {
         ? (getActiveAdminHostelFilter('products') || getActiveAdminHostelFilter('inventory'))
         : null;
     const p = productsCache.find(x => x.id === id);
-    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : (p?.hostel_id || p?.origin_hostel || 'BH-13');
+    const rawTargetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : (p?.hostel_id || p?.origin_hostel || 'BH-13');
+    const targetHostel = canonicalAdminHostel(rawTargetHostel) || 'BH-13';
     const mutationKey = getRecentStockKey(id, targetHostel);
     if (inflightStockMutations.has(mutationKey)) return;
     inflightStockMutations.add(mutationKey);

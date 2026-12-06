@@ -53,7 +53,7 @@ const supabaseDb = {
                         const dir = path.dirname(this._hostelsFilePath);
                         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
                         fs.writeFileSync(this._hostelsFilePath, JSON.stringify(this._memoryHostels, null, 2));
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             } catch (e) {
                 this._memoryHostels = [
@@ -75,7 +75,7 @@ const supabaseDb = {
                     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
                     fs.writeFileSync(this._hostelsFilePath, JSON.stringify(this._memoryHostels, null, 2));
                 }
-            } catch (e) {}
+            } catch (e) { }
         },
 
         async _saveHostelsToSupabase() {
@@ -120,7 +120,7 @@ const supabaseDb = {
                                     });
                                     this._saveHostelsToDisk();
                                     if (needsSync) {
-                                        this._saveHostelsToSupabase().catch(() => {});
+                                        this._saveHostelsToSupabase().catch(() => { });
                                     }
                                     let list = [...this._memoryHostels];
                                     if (status) {
@@ -130,7 +130,7 @@ const supabaseDb = {
                                     }
                                     return list;
                                 }
-                            } catch (parseErr) {}
+                            } catch (parseErr) { }
                         }
                     } catch (e) {
                         console.warn('[Hostels getAll app_availability notice]:', e.message);
@@ -150,11 +150,11 @@ const supabaseDb = {
                             if (!status && includeInactive) {
                                 this._memoryHostels = data;
                                 this._saveHostelsToDisk();
-                                this._saveHostelsToSupabase().catch(() => {});
+                                this._saveHostelsToSupabase().catch(() => { });
                             }
                             return data;
                         }
-                    } catch (e) {}
+                    } catch (e) { }
                 }
 
                 // Resilient local snapshot fallback
@@ -194,10 +194,10 @@ const supabaseDb = {
             const cleanStatus = status === 'OFF' ? 'OFF' : 'ACTIVE';
             const now = new Date().toISOString();
 
-            const parsedBlocks = Array.isArray(blocks) && blocks.length > 0 
-                ? blocks 
-                : (typeof blocks === 'string' && blocks.trim() 
-                    ? blocks.split(',').map(s => s.trim()).filter(Boolean) 
+            const parsedBlocks = Array.isArray(blocks) && blocks.length > 0
+                ? blocks
+                : (typeof blocks === 'string' && blocks.trim()
+                    ? blocks.split(',').map(s => s.trim()).filter(Boolean)
                     : ['Block A', 'Block B']);
 
             const record = {
@@ -236,10 +236,10 @@ const supabaseDb = {
             if (updates.status !== undefined) patch.status = updates.status === 'OFF' ? 'OFF' : 'ACTIVE';
             if (updates.manager_user_id !== undefined) patch.manager_user_id = updates.manager_user_id;
             if (updates.blocks !== undefined) {
-                patch.blocks = Array.isArray(updates.blocks) 
-                    ? updates.blocks 
-                    : (typeof updates.blocks === 'string' 
-                        ? updates.blocks.split(',').map(s => s.trim()).filter(Boolean) 
+                patch.blocks = Array.isArray(updates.blocks)
+                    ? updates.blocks
+                    : (typeof updates.blocks === 'string'
+                        ? updates.blocks.split(',').map(s => s.trim()).filter(Boolean)
                         : ['Block A', 'Block B']);
             }
 
@@ -324,7 +324,7 @@ const supabaseDb = {
                     }
                     this._localCatalogVersion = remoteVer;
                 }
-            } catch (e) {}
+            } catch (e) { }
         },
 
         async bumpCatalogVersion() {
@@ -347,18 +347,28 @@ const supabaseDb = {
                         updated_at: new Date().toISOString()
                     }]);
                 }
-            } catch (e) {}
+            } catch (e) { }
             return nextVer;
         },
 
         _extractProductHostel(p) {
             if (!p) return 'BH-13';
-            if (p.hostel_id && p.hostel_id !== 'all' && p.hostel_id !== 'ALL') {
-                return this._normalizeHostelCode(p.hostel_id);
-            }
             const hostelMatch = (p.tags || '').match(/hostel:\s*([A-Za-z0-9_ -]+?)(?:,|$)/i);
-            if (hostelMatch && hostelMatch[1]) {
-                return this._normalizeHostelCode(hostelMatch[1]);
+            const tagHostel = (hostelMatch && hostelMatch[1]) ? this._normalizeHostelCode(hostelMatch[1]) : null;
+            const tagNorm = tagHostel ? tagHostel.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+
+            if (p.hostel_id && p.hostel_id !== 'all' && p.hostel_id !== 'ALL') {
+                const colHostel = this._normalizeHostelCode(p.hostel_id);
+                const colNorm = colHostel.toUpperCase().replace(/[^A-Z0-9]/g, '');
+                // PostgreSQL products.hostel_id defaults to BH-13 when omitted or dropped on FK fallback;
+                // honor explicit non-campus hostel:<id> tag when column is still at the BH-13 default.
+                if (colNorm === 'BH13' && tagHostel && tagNorm !== 'BH13' && tagNorm !== 'ALL' && tagNorm !== 'CAMPUS') {
+                    return tagHostel;
+                }
+                return colHostel;
+            }
+            if (tagHostel) {
+                return tagHostel;
             }
             return 'BH-13';
         },
@@ -398,7 +408,7 @@ const supabaseDb = {
             const rawStock = (p.stock_left !== undefined && p.stock_left !== null) ? parseInt(p.stock_left, 10) : 0;
             const stock_left = isNaN(rawStock) || rawStock < 0 ? 0 : rawStock;
             const in_stock = Boolean(stock_left > 0 && p.in_stock !== false);
-            
+
             // Extract normalized hostel_id and explicit assigned_hostels from direct column or tag fallback
             const assigned_hostels = this._extractAssignedHostels(p);
             const hostel_id = assigned_hostels && assigned_hostels.length > 0
@@ -458,7 +468,7 @@ const supabaseDb = {
             const assignedList = Array.isArray(prod.assigned_hostels) && prod.assigned_hostels.length > 0
                 ? prod.assigned_hostels
                 : null;
-            
+
             // Preserve origin hostel identity while assigning active hostel view
             prod.origin_hostel = this._normalizeHostelCode(rawOrigin);
             prod.hostel_id = normalizedTarget;
@@ -500,7 +510,7 @@ const supabaseDb = {
                 const hostelGroupService = require('../services/hostelGroupService');
                 const siblings = hostelGroupService.getSiblingHostels(normalizedTarget);
                 isSharedSibling = siblings.some(s => s.toUpperCase().replace(/[^A-Z0-9]/g, '') === originHostel);
-            } catch (e) {}
+            } catch (e) { }
             const isLocalCustom = (originHostel === targetHostelNorm) || isSharedSibling;
 
             const override = hostelInventory[prod.id];
@@ -662,7 +672,7 @@ const supabaseDb = {
                 try {
                     const inv = await supabaseDb.inventory.getHostelInventory(targetHostel, forceFresh);
                     return this._applyHostelStockOverlay(prod, targetHostel, inv);
-                } catch (e) {}
+                } catch (e) { }
             }
             return prod;
         },
@@ -685,7 +695,7 @@ const supabaseDb = {
                 let inv = {};
                 try {
                     inv = await supabaseDb.inventory.getHostelInventory(cleanHostel, forceFresh);
-                } catch (e) {}
+                } catch (e) { }
                 return data.map(p => {
                     const prod = this._formatProduct(p);
                     return this._applyHostelStockOverlay(prod, cleanHostel, inv);
@@ -695,7 +705,7 @@ const supabaseDb = {
                 if (supabaseDb.inventory) {
                     try {
                         allInventories = await supabaseDb.inventory.getAllHostelInventories(forceFresh);
-                    } catch (e) {}
+                    } catch (e) { }
                 }
                 return data.map(p => {
                     const prod = this._formatProduct(p);
@@ -757,7 +767,7 @@ const supabaseDb = {
                 let inv = {};
                 try {
                     inv = await supabaseDb.inventory.getHostelInventory(cleanHostel);
-                } catch (e) {}
+                } catch (e) { }
                 return data.map(p => {
                     const prod = this._formatProduct(p);
                     return this._applyHostelStockOverlay(prod, cleanHostel, inv);
@@ -767,7 +777,7 @@ const supabaseDb = {
                 if (supabaseDb.inventory) {
                     try {
                         allInventories = await supabaseDb.inventory.getAllHostelInventories();
-                    } catch (e) {}
+                    } catch (e) { }
                 }
                 return data.map(p => {
                     const prod = this._formatProduct(p);
@@ -809,7 +819,7 @@ const supabaseDb = {
                 let inv = {};
                 try {
                     inv = await supabaseDb.inventory.getHostelInventory(cleanHostel);
-                } catch (e) {}
+                } catch (e) { }
                 formatted = data.map(p => {
                     const prod = this._formatProduct(p);
                     return this._applyHostelStockOverlay(prod, cleanHostel, inv);
@@ -819,7 +829,7 @@ const supabaseDb = {
                 if (supabaseDb.inventory) {
                     try {
                         allInventories = await supabaseDb.inventory.getAllHostelInventories();
-                    } catch (e) {}
+                    } catch (e) { }
                 }
                 formatted = data.map(p => {
                     const prod = this._formatProduct(p);
@@ -993,7 +1003,7 @@ const supabaseDb = {
                 let latestProduct = null;
                 try {
                     latestProduct = await this.getById(id, options.hostelId || null, true);
-                } catch (e) {}
+                } catch (e) { }
                 const conflictErr = new Error(
                     `Conflict: This product was updated by another administrator${currentVersion ? ` (v${currentVersion})` : ''}. Please review the latest values before saving.`
                 );
@@ -1227,7 +1237,7 @@ const supabaseDb = {
                                         })
                                         .eq('id', row.id);
                                 }
-                            } catch (pErr) {}
+                            } catch (pErr) { }
                         }
                     }
                 } catch (dbErr) {
@@ -1276,7 +1286,7 @@ const supabaseDb = {
             try {
                 const hostelGroupService = require('../services/hostelGroupService');
                 poolId = hostelGroupService.getSharedPoolId(normHostel);
-            } catch (e) {}
+            } catch (e) { }
             const key = this._getStorageKey(poolId);
 
             if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
@@ -1310,7 +1320,7 @@ const supabaseDb = {
                                         this._memoryHostelInventory.set(normHostel, parsed);
                                         return parsed;
                                     }
-                                } catch (parseErr) {}
+                                } catch (parseErr) { }
                             } else if (!data) {
                                 // Authoritative empty inventory when Supabase has no row yet for this hostel
                                 const emptyInv = {};
@@ -1378,7 +1388,7 @@ const supabaseDb = {
                                         result[normHostel] = parsed;
                                         this._memoryHostelInventory.set(normHostel, parsed);
                                     }
-                                } catch (e) {}
+                                } catch (e) { }
                             }
                         }
                     } catch (dbErr) {
@@ -1408,7 +1418,7 @@ const supabaseDb = {
                 const hostelGroupService = require('../services/hostelGroupService');
                 poolId = hostelGroupService.getSharedPoolId(normHostel);
                 siblingHostels = hostelGroupService.getSiblingHostels(normHostel);
-            } catch (e) {}
+            } catch (e) { }
 
             const key = this._getStorageKey(poolId);
             const supabase = getSupabaseClient();
@@ -1436,7 +1446,7 @@ const supabaseDb = {
                             if (parsed && typeof parsed === 'object') {
                                 currentInv = { ...parsed };
                             }
-                        } catch (pErr) {}
+                        } catch (pErr) { }
                     }
 
                     // Deep-copy target keys via mutator
@@ -1682,7 +1692,7 @@ const supabaseDb = {
 
             // Asynchronously delete duplicate rows so PostgreSQL database stays perfectly clean
             if (duplicateIdsToDelete.length > 0) {
-                supabase.from('cart_items').delete().in('id', duplicateIdsToDelete).then(() => {}).catch(err => {
+                supabase.from('cart_items').delete().in('id', duplicateIdsToDelete).then(() => { }).catch(err => {
                     console.warn('[Cart Deduplication Cleanup]:', err.message);
                 });
             }
@@ -1829,7 +1839,7 @@ const supabaseDb = {
                             targetQty = 0;
                         }
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
 
             // Fetch ALL existing rows for this user and product
@@ -2024,7 +2034,7 @@ const supabaseDb = {
                         return true;
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
             return false;
         },
 
@@ -2061,14 +2071,14 @@ const supabaseDb = {
             try {
                 const hostelGroupService = require('../services/hostelGroupService');
                 poolId = hostelGroupService.getSharedPoolId(norm);
-            } catch (e) {}
+            } catch (e) { }
             const lockKey = `inv_lock:${poolId}`;
             const prevLock = this._hostelInventoryLocks.get(lockKey) || Promise.resolve();
             let release;
             const currentLock = new Promise(resolve => { release = resolve; });
             this._hostelInventoryLocks.set(lockKey, currentLock);
 
-            await prevLock.catch(() => {});
+            await prevLock.catch(() => { });
 
             try {
                 return await fn();
@@ -2087,7 +2097,7 @@ const supabaseDb = {
             const currentLock = new Promise(resolve => { release = resolve; });
             this._orderCancelLocks.set(lockKey, currentLock);
 
-            await prevLock.catch(() => {});
+            await prevLock.catch(() => { });
 
             try {
                 return await fn();
@@ -2284,7 +2294,7 @@ const supabaseDb = {
                     try {
                         await supabase.from('order_items').delete().eq('order_id', orderId);
                         await supabase.from('orders').delete().eq('id', orderId);
-                    } catch (cleanupErr) {}
+                    } catch (cleanupErr) { }
 
                     for (const su of stockUpdates) {
                         try {
@@ -2292,7 +2302,7 @@ const supabaseDb = {
                                 stock_left: su.previousStock,
                                 in_stock: su.previousStock > 0
                             });
-                        } catch (revertErr) {}
+                        } catch (revertErr) { }
                     }
                     throw orderInsertErr;
                 }
@@ -2357,7 +2367,7 @@ const supabaseDb = {
                     this._memoryOrderSnapshots = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
                     return this._memoryOrderSnapshots;
                 }
-            } catch (e) {}
+            } catch (e) { }
             this._memoryOrderSnapshots = {};
             return this._memoryOrderSnapshots;
         },
@@ -2386,7 +2396,7 @@ const supabaseDb = {
                         const dir = path.dirname(snapshotsPath);
                         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
                         fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
-                    } catch (fsErr) {}
+                    } catch (fsErr) { }
                 }
 
                 // Mirror into audit_logs asynchronously
@@ -2399,7 +2409,7 @@ const supabaseDb = {
                         reason: orderId,
                         metadata: { items: itemSnapshots, hostel_id: hostelId },
                         created_at: new Date().toISOString()
-                    }]).then(() => {}).catch(() => {});
+                    }]).then(() => { }).catch(() => { });
                 }
             } catch (err) {
                 console.warn('[Save Snapshot Error]:', err.message);
@@ -2421,7 +2431,7 @@ const supabaseDb = {
                     this._restockedOrdersSet.add(orderId);
                     return true;
                 }
-            } catch (e) {}
+            } catch (e) { }
             return false;
         },
 
@@ -2441,7 +2451,7 @@ const supabaseDb = {
                         const dir = path.dirname(snapshotsPath);
                         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
                         fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
-                    } catch (fsErr) {}
+                    } catch (fsErr) { }
                 }
             } catch (err) {
                 console.warn('[Mark Restocked Snapshot Warning]:', err.message);
@@ -2696,7 +2706,7 @@ const supabaseDb = {
             if (hostelId && hostelId !== 'all') {
                 try {
                     query = query.eq('hostel_id', hostelId);
-                } catch (e) {}
+                } catch (e) { }
             }
             query = query.order('created_at', { ascending: false });
 
@@ -2784,7 +2794,7 @@ const supabaseDb = {
                 let order = null;
                 try {
                     order = await this.getOrderById(orderId);
-                } catch (e) {}
+                } catch (e) { }
 
                 if (!order) {
                     const snap = this.getOrderSnapshot(orderId);
@@ -2861,7 +2871,7 @@ const supabaseDb = {
                                 .select('product_id, quantity')
                                 .eq('order_id', orderId);
                             if (dbItems && dbItems.length > 0) items = dbItems;
-                        } catch (e) {}
+                        } catch (e) { }
                     }
 
                     if (items && items.length > 0) {
@@ -2870,7 +2880,7 @@ const supabaseDb = {
                             try {
                                 const rt = require('../realtime');
                                 broadcastInventoryUpdate = rt.broadcastInventoryUpdate;
-                            } catch (e) {}
+                            } catch (e) { }
 
                             for (const item of items) {
                                 const pId = item.product_id || item.productId || item.id;
@@ -2899,7 +2909,7 @@ const supabaseDb = {
                     if (typeof rt.broadcastStatusUpdate === 'function') {
                         rt.broadcastStatusUpdate(orderId, 'Cancelled');
                     }
-                } catch (e) {}
+                } catch (e) { }
 
                 return {
                     success: true,
@@ -3037,7 +3047,7 @@ const supabaseDb = {
                         edits: editsList,
                         latest_edit: meta.latest_edit || (editsList.length > 0 ? editsList[editsList.length - 1] : null)
                     };
-                } catch (e) {}
+                } catch (e) { }
             }
             if (riderName === 'Alex' || riderName === 'Campus Express' || riderName === 'unassigned' || riderName === 'Unassigned') {
                 return {
@@ -3403,7 +3413,7 @@ const supabaseDb = {
             // 5. Structure audit trail into order metadata
             let currentMeta = {};
             if (order.rider_name && typeof order.rider_name === 'string' && order.rider_name.trim().startsWith('{')) {
-                try { currentMeta = JSON.parse(order.rider_name); } catch (e) {}
+                try { currentMeta = JSON.parse(order.rider_name); } catch (e) { }
             } else if (order.rider_name && order.rider_name !== 'unassigned') {
                 currentMeta = { name: order.rider_name, assigned_to_name: order.rider_name };
             }
@@ -3472,7 +3482,7 @@ const supabaseDb = {
             let order = null;
             try {
                 order = await this.getOrderById(orderId);
-            } catch (e) {}
+            } catch (e) { }
 
             // Restock items if order wasn't already delivered or cancelled/restocked
             if (order && !['Delivered', 'delivered', 'Cancelled', 'cancelled'].includes(order.status)) {
@@ -3512,7 +3522,7 @@ const supabaseDb = {
                     localDb.db.prepare('DELETE FROM order_items WHERE order_id = ?').run(orderId);
                     localDb.db.prepare('DELETE FROM orders WHERE id = ?').run(orderId);
                 }
-            } catch (e) {}
+            } catch (e) { }
 
             // 5. Clean up snapshots
             try {
@@ -3529,7 +3539,7 @@ const supabaseDb = {
                         }
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
 
             // 6. Invalidate caches
             cache.invalidateOrders();
@@ -3767,7 +3777,7 @@ const supabaseDb = {
                 const userOrders = (allOrders || []).filter(o => o.user_id === u.id);
                 const delivered = userOrders.filter(o => o.status === 'Delivered');
                 const totalSpent = delivered.reduce((sum, o) => sum + Number(o.total || 0), 0);
-                
+
                 let lastOrderDate = null;
                 if (userOrders.length > 0) {
                     const sortedOrders = [...userOrders].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
@@ -3781,7 +3791,7 @@ const supabaseDb = {
                         const parsed = JSON.parse(u.dob);
                         address = parsed.address || null;
                         lastLogin = parsed.last_login || null;
-                    } catch(e) {}
+                    } catch (e) { }
                 }
 
                 return {
@@ -3807,14 +3817,14 @@ const supabaseDb = {
                     try {
                         meta = JSON.parse(address);
                         address = meta.address || '';
-                    } catch(e) {}
+                    } catch (e) { }
                 } else if (address) {
                     meta.address = address;
                 }
                 meta.last_login = new Date().toISOString();
                 // CRUCIAL: Retain any employee roles and hostel assignment in dob metadata
                 await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', userId);
-            } catch (e) {}
+            } catch (e) { }
         }
     },
 
@@ -3938,7 +3948,7 @@ const supabaseDb = {
                     this._memoryLockMeta = JSON.parse(fs.readFileSync(this._lockMetaFilePath, 'utf8'));
                     return this._memoryLockMeta;
                 }
-            } catch (e) {}
+            } catch (e) { }
             this._memoryLockMeta = {};
             return this._memoryLockMeta;
         },
@@ -3953,7 +3963,7 @@ const supabaseDb = {
                     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
                     fs.writeFileSync(this._lockMetaFilePath, JSON.stringify(current, null, 2), 'utf8');
                 }
-            } catch (e) {}
+            } catch (e) { }
         },
 
         _normalizeHostelId(hostelId) {
@@ -4012,7 +4022,7 @@ const supabaseDb = {
                     if (!error && data) {
                         fetchedRecord = data;
                     }
-                } catch (e) {}
+                } catch (e) { }
 
                 // If not found and key has space or hyphen, try alternate representation (e.g. store_BH 11 <-> store_BH-11)
                 if (!fetchedRecord && key.startsWith('store_')) {
@@ -4029,7 +4039,7 @@ const supabaseDb = {
                             if (altData) {
                                 fetchedRecord = altData;
                             }
-                        } catch (e) {}
+                        } catch (e) { }
                     }
                 }
 
@@ -4044,7 +4054,7 @@ const supabaseDb = {
                         if (sysUser?.password_hash) {
                             fetchedRecord = JSON.parse(sysUser.password_hash);
                         }
-                    } catch (e) {}
+                    } catch (e) { }
                 }
 
                 if (!fetchedRecord) {
@@ -4071,7 +4081,7 @@ const supabaseDb = {
                             fetchedRecord.opened_by_name = lockMeta.opened_by_name;
                         }
                     }
-                } catch (metaErr) {}
+                } catch (metaErr) { }
 
                 this._memoryHostelAvailability.set(key, fetchedRecord);
                 if (key === 'store_main') this._memoryAvailability = { ...this._memoryAvailability, ...fetchedRecord };
@@ -4083,7 +4093,7 @@ const supabaseDb = {
             // 1. Check Global Master Lock ('store_main')
             const masterRaw = await this._getRawRecord('store_main');
             const masterEnriched = this._enrichAvailability(masterRaw);
-            
+
             // Check if duration lock has expired on master
             if (masterRaw.is_locked && masterRaw.end_at) {
                 const now = new Date();
@@ -4188,7 +4198,7 @@ const supabaseDb = {
             let hostels = [];
             try {
                 hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
-            } catch (e) {}
+            } catch (e) { }
             if (!hostels || hostels.length === 0) {
                 hostels = [
                     { id: 'BH-13', name: 'Boys Hostel 13' },
@@ -4202,13 +4212,13 @@ const supabaseDb = {
             let staffList = [];
             try {
                 staffList = await supabaseDb.staff.getAllStaff();
-            } catch (e) {}
+            } catch (e) { }
             const staffMap = new Map();
             (staffList || []).forEach(s => {
                 if (s && s.id) staffMap.set(s.id, s);
             });
             // Authoritative owner & root fallbacks
-                        staffMap.set('admin_001', { id: 'admin_001', name: 'Main Admin', role: 'owner', is_owner: true });
+            staffMap.set('admin_001', { id: 'admin_001', name: 'Main Admin', role: 'owner', is_owner: true });
             staffMap.set('admin', { id: 'admin', name: 'Main Admin', role: 'owner', is_owner: true });
 
             const resolveAdmin = (id, fallbackManager = null) => {
@@ -4446,7 +4456,7 @@ const supabaseDb = {
                             await supabase
                                 .from('app_availability')
                                 .upsert([{ ...dbRecord, id: `store_${altSub}` }]);
-                        } catch (err) {}
+                        } catch (err) { }
                     }
                 }
 
@@ -4460,7 +4470,7 @@ const supabaseDb = {
                             dob: 'System Config',
                             role: 'student'
                         }]);
-                    } catch (userFallbackErr) {}
+                    } catch (userFallbackErr) { }
                 }
             }
 
@@ -4874,7 +4884,7 @@ const supabaseDb = {
             let hostels = [];
             try {
                 hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
-            } catch (hErr) {}
+            } catch (hErr) { }
 
             return admins.map(a => {
                 let roles = [];
@@ -4893,7 +4903,7 @@ const supabaseDb = {
                         }
                         if (meta.permissions && typeof meta.permissions === 'object') permissions = meta.permissions;
                         lastLogin = meta.last_login || null;
-                    } catch (e) {}
+                    } catch (e) { }
                 }
 
                 const isOwner = a.role === 'owner' || (Array.isArray(roles) && roles.includes('owner'));
@@ -4981,7 +4991,7 @@ const supabaseDb = {
             if (existingUser) {
                 // Protect primary owner account
                 let existingMeta = {};
-                try { existingMeta = JSON.parse(existingUser.dob || '{}'); } catch (e) {}
+                try { existingMeta = JSON.parse(existingUser.dob || '{}'); } catch (e) { }
                 const existingIsOwner = existingUser.role === 'owner' || (Array.isArray(existingMeta.roles) && existingMeta.roles.includes('owner'));
                 if (existingIsOwner) {
                     throw new Error('Owner account credentials cannot be overwritten via staff creation.');
@@ -5010,7 +5020,7 @@ const supabaseDb = {
 
                 if (cleanHostels.length > 0 && assignedRoles.includes('store_manager')) {
                     for (const hId of cleanHostels) {
-                        try { await supabaseDb.hostels.assignManager(hId, data.id); } catch (e) {}
+                        try { await supabaseDb.hostels.assignManager(hId, data.id); } catch (e) { }
                     }
                 }
 
@@ -5053,7 +5063,7 @@ const supabaseDb = {
 
             if (cleanHostels.length > 0 && assignedRoles.includes('store_manager')) {
                 for (const hId of cleanHostels) {
-                    try { await supabaseDb.hostels.assignManager(hId, data.id); } catch (e) {}
+                    try { await supabaseDb.hostels.assignManager(hId, data.id); } catch (e) { }
                 }
             }
 
@@ -5083,7 +5093,7 @@ const supabaseDb = {
             if (fetchErr || !current) throw new Error('Staff member not found');
 
             let curMeta = {};
-            try { curMeta = JSON.parse(current.dob || '{}'); } catch (e) {}
+            try { curMeta = JSON.parse(current.dob || '{}'); } catch (e) { }
             const isOwner = current.role === 'owner' || (Array.isArray(curMeta.roles) && curMeta.roles.includes('owner'));
             const payload = {};
 
@@ -5101,13 +5111,13 @@ const supabaseDb = {
             if ((updates.roles && Array.isArray(updates.roles)) || hasHostelUpdate || updates.permissions !== undefined) {
                 let currentMeta = {};
                 if (current.dob && current.dob.startsWith('{')) {
-                    try { currentMeta = JSON.parse(current.dob); } catch (e) {}
+                    try { currentMeta = JSON.parse(current.dob); } catch (e) { }
                 } else if (current.dob) {
                     currentMeta.address = current.dob;
                 }
                 const newRoles = updates.roles && Array.isArray(updates.roles) ? [...updates.roles] : (currentMeta.roles || []);
                 if (isOwner && !newRoles.includes('owner')) newRoles.unshift('owner');
-                
+
                 finalHostel = currentMeta.assigned_hostel_id || null;
                 finalHostels = Array.isArray(currentMeta.assigned_hostels) ? [...currentMeta.assigned_hostels] : (finalHostel ? [finalHostel] : []);
 
@@ -5138,7 +5148,7 @@ const supabaseDb = {
 
                 if (newRoles.includes('store_manager') && finalHostels.length > 0) {
                     for (const hId of finalHostels) {
-                        try { await supabaseDb.hostels.assignManager(hId, id); } catch (e) {}
+                        try { await supabaseDb.hostels.assignManager(hId, id); } catch (e) { }
                     }
                 }
 
@@ -5150,7 +5160,7 @@ const supabaseDb = {
                             await supabaseDb.hostels.removeManager(h.id);
                         }
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
 
             const { data, error } = await supabase
@@ -5170,7 +5180,7 @@ const supabaseDb = {
                         if (payload.dob) KNOWN_STAFF_FALLBACKS[id].dob = payload.dob;
                         if (payload.phone) KNOWN_STAFF_FALLBACKS[id].phone = payload.phone;
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
             cache.clearByPrefix('staff:');
 
@@ -5185,7 +5195,7 @@ const supabaseDb = {
                     if (Array.isArray(parsed.assigned_hostels)) {
                         assignedHostels = parsed.assigned_hostels;
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
             if (!assignedHostelId && assignedHostels.length > 0) {
                 assignedHostelId = assignedHostels[0];
@@ -5214,7 +5224,7 @@ const supabaseDb = {
             const { data: targetUser } = await supabase.from('users').select('id, role, dob').eq('id', id).maybeSingle();
             if (targetUser) {
                 let tMeta = {};
-                try { tMeta = JSON.parse(targetUser.dob || '{}'); } catch (e) {}
+                try { tMeta = JSON.parse(targetUser.dob || '{}'); } catch (e) { }
                 if (targetUser.role === 'owner' || (Array.isArray(tMeta.roles) && tMeta.roles.includes('owner'))) {
                     throw new Error('Owner account cannot be deleted or deactivated.');
                 }
@@ -5238,13 +5248,13 @@ const supabaseDb = {
                 const { data: u } = await supabase.from('users').select('dob, role').eq('id', id).single();
                 let meta = {};
                 if (u?.dob && u.dob.startsWith('{')) {
-                    try { meta = JSON.parse(u.dob); } catch (e) {}
+                    try { meta = JSON.parse(u.dob); } catch (e) { }
                 } else if (u?.dob) {
                     meta.address = u.dob;
                 }
                 meta.last_login = new Date().toISOString();
                 await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', id);
-            } catch (e) {}
+            } catch (e) { }
         }
     }
 };

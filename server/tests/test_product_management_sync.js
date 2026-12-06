@@ -131,6 +131,27 @@ function createAsyncCasSupabaseSimulator() {
                 created_at: '2026-11-01T10:00:00.000Z',
                 updated_at: '2026-11-01T10:00:00.000Z',
                 version: 1
+            }],
+            ['prod_gh1_soup_tag', {
+                id: 'prod_gh1_soup_tag',
+                hostel_id: 'BH-13',
+                name: 'Knor Sweet Corn Soup',
+                category: "Quick's Instant Food",
+                subcategory: 'Soups & Bowls',
+                price: 23,
+                mrp: 35,
+                cost_price: 15,
+                unit: 'piece',
+                size: '',
+                image_url: 'https://example.com/soup.jpg',
+                image_alt: 'Knor Sweet Corn Soup',
+                tags: 'stock:6, hostel:GH-1',
+                in_stock: true,
+                bestseller: false,
+                is_new: false,
+                created_at: '2026-12-05T17:38:07.674Z',
+                updated_at: '2026-12-05T17:38:07.674Z',
+                version: 1
             }]
         ]),
         app_availability: new Map([
@@ -730,11 +751,54 @@ async function runTests() {
         assert.strictEqual(gh1CustomEdit.data.product.price, 45);
         assert.strictEqual(gh1CustomEdit.data.product.description, '300ml iced latte');
 
+        // 6g-2. GH-1 admin CAN edit a GH-1 product whose DB hostel_id was still BH-13 default while tags say hostel:GH-1
+        const gh1TagProdView = await api('/api/products/prod_gh1_soup_tag?hostel_id=GH-1&force=true', {
+            headers: { Authorization: `Bearer ${gh1Token}` }
+        });
+        assert.strictEqual(gh1TagProdView.status, 200);
+        assert.strictEqual(gh1TagProdView.data.origin_hostel, 'GH-1', 'hostel:GH-1 tag must override BH-13 default column');
+        assert.strictEqual(gh1TagProdView.data.is_campus_baseline, false, 'GH-1 tagged item must not be marked as global campus baseline');
+        const gh1TagEdit = await api('/api/products/admin/update/prod_gh1_soup_tag', {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${gh1Token}` },
+            body: JSON.stringify({
+                hostel_id: 'GH-1',
+                name: 'Knor Sweet Corn Soup Hot',
+                price: 29,
+                stock_left: 9,
+                in_stock: true,
+                expected_version: gh1TagProdView.data.version
+            })
+        });
+        assert.strictEqual(gh1TagEdit.status, 200, `GH-1 admin must edit hostel:GH-1 tagged product cleanly, got ${gh1TagEdit.status}: ${JSON.stringify(gh1TagEdit.data)}`);
+        assert.strictEqual(gh1TagEdit.data.product.price, 29);
+        assert.strictEqual(gh1TagEdit.data.product.stock_left, 9);
+
+        // Unassigned BH-5 admin must NOT see or edit GH-1 tagged product
+        const bh5BlockedTagEdit = await api('/api/products/admin/update/prod_gh1_soup_tag', {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${bh5Token}` },
+            body: JSON.stringify({ hostel_id: 'BH-5', price: 1 })
+        });
+        assert.strictEqual(bh5BlockedTagEdit.status, 403, 'BH-5 admin must be forbidden on GH-1 tagged product');
+
+        // Store admin CANNOT tamper with prep_time_minutes or assigned_hostels on global baseline product
+        const baselineFoodTamper = await api('/api/products/admin/update/prod_base_chips', {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${gh1Token}` },
+            body: JSON.stringify({ hostel_id: 'GH-1', assigned_hostels: ['GH-1'] })
+        });
+        assert.strictEqual(baselineFoodTamper.status, 403, 'Store admin must NOT restrict global campus baseline assigned_hostels');
+
         // 6h. GH-1 GET /api/products?hostel_id=ALL must NOT leak BH-5 custom product
         const gh1ListRes = await api('/api/products', { headers: { Authorization: `Bearer ${gh1Token}` } });
         assert.strictEqual(gh1ListRes.status, 200);
         assert.strictEqual(gh1ListRes.data.products.some(p => p.id === 'prod_bh5_maggi'), false, 'GH-1 list must never expose BH-5 custom product');
         assert.strictEqual(gh1ListRes.data.products.some(p => p.id === 'prod_gh1_coffee'), true, 'GH-1 list must include GH-1 custom product');
+
+        const bh5ListRes = await api('/api/products?hostel_id=BH-5&force=true', { headers: { Authorization: `Bearer ${bh5Token}` } });
+        assert.strictEqual(bh5ListRes.status, 200);
+        assert.strictEqual(bh5ListRes.data.products.some(p => p.id === 'prod_gh1_soup_tag' && !p.deleted), false, 'BH-5 storefront must NOT expose GH-1 tagged custom product');
         console.log('   [PASS] Scenario 6: Hostel-wise isolation & super-admin permissions enforced strictly');
 
         // ============================================================
@@ -821,6 +885,7 @@ async function runTests() {
         assert.ok(adminJsContent.includes('expected_version: init.version'), 'admin.js must send optimistic lock expected_version');
         assert.ok(adminJsContent.includes('res.status === 409'), 'admin.js must handle 409 Conflict responses cleanly');
         assert.ok(adminJsContent.includes("localStorage.removeItem('lpuquick_admin_products_cache')"), 'admin.js logout must clear cached products');
+        assert.ok(adminJsContent.includes('isGlobalCampusCatalogItem') && adminJsContent.includes('setProductCatalogInputsLocked'), 'admin.js must guard global campus catalog fields for non-owners');
 
         const appJsContent = fs.readFileSync(path.join(__dirname, '..', '..', 'client', 'js', 'app.js'), 'utf8');
         assert.ok(appJsContent.includes("'CATALOG_UPDATE'"), 'Customer app.js must subscribe to CATALOG_UPDATE realtime events');
