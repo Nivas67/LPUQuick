@@ -2,12 +2,13 @@ const crypto = require('crypto');
 const partnerService = require('../services/partnerService');
 
 function getPartnerSigningSecret() {
-    return String(
+    const candidate = String(
         process.env.PARTNER_SESSION_SECRET ||
         process.env.JWT_SECRET ||
         process.env.SUPABASE_SERVICE_ROLE_KEY ||
         ''
     ).trim();
+    return candidate.length >= 16 ? candidate : '';
 }
 
 function getPartnerCandidateSecrets() {
@@ -15,7 +16,7 @@ function getPartnerCandidateSecrets() {
         process.env.PARTNER_SESSION_SECRET,
         process.env.JWT_SECRET,
         process.env.SUPABASE_SERVICE_ROLE_KEY
-    ].map(s => String(s || '').trim()).filter(Boolean)));
+    ].map(s => String(s || '').trim()).filter(s => s.length >= 16)));
 }
 
 /**
@@ -93,7 +94,7 @@ function verifyPartnerToken(tokenString) {
 
     try {
         const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
-        if (!payload.sub || !payload.exp || Date.now() > payload.exp) {
+        if (!payload.sub || !payload.iat || !payload.exp || Date.now() > payload.exp) {
             return null;
         }
         return payload;

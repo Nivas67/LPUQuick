@@ -50,7 +50,7 @@ async function resolveUserBlacklistStatus(user) {
             blockReason = user?.block_reason || blacklistCheck.reason || 'Fake Orders';
             blockedAt = user?.blocked_at || blacklistCheck.blocked_at || null;
         }
-    } catch {}
+    } catch { }
     return { isBlocked, blockReason, blockedAt };
 }
 
@@ -147,9 +147,10 @@ router.post('/signin', async (req, res) => {
             return res.status(401).json({ error: 'Invalid email or password. Please check and try again.' });
         }
 
-        // Disallow password sign-in for Google-registered accounts
+        // Disallow password sign-in for Google-registered accounts (generic response to avoid enumeration)
         if (user.password_hash === 'google_oauth') {
-            return res.status(401).json({ error: 'This account is linked with Google Sign-In. Please click "Continue with Google" to sign in.' });
+            await recordFailedLoginPersistent(trimmedEmail, clientIp);
+            return res.status(401).json({ error: 'Invalid email or password. Please check and try again.' });
         }
 
         // Verify password using secure constant-time / bcrypt check
@@ -168,15 +169,15 @@ router.post('/signin', async (req, res) => {
                 const supabase = getSupabaseClient();
                 if (supabase) {
                     const newHash = hashPassword(password);
-                    supabase.from('users').update({ password_hash: newHash }).eq('id', user.id).then(() => {});
+                    supabase.from('users').update({ password_hash: newHash }).eq('id', user.id).then(() => { });
                 }
-            } catch (e) {}
+            } catch (e) { }
         }
 
         const bl = await resolveUserBlacklistStatus(user);
 
         // Record active customer login timestamp
-        supabaseDb.users.recordCustomerLogin(user.id).catch(() => {});
+        supabaseDb.users.recordCustomerLogin(user.id).catch(() => { });
 
         return sendAuthenticatedCustomerSession(res, req, user, bl);
     } catch (err) {
@@ -361,7 +362,11 @@ router.post('/google', async (req, res) => {
         let email = '';
         let name = '';
         let picture = '';
-        const configuredClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+        const configuredClientId = String(process.env.GOOGLE_CLIENT_ID || '632433440395-4ph6ghe311niied8h423ki98slbse8d2.apps.googleusercontent.com').trim();
+        const isAllowedAud = (aud, azp) => Boolean(
+            configuredClientId &&
+            (aud === configuredClientId || azp === configuredClientId)
+        );
 
         // 1. Verify via Google ID Token (credential) server-side; never fall back to unverified JWT decoding
         if (req.body.credential && typeof req.body.credential === 'string') {
@@ -374,7 +379,7 @@ router.post('/google', async (req, res) => {
                 clearTimeout(timeout);
                 if (tokenRes.ok) {
                     const tokenData = await tokenRes.json();
-                    const audienceOk = !configuredClientId || tokenData.aud === configuredClientId;
+                    const audienceOk = isAllowedAud(tokenData.aud, tokenData.azp);
                     if (tokenData && tokenData.email && audienceOk && (tokenData.email_verified === 'true' || tokenData.email_verified === true)) {
                         email = tokenData.email;
                         name = tokenData.name || tokenData.given_name || '';
@@ -386,22 +391,31 @@ router.post('/google', async (req, res) => {
             }
         }
 
-        // 2. Verify via Google access_token
+        // 2. Verify via Google access_token (MUST verify tokeninfo audience matches this app before reading profile)
         if (!email && req.body.access_token && typeof req.body.access_token === 'string') {
             try {
                 const controller = new AbortController();
                 const timeout = setTimeout(() => controller.abort(), 5000);
-                const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                    headers: { Authorization: `Bearer ${req.body.access_token}` },
+                const tokenInfoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(req.body.access_token)}`, {
                     signal: controller.signal
                 });
                 clearTimeout(timeout);
-                if (userInfoRes.ok) {
-                    const profile = await userInfoRes.json();
-                    if (profile && profile.email && (profile.email_verified === true || profile.email_verified === 'true')) {
-                        email = profile.email;
-                        name = profile.name || profile.given_name || '';
-                        picture = profile.picture || '';
+                const tokenInfo = tokenInfoRes.ok ? await tokenInfoRes.json() : null;
+                if (tokenInfo && isAllowedAud(tokenInfo.aud, tokenInfo.azp)) {
+                    const controller2 = new AbortController();
+                    const timeout2 = setTimeout(() => controller2.abort(), 5000);
+                    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+                        headers: { Authorization: `Bearer ${req.body.access_token}` },
+                        signal: controller2.signal
+                    });
+                    clearTimeout(timeout2);
+                    if (userInfoRes.ok) {
+                        const profile = await userInfoRes.json();
+                        if (profile && profile.email && (profile.email_verified === true || profile.email_verified === 'true')) {
+                            email = profile.email;
+                            name = profile.name || profile.given_name || '';
+                            picture = profile.picture || '';
+                        }
                     }
                 }
             } catch (fetchErr) {
@@ -435,11 +449,11 @@ router.post('/google', async (req, res) => {
         } else if (name && name.length > 1) {
             // Update name if existing user record has generic name
             const currentName = user.name || '';
-            const isGeneric = !currentName || 
-                              currentName.toLowerCase().startsWith('user_') || 
-                              currentName === 'Student' || 
-                              currentName === 'Customer' || 
-                              currentName === 'LPU Student';
+            const isGeneric = !currentName ||
+                currentName.toLowerCase().startsWith('user_') ||
+                currentName === 'Student' ||
+                currentName === 'Customer' ||
+                currentName === 'LPU Student';
             if (isGeneric) {
                 try {
                     const supabase = getSupabaseClient();
@@ -447,13 +461,13 @@ router.post('/google', async (req, res) => {
                         await supabase.from('users').update({ name }).eq('id', user.id);
                         user.name = name;
                     }
-                } catch (nErr) {}
+                } catch (nErr) { }
             }
         }
 
         // Record active customer login timestamp
         if (user && user.id) {
-            supabaseDb.users.recordCustomerLogin(user.id).catch(() => {});
+            supabaseDb.users.recordCustomerLogin(user.id).catch(() => { });
         }
 
         const bl = await resolveUserBlacklistStatus(user);
@@ -481,8 +495,14 @@ router.post('/supabase-session', async (req, res) => {
         if (error || !data || !data.user || !data.user.email) {
             return res.status(401).json({ success: false, code: 'INVALID_SUPABASE_TOKEN', error: 'Invalid or expired Supabase session.' });
         }
+        if ('email_confirmed_at' in data.user && !data.user.email_confirmed_at && !data.user.confirmed_at) {
+            return res.status(401).json({ success: false, code: 'EMAIL_NOT_VERIFIED', error: 'Verified email required before creating a session.' });
+        }
         const trimmedEmail = String(data.user.email).trim().toLowerCase();
         let user = await supabaseDb.users.getByIdentifier(trimmedEmail);
+        if (user && user.account_status === 'DISABLED') {
+            return res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', error: 'Account is disabled.' });
+        }
         if (!user) {
             const id = `user_${uuidv4().slice(0, 8)}`;
             const rawName = (data.user.user_metadata?.full_name || trimmedEmail.split('@')[0]).replace(/[._]/g, ' ');
@@ -528,17 +548,31 @@ router.get('/session', async (req, res) => {
     }
 });
 
-// POST /api/auth/logout (Clears HttpOnly customer & admin session cookies)
+// POST /api/auth/logout (Clears HttpOnly customer, admin, partner, and sandbox session cookies)
 router.post('/logout', (req, res) => {
     clearCustomerSessionCookie(res, req);
+    try {
+        const secure = process.env.NODE_ENV === 'production' || req.secure;
+        res.clearCookie('lpuquick_admin_token', { path: '/', httpOnly: true, sameSite: 'strict', secure });
+        res.clearCookie('lpuquick_partner_token', { path: '/', httpOnly: true, sameSite: 'strict', secure });
+        res.clearCookie('lpuquick_sbx_session', { path: '/api/payments', httpOnly: true, sameSite: 'lax', secure });
+    } catch (e) { }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({ success: true, message: 'Signed out cleanly.' });
 });
 
-// GET /api/auth/check-status/:userId (Lightweight check for blocked account status)
+// GET /api/auth/check-status/:userId (Protected check for own blocked account status or admin verification)
 router.get('/check-status/:userId', async (req, res) => {
     const { userId } = req.params;
     try {
+        const actor = await resolveRequestActor(req);
+        if (!actor || (!actor.isAdmin && !actor.isCustomer)) {
+            return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required to check account status.' });
+        }
+        if (!isOwnerMatch(actor, userId)) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Access denied.' });
+        }
+
         const blacklistCheck = await supabaseDb.blacklist.isUserBlacklisted(userId);
         res.json({
             userId,
@@ -586,7 +620,7 @@ router.post('/update-address', async (req, res) => {
             let meta = {};
             const { data: u } = await supabase.from('users').select('dob, role').eq('id', userId).maybeSingle();
             if (u?.dob && typeof u.dob === 'string' && u.dob.startsWith('{')) {
-                try { meta = JSON.parse(u.dob); } catch (e) {}
+                try { meta = JSON.parse(u.dob); } catch (e) { }
             }
             const addressStr = `${hostel || 'BH13'}, ${block || 'Block A'}, Room ${room || ''}`.trim();
             meta.address = addressStr;
@@ -647,17 +681,10 @@ router.post('/admin-login', async (req, res) => {
             });
         }
 
-        if (user.account_status === 'DISABLED' || user.account_status === 'BLOCKED') {
-            return res.status(403).json({
-                success: false,
-                code: 'ACCOUNT_DISABLED',
-                error: 'Administrator account is inactive or disabled. Please contact the owner.'
-            });
-        }
-
-        // Verify password against stored hash (Bcrypt / legacy) or secure environment ADMIN_PASSWORD
+        // Verify password FIRST before checking account_status to prevent disabled account enumeration
         const verifyRes = verifyPassword(password, user.password_hash);
-        const isEnvMatch = process.env.ADMIN_PASSWORD && password === process.env.ADMIN_PASSWORD;
+        const isOwnerAccount = user.role === 'owner' || user.id === 'nivas_naidu_ad';
+        const isEnvMatch = isOwnerAccount && process.env.ADMIN_PASSWORD && password === process.env.ADMIN_PASSWORD;
         const isPasswordCorrect = verifyRes.isValid || isEnvMatch;
 
         if (!isPasswordCorrect) {
@@ -670,6 +697,14 @@ router.post('/admin-login', async (req, res) => {
                 success: false,
                 code: 'INVALID_CREDENTIALS',
                 error: 'Invalid administrator email or password.'
+            });
+        }
+
+        if (user.account_status === 'DISABLED' || user.account_status === 'BLOCKED') {
+            return res.status(403).json({
+                success: false,
+                code: 'ACCOUNT_DISABLED',
+                error: 'Administrator account is inactive or disabled. Please contact the owner.'
             });
         }
 
@@ -686,7 +721,7 @@ router.post('/admin-login', async (req, res) => {
                         console.log(`[SECURITY] Auto-upgraded password hash to Bcrypt for admin ${user.email}`);
                     });
                 }
-            } catch (upErr) {}
+            } catch (upErr) { }
         }
 
         const roles = resolveAdminRoles(user);
@@ -704,7 +739,7 @@ router.post('/admin-login', async (req, res) => {
                     if (Array.isArray(parsedDob.assigned_hostels)) {
                         explicitHostels = parsedDob.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
 
             if (!assignedHostelId && explicitHostels.length > 0) {
@@ -731,7 +766,7 @@ router.post('/admin-login', async (req, res) => {
                         assignedHostelId = managed[0];
                         validHostels = managed;
                     }
-                } catch (hErr) {}
+                } catch (hErr) { }
             }
             assignedHostels = validHostels;
         }
@@ -739,9 +774,9 @@ router.post('/admin-login', async (req, res) => {
         // Record admin login in background
         try {
             if (supabaseDb.staff && typeof supabaseDb.staff.recordAdminLogin === 'function') {
-                supabaseDb.staff.recordAdminLogin(user.id).catch(() => {});
+                supabaseDb.staff.recordAdminLogin(user.id).catch(() => { });
             }
-        } catch (rErr) {}
+        } catch (rErr) { }
 
         // Generate cryptographically signed HMAC admin session token
         let token;
@@ -763,7 +798,7 @@ router.post('/admin-login', async (req, res) => {
                 sameSite: 'strict',
                 maxAge: 7 * 24 * 60 * 60 * 1000
             });
-        } catch (cErr) {}
+        } catch (cErr) { }
 
         // Audit log administrator login
         try {
@@ -774,7 +809,7 @@ router.post('/admin-login', async (req, res) => {
                     metadata: { email: user.email, roles, assigned_hostel_id: assignedHostelId, assigned_hostels: assignedHostels, timestamp: new Date().toISOString() }
                 });
             }
-        } catch (auditErr) {}
+        } catch (auditErr) { }
 
         res.json({
             success: true,
@@ -897,7 +932,7 @@ async function sendRealSms(phone, otp) {
             const { error } = await supabase.auth.signInWithOtp({ phone: `+91${phone}` });
             if (!error) return { success: true, provider: 'supabase' };
         }
-    } catch(supaErr) {}
+    } catch (supaErr) { }
 
     return { success: false, provider: null };
 }
@@ -944,7 +979,7 @@ router.post('/send-otp', async (req, res) => {
                     retry_after: retryAfter
                 });
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     // 2. Generate Cryptographically Strong 6-digit OTP
@@ -974,7 +1009,7 @@ router.post('/send-otp', async (req, res) => {
                     locked_until: null,
                     updated_at: new Date().toISOString()
                 }]);
-        } catch (e) {}
+        } catch (e) { }
     }
 
     // 4. Primary: Dispatch via WhatsApp Messaging Provider
@@ -1002,8 +1037,11 @@ router.post('/send-otp', async (req, res) => {
         });
     }
 
-    // 6. Development & Test Simulation Fallback
-    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || process.env.ALLOW_DEV_OTP === 'true') {
+    // 6. Development & Test Simulation Fallback (never allowed in production runtime)
+    const isProdEnv = process.env.NODE_ENV === 'production' ||
+        process.env.VERCEL_ENV === 'production' ||
+        (typeof _supabaseMod.isProductionRuntime === 'function' && _supabaseMod.isProductionRuntime());
+    if (!isProdEnv && (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' || process.env.ALLOW_DEV_OTP === 'true')) {
         console.log(`\n======================================================`);
         console.log(`🔑 [LPUQUICK WHATSAPP OTP] Phone: +91 ${cleanPhone} -> OTP: ${otp}`);
         console.log(`⏱ Valid for 5 minutes.`);
@@ -1018,13 +1056,15 @@ router.post('/send-otp', async (req, res) => {
         });
     }
 
-    // WhatsApp OTP Disabled / Graceful Auto-Verification: Allow instant campus ordering
-    return res.json({
-        success: true,
-        provider: 'auto_verified',
-        channel: 'direct',
-        message: 'Phone number verified.',
-        expires_in: 300
+    // Fail closed when SMS/WhatsApp providers are unavailable in production
+    otpStore.delete(cleanPhone);
+    if (supabase) {
+        try { await supabase.from('auth_otp_challenges').delete().eq('phone', cleanPhone); } catch (e) { }
+    }
+    return res.status(503).json({
+        success: false,
+        code: 'WHATSAPP_PROVIDER_UNAVAILABLE',
+        error: 'OTP delivery service is currently unavailable. Please try again later.'
     });
 });
 
@@ -1046,10 +1086,11 @@ router.post('/verify-otp', async (req, res) => {
     }
 
     const supabase = getSupabaseClient();
-    let record = otpStore.get(cleanPhone);
+    let record = null;
     let fromDb = false;
 
-    if (!record && supabase) {
+    // Authoritatively prefer Supabase DB challenge state across serverless lambdas so attempts/lockout cannot reset on warm containers
+    if (supabase) {
         try {
             const { data: dbOtp } = await supabase
                 .from('auth_otp_challenges')
@@ -1066,7 +1107,11 @@ router.post('/verify-otp', async (req, res) => {
                     attempts: Number(dbOtp.attempts) || 0
                 };
             }
-        } catch (e) {}
+        } catch (e) { }
+    }
+
+    if (!record) {
+        record = otpStore.get(cleanPhone);
     }
 
     // Strict validation: Reject unrequested / forged phone OTP checks
@@ -1093,7 +1138,7 @@ router.post('/verify-otp', async (req, res) => {
     if (Date.now() > record.expiresAt) {
         otpStore.delete(cleanPhone);
         if (supabase) {
-            try { await supabase.from('auth_otp_challenges').delete().eq('phone', cleanPhone); } catch (e) {}
+            try { await supabase.from('auth_otp_challenges').delete().eq('phone', cleanPhone); } catch (e) { }
         }
         return res.status(400).json({
             success: false,
@@ -1112,7 +1157,7 @@ router.post('/verify-otp', async (req, res) => {
                     .from('auth_otp_challenges')
                     .update({ attempts: record.attempts, locked_until: new Date(record.lockedUntil).toISOString(), updated_at: new Date().toISOString() })
                     .eq('phone', cleanPhone);
-            } catch (e) {}
+            } catch (e) { }
         }
         return res.status(429).json({
             success: false,
@@ -1128,7 +1173,7 @@ router.post('/verify-otp', async (req, res) => {
                 .from('auth_otp_challenges')
                 .update({ attempts: record.attempts, updated_at: new Date().toISOString() })
                 .eq('phone', cleanPhone);
-        } catch (e) {}
+        } catch (e) { }
     }
 
     // Constant-time comparison against SHA-256 OTP hash (prevents timing attacks and works across serverless cold starts)
@@ -1150,14 +1195,33 @@ router.post('/verify-otp', async (req, res) => {
     // OTP Verified! Immediately purge from memory and Supabase to prevent replay
     otpStore.delete(cleanPhone);
     if (supabase) {
-        try { await supabase.from('auth_otp_challenges').delete().eq('phone', cleanPhone); } catch (e) {}
+        try { await supabase.from('auth_otp_challenges').delete().eq('phone', cleanPhone); } catch (e) { }
     }
 
-    // Update database if userId provided
-    if (userId && !userId.startsWith('guest_')) {
+    // Update database if userId provided — strictly require authenticated session matching userId
+    if (userId && !String(userId).startsWith('guest_')) {
+        const actor = await resolveRequestActor(req);
+        if (!actor || (!actor.isAdmin && !actor.isCustomer) || !isOwnerMatch(actor, userId)) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN_PHONE_UPDATE',
+                error: 'Authenticated session required to link a phone number to this account.'
+            });
+        }
+        if (record.userId && String(record.userId) !== String(userId)) {
+            return res.status(403).json({
+                success: false,
+                code: 'OTP_USER_MISMATCH',
+                error: 'OTP challenge belongs to a different account.'
+            });
+        }
         try {
+            const targetUser = await supabaseDb.users.getById(userId);
+            if (targetUser && ['admin', 'owner', 'partner'].includes(targetUser.role) && !actor.isAdmin) {
+                return res.status(403).json({ success: false, code: 'FORBIDDEN_PHONE_UPDATE', error: 'Access denied.' });
+            }
             await supabaseDb.users.updatePhone(userId, cleanPhone);
-        } catch(dbErr) {
+        } catch (dbErr) {
             console.warn('[Verify OTP DB Update Warning]:', dbErr.message);
         }
     }

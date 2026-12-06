@@ -552,7 +552,8 @@ const supabaseDb = {
                 const buildProductQuery = (selectCols) => {
                     let query = supabase.from('products').select(selectCols);
                     if (category && category !== 'All') {
-                        query = query.ilike('category', `%${category}%`);
+                        const escapedCategory = String(category).replace(/[\\%_]/g, ch => `\\${ch}`);
+                        query = query.ilike('category', `%${escapedCategory}%`);
                     }
                     if (subcategory && subcategory !== 'all') {
                         query = query.eq('subcategory', subcategory);
@@ -737,11 +738,15 @@ const supabaseDb = {
             const supabase = getSupabaseClient();
             if (!supabase) return [];
 
-            const clean = queryText.trim();
+            // Strip PostgREST filter metacharacters (, ( ) * \ " ' %) to prevent .or(...) DSL injection
+            const clean = String(queryText).trim().replace(/[,()\\*"'%_]/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!clean) return [];
+
+            const safePattern = `%${clean.slice(0, 80)}%`;
             let query = supabase
                 .from('products')
                 .select('*')
-                .or(`name.ilike.%${clean}%,category.ilike.%${clean}%,tags.ilike.%${clean}%`)
+                .or(`name.ilike.${safePattern},category.ilike.${safePattern},tags.ilike.${safePattern}`)
                 .limit(50);
 
             const { data, error } = await query;
@@ -1745,10 +1750,14 @@ const supabaseDb = {
                     unit: prod.unit || '',
                     size: prod.size || '',
                     category: prod.category || '',
+                    subcategory: prod.subcategory || '',
+                    tags: prod.tags || '',
                     hostel_id: cleanHostel || 'BH-13'
                 };
             });
 
+            const foodOrderService = require('../services/foodOrderService');
+            const hasFoodItem = items.some(it => foodOrderService.isFoodProduct(it));
             const totalQuantity = items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
             const totalMrp = items.reduce((sum, item) => sum + ((Number(item.mrp) || Number(item.price) || 0) * (Number(item.quantity) || 1)), 0);
             const subtotal = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
@@ -1761,9 +1770,9 @@ const supabaseDb = {
             const total = Math.max(0, subtotal - discount5 + platform_fee + delivery_fee + tax);
             const deliverySavings = subtotal > 0 ? 25 : 0;
             const total_savings = mrpDiscount + discount5 + deliverySavings;
-            const min_order_value = 35;
-            const is_min_order_met = subtotal >= min_order_value;
-            const min_order_shortfall = Math.max(0, min_order_value - subtotal);
+            const min_order_value = hasFoodItem ? 0 : 35;
+            const is_min_order_met = hasFoodItem ? (items.length > 0) : (subtotal >= min_order_value);
+            const min_order_shortfall = hasFoodItem ? 0 : Math.max(0, min_order_value - subtotal);
 
             return {
                 items,
@@ -2609,26 +2618,47 @@ const supabaseDb = {
                 .eq('id', customerId)
                 .maybeSingle();
 
-            let query = supabase
-                .from('orders')
-                .select('*, order_items(*, products(*))');
-
-            if (userRecord && (userRecord.email || userRecord.phone)) {
-                const filters = [`user_id.eq.${customerId}`];
-                if (userRecord.email && userRecord.email.length > 3) {
-                    filters.push(`customer_email.eq.${userRecord.email}`);
-                }
-                if (userRecord.phone && userRecord.phone.length >= 10) {
-                    filters.push(`customer_phone.eq.${userRecord.phone}`);
-                }
-                query = query.or(filters.join(','));
-            } else {
-                query = query.or(`user_id.eq.${customerId},customer_email.eq.${customerId},customer_phone.eq.${customerId}`);
+            // Use parameterized single-column equality lookups merged by order ID to eliminate PostgREST .or(...) string interpolation
+            const queries = [
+                supabase.from('orders').select('*, order_items(*, products(*))').eq('user_id', String(customerId)).order('created_at', { ascending: false })
+            ];
+            if (userRecord?.email && userRecord.email.length > 3) {
+                queries.push(
+                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_email', userRecord.email).order('created_at', { ascending: false })
+                );
+            } else if (String(customerId).includes('@')) {
+                queries.push(
+                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_email', String(customerId)).order('created_at', { ascending: false })
+                );
+            }
+            if (userRecord?.phone && userRecord.phone.length >= 10) {
+                queries.push(
+                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_phone', userRecord.phone).order('created_at', { ascending: false })
+                );
+            } else if (/^\+?\d{10,13}$/.test(String(customerId).trim())) {
+                queries.push(
+                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_phone', String(customerId).trim()).order('created_at', { ascending: false })
+                );
             }
 
-            const { data: orders, error } = await query.order('created_at', { ascending: false });
+            const results = await Promise.all(queries);
+            const dedupOrdersMap = new Map();
+            let error = null;
+            for (const r of results) {
+                if (r.error) error = r.error;
+                if (Array.isArray(r.data)) {
+                    for (const ord of r.data) {
+                        if (ord && ord.id && !dedupOrdersMap.has(ord.id)) {
+                            dedupOrdersMap.set(ord.id, ord);
+                        }
+                    }
+                }
+            }
+            const orders = Array.from(dedupOrdersMap.values()).sort(
+                (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+            );
 
-            if (error || !orders) return [];
+            if ((error && orders.length === 0) || !orders) return [];
 
             return orders.map(o => {
                 const deliveryMeta = this.parseDeliveryMeta(o.rider_name);
@@ -3632,8 +3662,11 @@ const supabaseDb = {
                         .eq('id', id)
                         .maybeSingle();
 
-                    if (error || !data) {
+                    if (error) {
                         return staffFallbacks[id] || null;
+                    }
+                    if (!data) {
+                        return null;
                     }
                     return data;
                 } catch (err) {
@@ -3651,15 +3684,25 @@ const supabaseDb = {
             const supabase = getSupabaseClient();
             if (!supabase) return null;
 
-            const clean = identifier.trim().toLowerCase();
-            const { data, error } = await supabase
+            const raw = String(identifier).trim();
+            const clean = raw.toLowerCase();
+            const escapedClean = clean.replace(/[\\%_]/g, ch => `\\${ch}`);
+            const { data: byEmail, error: emailErr } = await supabase
                 .from('users')
                 .select('*')
-                .or(`email.ilike.${clean},phone.eq.${identifier.trim()}`)
+                .ilike('email', escapedClean)
                 .limit(1);
 
-            if (error || !data || data.length === 0) return null;
-            return data[0];
+            if (!emailErr && byEmail && byEmail.length > 0) return byEmail[0];
+
+            const { data: byPhone, error: phoneErr } = await supabase
+                .from('users')
+                .select('*')
+                .eq('phone', raw)
+                .limit(1);
+
+            if (!phoneErr && byPhone && byPhone.length > 0) return byPhone[0];
+            return null;
         },
 
         async createUser(userData) {
@@ -3710,7 +3753,7 @@ const supabaseDb = {
 
             const { data: users, error } = await supabase
                 .from('users')
-                .select('*')
+                .select('id, name, email, phone, dob, role, account_status, blocked_at, blocked_by, block_reason, created_at')
                 .neq('role', 'admin')
                 .order('created_at', { ascending: false });
 

@@ -42,7 +42,13 @@ router.get('/', async (req, res) => {
     try {
         res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=5, stale-while-revalidate=10');
         const activeHostels = await supabaseDb.hostels.getActiveHostels();
-        res.json({ success: true, hostels: activeHostels });
+        const projected = (activeHostels || []).map(h => ({
+            id: h.id,
+            name: h.name,
+            status: h.status,
+            blocks: Array.isArray(h.blocks) && h.blocks.length > 0 ? h.blocks : ['Block A', 'Block B']
+        }));
+        res.json({ success: true, hostels: projected });
     } catch (err) {
         console.error('[Hostels Fetch Error]:', err.message);
         res.status(500).json({ success: false, error: 'Failed to load hostels list.' });

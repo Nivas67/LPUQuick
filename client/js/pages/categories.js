@@ -452,12 +452,12 @@ window.pageInits.categories = async function () {
 
                 <!-- Squircle Packshot Thumbnail Box -->
                 <div class="category-rail-icon-box w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center p-1 relative overflow-hidden transition-transform shadow-xs">
-                    <img src="${cat.image}" alt="${cat.name}" class="category-rail-img w-full h-full object-cover rounded-xl" loading="eager" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120'">
+                    <img src="${window.safeClientImageUrl(cat.image, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120')}" alt="${window.escapeClientHtml(cat.name)}" class="category-rail-img w-full h-full object-cover rounded-xl" loading="eager" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120'">
                 </div>
 
                 <!-- Category Label -->
                 <span class="category-rail-label text-[10px] leading-tight font-bold mt-1 px-0.5 line-clamp-2">
-                    ${cat.name}
+                    ${window.escapeClientHtml(cat.name)}
                 </span>
 
                 ${isBlocked ? `
@@ -588,8 +588,8 @@ window.pageInits.categories = async function () {
 
                         <!-- Product Packshot Image -->
                         <img class="object-contain w-full h-full group-hover:scale-105 transition-transform duration-300" 
-                             src="${p.image_url}" 
-                             alt="${p.name}" 
+                             src="${window.safeClientImageUrl(p.image_url, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=300')}" 
+                             alt="${window.escapeClientHtml(p.name)}" 
                              loading="lazy" 
                              decoding="async" 
                              onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=300'">
@@ -597,12 +597,12 @@ window.pageInits.categories = async function () {
 
                     <!-- Pack Size Tag -->
                     <span class="clay-pill text-[9px] sm:text-[10px] font-semibold text-slate-500 dark:text-slate-400 px-1.5 py-0.5 rounded-md inline-block mb-1">
-                        ${p.size || p.unit || 'piece'}
+                        ${window.escapeClientHtml(p.size || p.unit || 'piece')}
                     </span>
 
                     <!-- Product Title -->
                     <h3 class="font-bold text-xs sm:text-[13px] text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug min-h-[32px] group-hover:text-emerald transition-colors">
-                        ${p.name}
+                        ${window.escapeClientHtml(p.name)}
                     </h3>
 
                     <!-- Rating & Delivery ETA Row -->

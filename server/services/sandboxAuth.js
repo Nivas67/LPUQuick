@@ -198,7 +198,20 @@ function setSandboxSessionCookie(res, req, sessionToken) {
     if (isHttps) {
         cookieParts.push('Secure');
     }
-    res.setHeader('Set-Cookie', cookieParts.join('; '));
+    const cookieValue = cookieParts.join('; ');
+    if (typeof res.append === 'function') {
+        res.append('Set-Cookie', cookieValue);
+    } else if (typeof res.getHeader === 'function') {
+        const existing = res.getHeader('Set-Cookie');
+        if (!existing) {
+            res.setHeader('Set-Cookie', cookieValue);
+        } else {
+            const list = Array.isArray(existing) ? existing : [String(existing)];
+            res.setHeader('Set-Cookie', [...list, cookieValue]);
+        }
+    } else {
+        res.setHeader('Set-Cookie', cookieValue);
+    }
 }
 
 module.exports = {

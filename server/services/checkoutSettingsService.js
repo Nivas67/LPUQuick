@@ -368,10 +368,13 @@ function calculateCharges(items = [], settings = null) {
     const deliverySavings = isFreeDelivery ? (baseDeliveryFee > 0 ? baseDeliveryFee : 25) : 0;
     const total_savings = mrpDiscount + globalDiscount + deliverySavings;
 
-    // Minimum order check
-    const min_order_value = Number(cfg.min_cart_value) || 35;
-    const is_min_order_met = subtotal >= min_order_value;
-    const min_order_shortfall = Math.max(0, min_order_value - subtotal);
+    // Minimum order check (No minimum order value required for Quick's Instant Food orders)
+    const foodOrderService = require('./foodOrderService');
+    const has_food_order = list.some(item => foodOrderService.isFoodProduct(item));
+    const configuredMin = (cfg.min_cart_value !== undefined && cfg.min_cart_value !== null) ? Number(cfg.min_cart_value) : 35;
+    const min_order_value = has_food_order ? 0 : (Number.isFinite(configuredMin) && configuredMin >= 0 ? configuredMin : 35);
+    const is_min_order_met = has_food_order ? (list.length > 0) : (subtotal >= min_order_value);
+    const min_order_shortfall = has_food_order ? 0 : Math.max(0, min_order_value - subtotal);
 
     return {
         subtotal,
@@ -390,6 +393,7 @@ function calculateCharges(items = [], settings = null) {
         tax: 0,
         total,
         total_savings,
+        has_food_order,
         min_order_value,
         is_min_order_met,
         min_order_shortfall,

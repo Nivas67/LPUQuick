@@ -771,11 +771,58 @@ router.get('/admin/analytics', requireAdmin, async (req, res) => {
     }
 });
 
-// GET /api/orders/admin/customers (Customers list with aggregated metrics)
-router.get('/admin/customers', requireAdmin, async (req, res) => {
+function sanitizeCustomerRecord(u) {
+    if (!u || typeof u !== 'object') return u;
+    const { password_hash, password, verification_code, ...safe } = u;
+    return safe;
+}
+
+function getScopedHostelsForOrdersAdmin(admin) {
+    if (!admin) return [];
+    const list = [];
+    if (Array.isArray(admin.assigned_hostels)) list.push(...admin.assigned_hostels);
+    if (Array.isArray(admin.assignedHostels)) list.push(...admin.assignedHostels);
+    if (admin.assigned_hostel_id) list.push(admin.assigned_hostel_id);
+    if (admin.assignedHostelId) list.push(admin.assignedHostelId);
+    return Array.from(new Set(list.map(h => normalizeHostelId(h)).filter(Boolean)));
+}
+
+function canAdminAccessOrder(admin, order) {
+    if (!admin) return false;
+    if (admin.is_owner || admin.isOwner || (Array.isArray(admin.roles) && admin.roles.includes('owner')) || admin.role === 'owner') {
+        return true;
+    }
+    const hId = extractHostelId(order);
+    if (typeof admin.canAccessHostel === 'function') {
+        return Boolean(admin.canAccessHostel(hId));
+    }
+    const allowed = getScopedHostelsForOrdersAdmin(admin);
+    return allowed.some(h => matchHostel(h, hId));
+}
+
+// GET /api/orders/admin/customers (Customers list with aggregated metrics - Owner & Store Manager only, hostel-scoped)
+router.get('/admin/customers', requireAdmin, requireRole('owner', 'store_manager'), async (req, res) => {
     try {
-        const payload = await cache.wrap('orders:admin:customers', async () => {
-            const enrichedCustomers = await supabaseDb.users.getAllCustomersWithMetrics();
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const allowedHostels = getScopedHostelsForOrdersAdmin(req.admin);
+        const scopeKey = isOwner ? 'OWNER' : (allowedHostels.sort().join(',') || 'NONE');
+
+        const payload = await cache.wrap(`orders:admin:customers:${scopeKey}`, async () => {
+            let enrichedCustomers = (await supabaseDb.users.getAllCustomersWithMetrics() || []).map(sanitizeCustomerRecord);
+            if (!isOwner) {
+                if (allowedHostels.length === 0) {
+                    enrichedCustomers = [];
+                } else {
+                    const orders = await supabaseDb.orders.getAllOrders().catch(() => []);
+                    const allowedCustomerIds = new Set();
+                    for (const o of (orders || [])) {
+                        if (canAdminAccessOrder(req.admin, o) && o.user_id) {
+                            allowedCustomerIds.add(String(o.user_id));
+                        }
+                    }
+                    enrichedCustomers = enrichedCustomers.filter(c => allowedCustomerIds.has(String(c.id)));
+                }
+            }
             return { customers: enrichedCustomers };
         }, 10000);
 
@@ -794,13 +841,9 @@ router.get('/admin/detail/:orderId', requireAdmin, async (req, res) => {
         const order = await supabaseDb.orders.getOrderById(orderId);
         if (!order) return res.status(404).json({ error: 'Order not found' });
 
-        // Enforce store manager hostel isolation
-        if (!req.admin.is_owner && req.admin.assigned_hostel_id) {
-            const hId = extractHostelId(order);
-            const canAccess = req.admin.canAccessHostel ? req.admin.canAccessHostel(hId) : matchHostel(hId, req.admin.assigned_hostel_id);
-            if (!canAccess) {
-                return res.status(403).json({ error: 'Forbidden: You do not have access to orders from other hostels.' });
-            }
+        // Strictly enforce hostel isolation for all non-owners (even if assigned_hostel_id is null)
+        if (!canAdminAccessOrder(req.admin, order)) {
+            return res.status(403).json({ error: 'Forbidden: You do not have access to orders from other hostels.' });
         }
 
         // Enrich with customer info
@@ -847,26 +890,38 @@ router.get('/admin/detail/:orderId', requireAdmin, async (req, res) => {
 });
 
 // POST /api/orders/admin/status (Update order status from admin drawer)
-router.post('/admin/status', requireAdmin, async (req, res) => {
+router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person', 'cook'), async (req, res) => {
     let { orderId, status, paymentMethod, paymentStatus, paymentCollection } = req.body;
     if (!orderId || !status) {
         return res.status(400).json({ error: 'orderId and status are required' });
     }
 
-    // Verify store manager hostel permission
-    if (!req.admin.is_owner && req.admin.assigned_hostel_id) {
+    // Verify hostel permission unconditionally for all non-owners (including null assigned_hostel_id)
+    if (!req.admin.is_owner) {
         let existingOrder = Array.isArray(fallbackOrdersCache) ? fallbackOrdersCache.find(x => x.id === orderId) : null;
         if (!existingOrder) {
             try {
                 existingOrder = await supabaseDb.orders.getOrderById(orderId);
             } catch (e) { }
         }
-        if (existingOrder) {
-            const hId = extractHostelId(existingOrder);
-            const canAccess = req.admin.canAccessHostel ? req.admin.canAccessHostel(hId) : matchHostel(hId, req.admin.assigned_hostel_id);
-            if (!canAccess) {
-                return res.status(403).json({ error: 'Forbidden: You do not have permission to modify orders from other hostels.' });
-            }
+        if (!existingOrder) {
+            try {
+                const cleanId = String(orderId || '').replace(/^#/, '').trim();
+                const foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
+                    ? await foodOrderService.syncFoodMetaFromCloud(true)
+                    : ((typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {});
+                const foodKey = Object.keys(foodMeta || {}).find(k =>
+                    k === cleanId || k.toLowerCase() === cleanId.toLowerCase() ||
+                    k === `order_${cleanId}` || cleanId === `order_${k}`
+                );
+                if (foodKey) existingOrder = foodMeta[foodKey];
+            } catch (e) { }
+        }
+        if (!existingOrder) {
+            return res.status(404).json({ success: false, error: 'Order not found or inaccessible for your assigned hostel.' });
+        }
+        if (!canAdminAccessOrder(req.admin, existingOrder)) {
+            return res.status(403).json({ error: 'Forbidden: You do not have permission to modify orders from other hostels.' });
         }
     }
 
@@ -1022,15 +1077,15 @@ router.post('/admin/status', requireAdmin, async (req, res) => {
                 await supabaseDb.orders.restockOrderItems(orderId);
             } catch (e) { }
         }
-        res.status(500).json({ success: false, error: err.message || 'Failed to update order status in database.' });
+        res.status(500).json({ success: false, error: 'Failed to update order status in database.' });
     }
 });
 
-// GET /api/orders/admin/live (Live orders feed)
+// GET /api/orders/admin/live (Live orders feed - hostel scoped)
 router.get('/admin/live', requireAdmin, async (req, res) => {
     try {
         const orders = await supabaseDb.orders.getAllOrders();
-        const active = orders.filter(o => ACTIVE_STATUSES.includes(o.status));
+        const active = (orders || []).filter(o => ACTIVE_STATUSES.includes(o.status) && canAdminAccessOrder(req.admin, o));
         res.json({ orders: active });
     } catch (err) {
         console.error('[Live Orders Error]:', err.message);
@@ -1038,11 +1093,13 @@ router.get('/admin/live', requireAdmin, async (req, res) => {
     }
 });
 
-// GET /api/orders/admin/metrics
+// GET /api/orders/admin/metrics (Hostel-scoped order metrics)
 router.get('/admin/metrics', requireAdmin, async (req, res) => {
     try {
-        const payload = await cache.wrap('orders:admin:metrics', async () => {
-            const orders = await supabaseDb.orders.getAllOrders();
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const scopeKey = isOwner ? 'OWNER' : (getScopedHostelsForOrdersAdmin(req.admin).sort().join(',') || 'NONE');
+        const payload = await cache.wrap(`orders:admin:metrics:${scopeKey}`, async () => {
+            const orders = (await supabaseDb.orders.getAllOrders() || []).filter(o => canAdminAccessOrder(req.admin, o));
             const deliveredOrders = orders.filter(o => financialEngine.isDelivered(o.status));
             const activeOrders = orders.filter(o => financialEngine.isPending(o.status)).length;
 
@@ -1067,11 +1124,16 @@ router.get('/admin/metrics', requireAdmin, async (req, res) => {
 // DELIVERY DISPATCH & ORDER TRANSFER ROUTES (ADMIN ONLY)
 // ============================================================
 
-// GET /api/orders/admin/delivery-staff (List all delivery personnel for transfer modal)
+// GET /api/orders/admin/delivery-staff (List hostel-scoped active delivery personnel for transfer modal)
 router.get('/admin/delivery-staff', requireAdmin, async (req, res) => {
     try {
         const forceFresh = req.query.force === 'true';
-        const payload = await cache.wrap('orders:admin:delivery-staff', async () => {
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const isManager = isOwner || (req.admin?.roles || []).includes('store_manager');
+        const allowedHostels = getScopedHostelsForOrdersAdmin(req.admin);
+        const scopeKey = isOwner ? 'OWNER' : `${isManager ? 'MGR' : 'STAFF'}:${allowedHostels.sort().join(',') || 'NONE'}`;
+
+        const payload = await cache.wrap(`orders:admin:delivery-staff:${scopeKey}`, async () => {
             const supabase = getSupabaseClient();
 
             // Run staff query and active orders load query concurrently in parallel
@@ -1082,10 +1144,21 @@ router.get('/admin/delivery-staff', requireAdmin, async (req, res) => {
                     : Promise.resolve({ data: [] })
             ]);
 
-            const deliveryStaff = (staff || []).filter(s =>
+            let deliveryStaff = (staff || []).filter(s =>
                 s.account_status === 'ACTIVE' &&
                 ((Array.isArray(s.roles) && (s.roles.includes('delivery_person') || s.roles.includes('owner'))) || Boolean(s.is_owner))
             );
+            if (!isOwner) {
+                if (allowedHostels.length === 0) {
+                    deliveryStaff = deliveryStaff.filter(s => s.id === req.admin.id);
+                } else {
+                    deliveryStaff = deliveryStaff.filter(s => {
+                        if (s.id === req.admin.id) return true;
+                        const sHostels = (Array.isArray(s.assigned_hostels) && s.assigned_hostels.length > 0 ? s.assigned_hostels : (s.assigned_hostel_id ? [s.assigned_hostel_id] : []));
+                        return sHostels.some(sh => allowedHostels.some(ah => matchHostel(sh, ah)));
+                    });
+                }
+            }
 
             const loadMap = {};
             ((activeOrdersRes && activeOrdersRes.data) || []).forEach(o => {
@@ -1100,10 +1173,9 @@ router.get('/admin/delivery-staff', requireAdmin, async (req, res) => {
                 return {
                     id: s.id,
                     name: s.name,
-                    email: s.email,
-                    phone: s.phone || '',
+                    ...(isManager ? { email: s.email, phone: s.phone || '' } : {}),
                     roles: s.roles,
-                    is_owner: s.is_owner,
+                    is_owner: Boolean(s.is_owner),
                     assigned_hostel_id: s.assigned_hostel_id || null,
                     assigned_hostels: Array.isArray(s.assigned_hostels) && s.assigned_hostels.length > 0 ? s.assigned_hostels : (s.assigned_hostel_id ? [s.assigned_hostel_id] : []),
                     active_deliveries: loadMap[s.id] || 0,
@@ -1126,8 +1198,8 @@ router.get('/admin/delivery-staff', requireAdmin, async (req, res) => {
 // DELIVERY PRICING CONFIGURATION (DYNAMIC RATE ENGINE)
 // ============================================================
 
-// GET /api/orders/delivery-pricing-config
-router.get('/delivery-pricing-config', async (req, res) => {
+// GET /api/orders/delivery-pricing-config (Authenticated Admin/Delivery Staff only)
+router.get('/delivery-pricing-config', requireAdmin, async (req, res) => {
     try {
         const config = await getDeliveryPricingSettingsAsync(true);
         res.json({ success: true, config });
@@ -1137,28 +1209,10 @@ router.get('/delivery-pricing-config', async (req, res) => {
     }
 });
 
-// POST /api/orders/delivery-pricing-config
-router.post('/delivery-pricing-config', async (req, res) => {
+// POST /api/orders/delivery-pricing-config (Owner Only)
+router.post('/delivery-pricing-config', requireAdmin, requireRole('owner'), async (req, res) => {
     try {
-        const authHeader = req.headers['authorization'] || req.headers['x-admin-token'] || req.headers['x-admin-key'] || '';
-        const adminToken = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-        let isOwner = false;
-
-        if (adminToken) {
-            const verified = verifyAdminToken(adminToken);
-            if (verified && verified.sub) {
-                if (verified.role === 'owner' || (Array.isArray(verified.roles) && verified.roles.includes('owner'))) {
-                    isOwner = true;
-                } else {
-                    const u = await supabaseDb.users.getUserById(verified.sub);
-                    if (u) {
-                        const roles = resolveAdminRoles(u);
-                        isOwner = Boolean(u.is_owner || roles.includes('owner'));
-                    }
-                }
-            }
-        }
-
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
         if (!isOwner) {
             return res.status(403).json({
                 success: false,
@@ -1166,7 +1220,7 @@ router.post('/delivery-pricing-config', async (req, res) => {
             });
         }
 
-        const { rate_per_order, daily_bonus_threshold, daily_bonus_amount, surge_rate, night_surcharge, updated_by, reset_stats_baseline, stats_start_timestamp } = req.body || {};
+        const { rate_per_order, daily_bonus_threshold, daily_bonus_amount, surge_rate, night_surcharge, reset_stats_baseline, stats_start_timestamp } = req.body || {};
         if (rate_per_order !== undefined) {
             const num = Number(rate_per_order);
             if (isNaN(num) || num < 0.50 || num > 500) {
@@ -1184,7 +1238,7 @@ router.post('/delivery-pricing-config', async (req, res) => {
             surge_rate: surge_rate !== undefined ? Number(surge_rate) : undefined,
             night_surcharge: night_surcharge !== undefined ? Number(night_surcharge) : undefined,
             stats_start_timestamp: resolvedStatsStart !== undefined ? resolvedStatsStart : undefined,
-            updated_by: updated_by || 'store_owner'
+            updated_by: req.admin?.name || req.admin?.email || 'store_owner'
         });
 
         res.json({
@@ -1198,69 +1252,40 @@ router.post('/delivery-pricing-config', async (req, res) => {
     }
 });
 
-// GET /api/orders/delivery-duty-status (Check current rider duty status)
-router.get('/delivery-duty-status', async (req, res) => {
+// GET /api/orders/delivery-duty-status (Check current rider duty status - Admin/Delivery Staff only)
+router.get('/delivery-duty-status', requireAdmin, async (req, res) => {
     try {
-        const authHeader = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-        const adminToken = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-        let adminId = null;
-        if (adminToken) {
-            const verified = verifyAdminToken(adminToken);
-            if (verified && verified.sub) adminId = verified.sub;
-        }
-        if (!adminId && req.query.riderId) {
-            adminId = req.query.riderId;
-        }
-        if (!adminId) {
-            return res.json({ success: true, is_on_duty: true, status: 'Active' });
-        }
-        const status = getRiderStatus(adminId);
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const requestedId = req.query.riderId ? String(req.query.riderId).trim() : null;
+        const targetId = (requestedId && isOwner) ? requestedId : req.admin.id;
+        const status = getRiderStatus(targetId);
         res.json({
             success: true,
-            rider_id: adminId,
+            rider_id: targetId,
             is_on_duty: status === 'Active',
             status
         });
     } catch (e) {
-        res.status(500).json({ success: false, error: e.message });
+        console.error('[Delivery Duty Get Error]:', e.message);
+        res.status(500).json({ success: false, error: 'Failed to retrieve duty status.' });
     }
 });
 
 // POST /api/orders/delivery-duty-status (Toggle Active / Offline duty availability)
 router.post('/delivery-duty-status', requireAdmin, async (req, res) => {
     try {
-        const authHeader = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-        const adminToken = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-        let adminId = null;
-        let adminName = 'Delivery Rider';
-        if (adminToken) {
-            const verified = verifyAdminToken(adminToken);
-            if (verified && verified.sub) {
-                adminId = verified.sub;
-                try {
-                    const u = await supabaseDb.users.getUserById(adminId);
-                    if (u) adminName = u.name || adminName;
-                } catch (err) { }
-            }
-        }
-        let isOwner = false;
-        if (adminId && (ownerStaff?.id === adminId || req.admin?.is_owner)) {
-            isOwner = true;
-        } else if (adminId) {
-            try {
-                const u = await supabaseDb.users.getUserById(adminId);
-                if (u && (u.is_owner || (Array.isArray(u.roles) && u.roles.includes('owner')))) {
-                    isOwner = true;
-                }
-            } catch (err) { }
-        }
+        const adminId = req.admin.id;
+        const adminName = req.admin.name || 'Delivery Rider';
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
 
         let targetId = adminId;
         let targetName = adminName;
         const requestedRiderId = req.body.riderId || req.body.staffId;
         if (requestedRiderId && (isOwner || requestedRiderId === adminId)) {
-            targetId = requestedRiderId;
+            targetId = String(requestedRiderId).trim();
             targetName = req.body.riderName || req.body.staffName || targetName;
+        } else if (requestedRiderId && requestedRiderId !== adminId && !isOwner) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'You may only update your own duty availability.' });
         }
 
         const requestedStatus = req.body.status || (req.body.is_on_duty === false || req.body.duty_status === 'OFF_DUTY' ? 'Offline' : 'Active');
@@ -1284,7 +1309,8 @@ router.post('/delivery-duty-status', requireAdmin, async (req, res) => {
                 : `⚪ ${targetName} is now OFFLINE (Off Duty).`
         });
     } catch (e) {
-        res.status(500).json({ success: false, error: e.message });
+        console.error('[Delivery Duty Update Error]:', e.message);
+        res.status(500).json({ success: false, error: 'Failed to update duty status.' });
     }
 });
 
@@ -1292,8 +1318,8 @@ router.post('/delivery-duty-status', requireAdmin, async (req, res) => {
 // DELIVERY PARTNER HUB & EARNINGS BREAKDOWN API (₹3/Order Core Engine)
 // ============================================================
 
-// GET /api/orders/delivery-earnings
-router.get('/delivery-earnings', async (req, res) => {
+// GET /api/orders/delivery-earnings (Authenticated Staff / Owner only)
+router.get('/delivery-earnings', requireAdmin, async (req, res) => {
     try {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
         const period = (req.query.period || 'weekly').toLowerCase();
@@ -1304,54 +1330,19 @@ router.get('/delivery-earnings', async (req, res) => {
         const customStartDate = req.query.startDate;
         const customEndDate = req.query.endDate;
 
-        // 0. Identity & Owner Role Authorization
-        const authHeader = req.headers['authorization'] || req.headers['x-admin-token'] || req.headers['x-admin-key'] || '';
-        const adminToken = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-        let requesterAdmin = null;
-        let isRequesterOwner = false;
-
-        if (adminToken) {
-            const verified = verifyAdminToken(adminToken);
-            if (verified && verified.sub) {
-                try {
-                    const u = await supabaseDb.users.getUserById(verified.sub);
-                    if (u) {
-                        requesterAdmin = u;
-                        const roles = resolveAdminRoles(u);
-                        requesterAdmin.roles = roles;
-                        requesterAdmin.is_owner = Boolean(u.is_owner || roles.includes('owner'));
-                        isRequesterOwner = requesterAdmin.is_owner;
-                    } else {
-                        const isBh13Owner = verified.role === 'owner' || (Array.isArray(verified.roles) && verified.roles.includes('owner'));
-                        requesterAdmin = { id: verified.sub, role: verified.role || 'staff', is_owner: isBh13Owner };
-                        isRequesterOwner = isBh13Owner;
-                    }
-                } catch (e) {
-                    console.warn('[Delivery Earnings Auth Error]:', e.message);
-                }
-            }
-        }
-
-        // Check if explicitly requesting with owner privileges in dev/test or verified owner
-        if (!requesterAdmin) {
-            if (req.query.asOwner === 'false') {
-                isRequesterOwner = false;
-            } else if (req.query.asOwner === 'true' || !adminToken) {
-                isRequesterOwner = true;
-            } else {
-                isRequesterOwner = false;
-            }
-        }
+        // 0. Server-Verified Identity & Owner Role Authorization
+        const requesterAdmin = req.admin;
+        const requesterRoles = resolveAdminRoles(requesterAdmin);
+        const isRequesterOwner = Boolean(requesterAdmin.is_owner || requesterRoles.includes('owner') || requesterAdmin.role === 'owner');
 
         // SECURITY REQUIREMENT: Except owner, non-owner admins CANNOT see the revenue of other admins or platform fleet aggregates!
-        if (requesterAdmin && !isRequesterOwner) {
-            // Force selectedRiderId to this admin's own ID
+        if (!isRequesterOwner) {
             selectedRiderId = requesterAdmin.id;
         }
 
-        // Dynamic Configurable Delivery Pricing Engine
+        // Dynamic Configurable Delivery Pricing Engine (non-owners cannot override payout rate via query string)
         const pricingConfig = await getDeliveryPricingSettingsAsync();
-        const RATE_PER_ORDER = (Number(req.query.rate) > 0) ? Number(req.query.rate) : (pricingConfig.rate_per_order || 3.00);
+        const RATE_PER_ORDER = (isRequesterOwner && Number(req.query.rate) > 0) ? Number(req.query.rate) : (pricingConfig.rate_per_order || 3.00);
         const statsStartTs = (req.query.includeHistorical === 'true' || req.query.allTime === 'true')
             ? 0
             : (pricingConfig.stats_start_timestamp ? new Date(pricingConfig.stats_start_timestamp).getTime() : 0);
@@ -1586,8 +1577,8 @@ router.get('/delivery-earnings', async (req, res) => {
 
         // Identify Owner details
         const ownerStaff = (Array.isArray(staffList) ? staffList : []).find(s => s.is_owner || (Array.isArray(s.roles) && s.roles.includes('owner')));
-        const ownerId = req.query.ownerId || ownerStaff?.id || 'owner';
-        const ownerName = req.query.ownerName || ownerStaff?.name || 'Nivas Naidu';
+        const ownerId = (isRequesterOwner && req.query.ownerId) ? req.query.ownerId : (ownerStaff?.id || 'owner');
+        const ownerName = (isRequesterOwner && req.query.ownerName) ? req.query.ownerName : (ownerStaff?.name || 'Nivas Naidu');
 
         // 3. Base Fleet Orders: Orders handled by any assigned delivery partner
         const fleetOrdersAll = allOrders.filter(o => findDeliveryPartner(o) !== null);
@@ -2065,23 +2056,22 @@ router.post('/:orderId/claim', requireAdmin, requireRole('delivery_person'), asy
         });
     }
 
-    // Enforce assigned hostel scoping for delivery personnel
-    if (!req.admin.is_owner && req.admin.assigned_hostel_id) {
+    // Strictly enforce assigned hostel scoping for all non-owners (including unassigned staff)
+    if (!req.admin.is_owner) {
         let existingOrder = Array.isArray(fallbackOrdersCache) ? fallbackOrdersCache.find(x => x.id === orderId) : null;
         if (!existingOrder) {
             try {
                 existingOrder = await supabaseDb.orders.getOrderById(orderId);
             } catch (e) { }
         }
-        if (existingOrder) {
-            const hId = extractHostelId(existingOrder);
-            const canAccess = req.admin.canAccessHostel ? req.admin.canAccessHostel(hId) : matchHostel(hId, req.admin.assigned_hostel_id);
-            if (!canAccess) {
-                return res.status(403).json({
-                    success: false,
-                    error: `Forbidden: You do not have permission to accept deliveries for ${hId}.`
-                });
-            }
+        if (!existingOrder) {
+            return res.status(404).json({ success: false, error: 'Order not found.' });
+        }
+        if (!canAdminAccessOrder(req.admin, existingOrder)) {
+            return res.status(403).json({
+                success: false,
+                error: `Forbidden: You do not have permission to accept deliveries for ${extractHostelId(existingOrder)}.`
+            });
         }
     }
 
@@ -2157,16 +2147,12 @@ router.post('/:orderId/transfer/request', requireAdmin, async (req, res) => {
         return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    // Verify store manager / delivery personnel hostel scoping
-    if (!req.admin.is_owner && req.admin.assigned_hostel_id) {
-        const hId = extractHostelId(order);
-        const canAccess = req.admin.canAccessHostel ? req.admin.canAccessHostel(hId) : matchHostel(hId, req.admin.assigned_hostel_id);
-        if (!canAccess) {
-            return res.status(403).json({
-                success: false,
-                error: `Forbidden: You do not have permission to transfer orders from ${hId}.`
-            });
-        }
+    // Verify store manager / delivery personnel hostel scoping unconditionally for non-owners
+    if (!canAdminAccessOrder(req.admin, order)) {
+        return res.status(403).json({
+            success: false,
+            error: `Forbidden: You do not have permission to transfer orders from ${extractHostelId(order)}.`
+        });
     }
 
     const currentMeta = supabaseDb.orders.parseDeliveryMeta(order.rider_name);
@@ -2294,14 +2280,26 @@ router.post('/:orderId/transfer/respond', requireAdmin, async (req, res) => {
     const adminId = req.admin.id;
     const adminName = req.admin.name || 'Delivery Rider';
 
-    if (accept && !isRiderOnline(adminId)) {
-        return res.status(400).json({
-            success: false,
-            error: 'You cannot accept delivery transfers while OFFLINE. Please switch your duty status to ON DUTY first.'
-        });
-    }
-
     try {
+        const existingOrder = await supabaseDb.orders.getOrderById(orderId);
+        if (!existingOrder) {
+            return res.status(404).json({ success: false, error: 'Order not found' });
+        }
+        if (!canAdminAccessOrder(req.admin, existingOrder)) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Order belongs to another hostel.' });
+        }
+        const pendingToId = existingOrder.delivery_assignment?.transfer?.to_id || supabaseDb.orders.parseDeliveryMeta(existingOrder.rider_name)?.transfer?.to_id;
+        if (!req.admin.is_owner && (!pendingToId || pendingToId !== adminId)) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Only the intended transfer recipient may respond.' });
+        }
+
+        if (accept && !isRiderOnline(adminId)) {
+            return res.status(400).json({
+                success: false,
+                error: 'You cannot accept delivery transfers while OFFLINE. Please switch your duty status to ON DUTY first.'
+            });
+        }
+
         const updated = await supabaseDb.orders.respondTransfer(
             orderId,
             adminId,
@@ -2351,29 +2349,37 @@ router.post('/:orderId/transfer/direct', requireAdmin, requireRole('owner', 'sto
     }
 
     try {
-        const targetUser = await supabaseDb.users.getUserById(targetAdminId);
-        if (targetUser) {
-            const targetRoles = resolveAdminRoles(targetUser);
-            const hasDelivery = targetRoles.includes('delivery_person') || targetRoles.includes('owner') || Boolean(targetUser.is_owner);
-            if (!hasDelivery) {
-                return res.status(400).json({ success: false, error: 'Selected staff member is not assigned the delivery role' });
-            }
+        const order = await supabaseDb.orders.getOrderById(orderId);
+        if (!order) {
+            return res.status(404).json({ success: false, error: 'Order not found' });
         }
-    } catch (e) { }
+        if (!canAdminAccessOrder(req.admin, order)) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Cannot reassign orders outside your assigned hostel.' });
+        }
 
-    if (!isRiderOnline(targetAdminId)) {
-        return res.status(400).json({
-            success: false,
-            error: `Cannot assign delivery to ${targetAdminName || 'selected partner'}: Delivery partner is currently OFFLINE and cannot receive orders.`
-        });
-    }
+        const targetUser = await supabaseDb.users.getUserById(targetAdminId);
+        if (!targetUser || (targetUser.account_status && targetUser.account_status !== 'ACTIVE')) {
+            return res.status(404).json({ success: false, error: 'Target staff member not found or inactive.' });
+        }
+        const targetRoles = resolveAdminRoles(targetUser);
+        const hasDelivery = targetRoles.includes('delivery_person') || targetRoles.includes('owner') || Boolean(targetUser.is_owner);
+        if (!hasDelivery) {
+            return res.status(400).json({ success: false, error: 'Selected staff member is not assigned the delivery role' });
+        }
 
-    try {
-        const targetAdminPhone = req.body?.targetAdminPhone || '7671836211';
+        if (!isRiderOnline(targetAdminId)) {
+            return res.status(400).json({
+                success: false,
+                error: `Cannot assign delivery to ${targetUser.name || targetAdminName || 'selected partner'}: Delivery partner is currently OFFLINE and cannot receive orders.`
+            });
+        }
+
+        const targetAdminPhone = targetUser.phone || '7671836211';
+        const resolvedTargetName = targetUser.name || targetAdminName || 'Delivery Partner';
         const updated = await supabaseDb.orders.directAssign(
             orderId,
             targetAdminId,
-            targetAdminName,
+            resolvedTargetName,
             req.admin.name,
             targetAdminPhone
         );
@@ -2382,21 +2388,21 @@ router.post('/:orderId/transfer/direct', requireAdmin, requireRole('owner', 'sto
         broadcastOrderClaimed({
             orderId,
             adminId: targetAdminId,
-            adminName: targetAdminName,
+            adminName: resolvedTargetName,
             adminPhone: targetAdminPhone,
             claimedAt: updated.delivery_assignment?.claimed_at || new Date().toISOString()
         });
 
         // Broadcast status update so polling admins detect the reassignment immediately
         if (updated.status) {
-            broadcastStatusUpdate(orderId, updated.status, targetAdminName);
+            broadcastStatusUpdate(orderId, updated.status, resolvedTargetName);
         }
 
-        pushService.notifyOrderClaimed(orderId, targetAdminName).catch(() => { });
+        pushService.notifyOrderClaimed(orderId, resolvedTargetName).catch(() => { });
 
         res.json({
             success: true,
-            message: `Order directly assigned to ${targetAdminName}`,
+            message: `Order directly assigned to ${resolvedTargetName}`,
             order: updated
         });
     } catch (err) {
@@ -2405,8 +2411,8 @@ router.post('/:orderId/transfer/direct', requireAdmin, requireRole('owner', 'sto
     }
 });
 
-// POST /api/orders/admin/:orderId/edit (Edit Order Items & Manage Unavailable Stock)
-router.post('/admin/:orderId/edit', requireAdmin, async (req, res) => {
+// POST /api/orders/admin/:orderId/edit (Edit Order Items & Manage Unavailable Stock - Owner & Store Manager only)
+async function handleAdminOrderEdit(req, res) {
     const { orderId } = req.params;
     const { items, reason, notes, restockRemoved } = req.body;
     const adminId = req.admin?.id || 'admin';
@@ -2417,9 +2423,17 @@ router.post('/admin/:orderId/edit', requireAdmin, async (req, res) => {
     }
 
     try {
+        const existingOrder = await supabaseDb.orders.getOrderById(orderId);
+        if (!existingOrder) {
+            return res.status(404).json({ success: false, error: 'Order not found.' });
+        }
+        if (!canAdminAccessOrder(req.admin, existingOrder)) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You cannot modify orders from another hostel.' });
+        }
+
         const updatedOrder = await supabaseDb.orders.editOrderItems(orderId, {
             items,
-            reason: reason || 'Item Out of Stock at BH13 Dark Store',
+            reason: reason || 'Item Out of Stock at Campus Dark Store',
             notes: notes || '',
             restockRemoved: restockRemoved !== false,
             editedBy: adminId,
@@ -2435,52 +2449,23 @@ router.post('/admin/:orderId/edit', requireAdmin, async (req, res) => {
             order: updatedOrder
         });
     } catch (err) {
-        res.status(400).json({ success: false, error: err.message });
+        const isClientErr = /not found|stock|quantity|invalid|empty|cannot edit/i.test(err.message || '');
+        res.status(isClientErr ? 400 : 500).json({ success: false, error: isClientErr ? err.message : 'Failed to update order items.' });
     }
-});
-
-// Alias for convenience
-router.post('/:orderId/edit', requireAdmin, async (req, res) => {
-    const { orderId } = req.params;
-    const { items, reason, notes, restockRemoved } = req.body;
-    const adminId = req.admin?.id || 'admin';
-    const adminName = req.admin?.name || 'Store Manager';
-
-    if (!Array.isArray(items)) {
-        return res.status(400).json({ success: false, error: 'Items array is required.' });
-    }
-
-    try {
-        const updatedOrder = await supabaseDb.orders.editOrderItems(orderId, {
-            items,
-            reason: reason || 'Item Out of Stock at BH13 Dark Store',
-            notes: notes || '',
-            restockRemoved: restockRemoved !== false,
-            editedBy: adminId,
-            editedByName: adminName
-        });
-
-        broadcastOrderEdited(orderId, updatedOrder, updatedOrder.latest_edit);
-
-        res.json({
-            success: true,
-            message: 'Order items updated successfully.',
-            order: updatedOrder
-        });
-    } catch (err) {
-        res.status(400).json({ success: false, error: err.message });
-    }
-});
+}
+router.post('/admin/:orderId/edit', requireAdmin, requireRole('owner', 'store_manager'), handleAdminOrderEdit);
+router.post('/:orderId/edit', requireAdmin, requireRole('owner', 'store_manager'), handleAdminOrderEdit);
 
 // ===== USER / ADMIN PROTECTED ROUTES =====
 
-// GET /api/orders (Fetch all orders - ADMIN ONLY)
-router.get('/', requireAdmin, async (req, res) => {
+// GET /api/orders (Fetch hostel-scoped orders - ADMIN ONLY)
+router.get('/', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person', 'cook'), async (req, res) => {
     try {
         const orders = await supabaseDb.orders.getAllOrders();
         const foodOrderService = require('../services/foodOrderService');
         const foodMeta = await foodOrderService.syncFoodMetaFromCloud();
-        const enriched = (orders || []).map(o => {
+        const scopedOrders = (orders || []).filter(o => canAdminAccessOrder(req.admin, o));
+        const enriched = scopedOrders.map(o => {
             const meta = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
             const items = Array.isArray(o.items) ? o.items : [];
             const hasFoodItem = items.some(it => foodOrderService.isFoodProduct(it));
@@ -2496,11 +2481,12 @@ router.get('/', requireAdmin, async (req, res) => {
             };
         });
 
-        // Ensure all food orders from kitchen queue are visible in campus orders queue
+        // Ensure all food orders from kitchen queue in accessible hostels are visible in campus orders queue
         const existingIds = new Set(enriched.map(o => String(o.id)));
         if (foodMeta) {
             for (const [metaId, m] of Object.entries(foodMeta)) {
                 if (!m || !Array.isArray(m.food_items) || m.food_items.length === 0) continue;
+                if (!canAdminAccessOrder(req.admin, m)) continue;
                 const oid = m.order_id || metaId;
                 if (!existingIds.has(oid)) {
                     enriched.unshift({
@@ -2537,23 +2523,23 @@ router.get('/', requireAdmin, async (req, res) => {
     }
 });
 
-// GET /api/orders/detail/:orderId
+// GET /api/orders/detail/:orderId (Auth verified BEFORE lookup to prevent order ID enumeration)
 router.get('/detail/:orderId', async (req, res) => {
     const { orderId } = req.params;
     try {
-        const order = await supabaseDb.orders.getOrderById(orderId);
-        if (!order) return res.status(404).json({ error: 'Order not found' });
-
-        // Authorization Guard: Admin or Verified Order Owner via server-verified session/JWT or bound guest cookie
+        // Authorization Guard: Hostel-scoped Admin or Verified Order Owner
         const actor = await resolveRequestActor(req);
-        const isGuestOwner = Boolean(actor.guestId && (order.guest_id === actor.guestId || order.user_id === actor.guestId));
-        const isOwner = isOwnerMatch(actor, order.user_id, order.customer_phone) || isGuestOwner;
-
         if (!actor.isAdmin && !actor.isCustomer && !actor.guestId) {
             return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required to view order details.' });
         }
 
-        if (!actor.isAdmin && !isOwner) {
+        const order = await supabaseDb.orders.getOrderById(orderId);
+        if (!order) return res.status(404).json({ error: 'Order not found' });
+
+        const isGuestOwner = Boolean(actor.guestId && (order.guest_id === actor.guestId || order.user_id === actor.guestId));
+        const isOwner = actor.isAdmin ? canAdminAccessOrder(actor, order) : (isOwnerMatch(actor, order.user_id, order.customer_phone) || isGuestOwner);
+
+        if (!isOwner) {
             return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Access denied to order details.' });
         }
 
@@ -2564,7 +2550,7 @@ router.get('/detail/:orderId', async (req, res) => {
     }
 });
 
-// GET /api/orders/:userId (User orders - requires verified owner or admin session)
+// GET /api/orders/:userId (User orders - requires verified owner or hostel-scoped admin session)
 router.get('/:userId', async (req, res) => {
     const { userId } = req.params;
 
@@ -2579,6 +2565,10 @@ router.get('/:userId', async (req, res) => {
 
     try {
         let { active, past } = await supabaseDb.orders.getOrdersByUser(userId);
+        if (actor.isAdmin && !actor.isOwner) {
+            active = (active || []).filter(o => canAdminAccessOrder(actor, o));
+            past = (past || []).filter(o => canAdminAccessOrder(actor, o));
+        }
         if (Array.isArray(fallbackOrdersCache) && fallbackOrdersCache.length > 0) {
             const syncItem = o => {
                 const cached = fallbackOrdersCache.find(x => x.id === o.id);
@@ -2683,6 +2673,10 @@ router.get('/:userId/active', async (req, res) => {
             };
         }, 5000); // 5-second single-flight micro-cache (eliminates 80%+ DB egress)
 
+        if (activeOrder && actor.isAdmin && !actor.isOwner && !canAdminAccessOrder(actor, activeOrder)) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN_HOSTEL', error: 'Access denied: Active order belongs to another hostel.' });
+        }
+
         res.setHeader('Cache-Control', 'no-cache, private');
         res.json({ active: activeOrder || null });
     } catch (err) {
@@ -2691,14 +2685,22 @@ router.get('/:userId/active', async (req, res) => {
     }
 });
 
-// POST /api/orders/:orderId/status (Update order status - ADMIN ONLY)
-router.post('/:orderId/status', requireAdmin, async (req, res) => {
+// POST /api/orders/:orderId/status (Update order status - ADMIN/DELIVERY ONLY, hostel-scoped)
+router.post('/:orderId/status', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     const { orderId } = req.params;
     const { status } = req.body;
 
     if (!status) return res.status(400).json({ error: 'status is required' });
 
     try {
+        const existingOrder = await supabaseDb.orders.getOrderById(orderId);
+        if (!existingOrder) {
+            return res.status(404).json({ error: 'Order not found' });
+        }
+        if (!canAdminAccessOrder(req.admin, existingOrder)) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You cannot modify orders from another hostel.' });
+        }
+
         const updated = await supabaseDb.orders.updateStatus(orderId, status);
         if (Array.isArray(fallbackOrdersCache)) {
             const o = fallbackOrdersCache.find(x => x.id === orderId);
@@ -2722,19 +2724,21 @@ router.post('/:orderId/cancel', async (req, res) => {
     const { reason } = req.body;
 
     try {
+        // Authorization Guard: Hostel-scoped Admin or Verified Order Owner (auth checked before lookup)
+        const actor = await resolveRequestActor(req);
+        if (!actor.isAdmin && !actor.isCustomer) {
+            return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required to cancel this order.' });
+        }
+
         const order = await supabaseDb.orders.getOrderById(orderId);
         if (!order) {
             return res.status(404).json({ success: false, error: 'Order not found.' });
         }
 
-        // Authorization Guard: Verified Admin or Verified Order Owner
-        const actor = await resolveRequestActor(req);
-        if (!actor.isAdmin && !actor.isCustomer) {
-            return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required to cancel this order.' });
-        }
-        const isOwner = isOwnerMatch(actor, order.user_id, order.customer_phone);
+        const isAllowedAdmin = actor.isAdmin && canAdminAccessOrder(actor, order);
+        const isOwner = !actor.isAdmin && isOwnerMatch(actor, order.user_id, order.customer_phone);
 
-        if (!actor.isAdmin && !isOwner) {
+        if (!isAllowedAdmin && !isOwner) {
             console.warn(`[SECURITY AUDIT] UNAUTHORIZED_ORDER_CANCEL_ATTEMPT: orderId=${orderId} | actorUserId=${actor.userId} | orderUserId=${order.user_id} | ip=${req.ip}`);
             return res.status(403).json({
                 success: false,
@@ -2746,9 +2750,12 @@ router.post('/:orderId/cancel', async (req, res) => {
         const result = await supabaseDb.orders.cancelOrder(orderId, reason || 'User requested cancellation', actor.isAdmin ? 'admin' : 'customer');
         try {
             const foodOrderService = require('../services/foodOrderService');
+            const safeAdminRefund = (actor.isAdmin && req.body.refund_amount !== undefined && !isNaN(Number(req.body.refund_amount)))
+                ? Math.max(0, Math.min(Number(order.total) || Number(req.body.refund_amount), Number(req.body.refund_amount)))
+                : undefined;
             await foodOrderService.cancelFoodOrder(orderId, reason || 'User requested cancellation', actor.isAdmin ? 'admin' : 'customer', {
                 skipMainOrderSync: true,
-                refund_amount: req.body.refund_amount
+                ...(safeAdminRefund !== undefined ? { refund_amount: safeAdminRefund } : {})
             });
         } catch (e) { }
         if (Array.isArray(fallbackOrdersCache)) {
@@ -2767,7 +2774,7 @@ router.post('/:orderId/cancel', async (req, res) => {
         const isClientError = /cannot cancel|already out|delivered|already cancelled|not found/i.test(err.message);
         res.status(isClientError ? 400 : 500).json({
             success: false,
-            error: err.message || 'Failed to cancel order.'
+            error: isClientError ? err.message : 'Failed to cancel order.'
         });
     }
 });
@@ -2786,7 +2793,8 @@ router.post('/:orderId/reorder', async (req, res) => {
         if (!order) {
             return res.status(404).json({ error: 'Order not found' });
         }
-        if (!isOwnerMatch(actor, order.user_id, order.customer_phone)) {
+        const allowedReorder = actor.isAdmin ? canAdminAccessOrder(actor, order) : isOwnerMatch(actor, order.user_id, order.customer_phone);
+        if (!allowedReorder) {
             return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'You do not have permission to reorder this order.' });
         }
         const effectiveUserId = actor.isAdmin ? (req.body?.userId || order.user_id) : actor.userId;
@@ -2852,14 +2860,25 @@ router.post('/:orderId/change-address', async (req, res) => {
             return res.status(404).json({ error: 'Order not found' });
         }
 
-        // Authorization Guard: Verified Admin or Verified Order Owner
-        if (!isOwnerMatch(actor, order.user_id, order.customer_phone)) {
+        // Authorization Guard: Hostel-scoped Admin or Verified Order Owner
+        const allowedAddrEdit = actor.isAdmin ? canAdminAccessOrder(actor, order) : isOwnerMatch(actor, order.user_id, order.customer_phone);
+        if (!allowedAddrEdit) {
             console.warn(`[SECURITY AUDIT] UNAUTHORIZED_ADDRESS_CHANGE_ATTEMPT: orderId=${orderId} | actor=${actor.userId} | ip=${req.ip}`);
             return res.status(403).json({
                 success: false,
                 code: 'FORBIDDEN',
                 error: 'You do not have permission to update the delivery address for this order.'
             });
+        }
+        if (!actor.isAdmin && ['out for delivery', 'delivered', 'cancelled'].includes(String(order.status || '').toLowerCase().trim())) {
+            return res.status(400).json({
+                success: false,
+                code: 'ORDER_LOCKED',
+                error: `Cannot change delivery address when order is already "${order.status}".`
+            });
+        }
+        if (typeof newAddress !== 'string' || newAddress.trim().length < 5 || newAddress.trim().length > 250) {
+            return res.status(400).json({ error: 'Valid delivery address (5-250 chars) is required.' });
         }
 
         const supabase = getSupabaseClient();
@@ -2878,39 +2897,40 @@ router.post('/:orderId/change-address', async (req, res) => {
     }
 });
 
-// Middleware: Strictly verify requester is the Platform Owner
+// Middleware: Strictly verify requester is an active DB-verified Platform Owner
 async function requireOwner(req, res, next) {
     try {
-        // 1. Check admin token header
         const authHeader = req.headers['authorization'] || req.headers['x-admin-token'] || req.headers['x-admin-key'] || '';
-        if (authHeader) {
-            const verified = verifyAdminToken(authHeader);
-            if (verified && verified.sub) {
-                if (verified.role === 'owner' || (Array.isArray(verified.roles) && verified.roles.includes('owner'))) {
-                    req.admin = { id: verified.sub, role: 'owner', is_owner: true };
-                    return next();
-                }
-                let user = await supabaseDb.users.getUserById(verified.sub).catch(() => null);
-                if (!user) {
-                    const { staffUserCache, KNOWN_STAFF_FALLBACKS } = require('../middleware/adminAuth');
-                    user = (staffUserCache && staffUserCache.get(verified.sub)) || (KNOWN_STAFF_FALLBACKS && KNOWN_STAFF_FALLBACKS[verified.sub]);
-                }
-                if (user) {
-                    const roles = resolveAdminRoles(user);
-                    if (roles.includes('owner') || user.role === 'owner' || user.is_owner) {
-                        req.admin = user;
-                        return next();
-                    }
-                }
-            }
+        const rawCookie = req.cookies?.lpuquick_admin_token || '';
+        const token = authHeader || rawCookie;
+        if (!token) {
+            return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Administrator authentication required.' });
         }
 
-        // 2. Check client user ID if passed
-        const userId = req.headers['x-user-id'] || req.body?.userId || req.query?.userId;
-        if (userId) {
-            if (req.admin?.is_owner) return next();
-            const user = await supabaseDb.users.getUserById(userId).catch(() => null);
-            if (user && (user.role === 'owner' || user.is_owner || (Array.isArray(user.roles) && user.roles.includes('owner')))) {
+        const verified = verifyAdminToken(token);
+        if (!verified || !verified.sub) {
+            return res.status(401).json({ success: false, code: 'INVALID_TOKEN', error: 'Invalid or expired administrator token.' });
+        }
+
+        const { staffUserCache, KNOWN_STAFF_FALLBACKS } = require('../middleware/adminAuth');
+        let user = null;
+        let dbLookupSucceeded = false;
+        try {
+            user = await supabaseDb.users.getUserById(verified.sub);
+            dbLookupSucceeded = true;
+        } catch (err) {
+            dbLookupSucceeded = false;
+        }
+
+        if (!user && !dbLookupSucceeded) {
+            const cached = staffUserCache && staffUserCache.get(verified.sub);
+            user = (cached && cached.user) || cached || (KNOWN_STAFF_FALLBACKS && KNOWN_STAFF_FALLBACKS[verified.sub]) || null;
+        }
+
+        if (user && (!user.account_status || user.account_status === 'ACTIVE')) {
+            const roles = resolveAdminRoles(user);
+            if (roles.includes('owner') || user.role === 'owner' || user.is_owner) {
+                req.admin = { ...user, roles, is_owner: true };
                 return next();
             }
         }
@@ -2930,7 +2950,7 @@ async function requireOwner(req, res, next) {
 router.delete('/:orderId', requireOwner, async (req, res) => {
     const { orderId } = req.params;
     try {
-        const result = await supabaseDb.orders.deleteOrder(orderId);
+        await supabaseDb.orders.deleteOrder(orderId);
         if (Array.isArray(fallbackOrdersCache)) {
             fallbackOrdersCache = fallbackOrdersCache.filter(x => x.id !== orderId);
         }
@@ -2948,7 +2968,7 @@ router.delete('/:orderId', requireOwner, async (req, res) => {
         });
     } catch (err) {
         console.error('[Delete Order Error]:', err.message);
-        res.status(500).json({ success: false, error: err.message || 'Failed to delete order.' });
+        res.status(500).json({ success: false, error: 'Failed to delete order.' });
     }
 });
 
@@ -2956,7 +2976,7 @@ router.delete('/:orderId', requireOwner, async (req, res) => {
 router.delete('/admin/:orderId', requireOwner, async (req, res) => {
     const { orderId } = req.params;
     try {
-        const result = await supabaseDb.orders.deleteOrder(orderId);
+        await supabaseDb.orders.deleteOrder(orderId);
         if (Array.isArray(fallbackOrdersCache)) {
             fallbackOrdersCache = fallbackOrdersCache.filter(x => x.id !== orderId);
         }
@@ -2974,7 +2994,7 @@ router.delete('/admin/:orderId', requireOwner, async (req, res) => {
         });
     } catch (err) {
         console.error('[Delete Order Error]:', err.message);
-        res.status(500).json({ success: false, error: err.message || 'Failed to delete order.' });
+        res.status(500).json({ success: false, error: 'Failed to delete order.' });
     }
 });
 

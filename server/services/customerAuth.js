@@ -227,25 +227,96 @@ async function resolveRequestActor(req) {
     for (const candidate of [rawAuthHeader, rawAdminHeader, rawAdminCookie].filter(Boolean)) {
         const adminPayload = verifyAdminToken(candidate);
         if (adminPayload) {
+            const { KNOWN_STAFF_FALLBACKS, staffUserCache, resolveAdminRoles } = require('../middleware/adminAuth');
+            let adminUser = null;
+            let dbLookupSucceeded = false;
+            try {
+                adminUser = await supabaseDb.users.getUserById(adminPayload.sub);
+                dbLookupSucceeded = true;
+            } catch {
+                dbLookupSucceeded = false;
+            }
+            if (!adminUser && !dbLookupSucceeded) {
+                const cached = staffUserCache?.get(adminPayload.sub);
+                if (cached && (Date.now() - (cached.cachedAt || 0) < 30 * 60 * 1000)) {
+                    adminUser = cached.user;
+                } else if (KNOWN_STAFF_FALLBACKS?.[adminPayload.sub]) {
+                    adminUser = { ...KNOWN_STAFF_FALLBACKS[adminPayload.sub] };
+                }
+            }
+            if (!adminUser || (adminUser.account_status && adminUser.account_status !== 'ACTIVE') || (adminUser.role !== 'admin' && adminUser.role !== 'owner' && !adminUser.is_owner)) {
+                return {
+                    isAdmin: false,
+                    isCustomer: false,
+                    userId: null,
+                    guestId: null,
+                    role: 'guest',
+                    authMethod: 'admin_rejected'
+                };
+            }
+            const roles = typeof resolveAdminRoles === 'function' ? resolveAdminRoles(adminUser) : [adminUser.role || 'admin'];
+            const isOwner = Boolean(adminUser.is_owner || roles.includes('owner') || adminUser.role === 'owner' || adminUser.id === 'nivas_naidu_ad');
+            let assignedHostels = [];
+            let assignedHostelId = null;
+            if (adminUser.dob && typeof adminUser.dob === 'string' && adminUser.dob.startsWith('{')) {
+                try {
+                    const parsedDob = JSON.parse(adminUser.dob);
+                    if (parsedDob.assigned_hostel_id) assignedHostelId = String(parsedDob.assigned_hostel_id).trim().toUpperCase();
+                    if (Array.isArray(parsedDob.assigned_hostels)) {
+                        assignedHostels = parsedDob.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
+                    }
+                } catch {}
+            }
+            if (assignedHostelId && !assignedHostels.includes(assignedHostelId)) {
+                assignedHostels.unshift(assignedHostelId);
+            }
             return {
                 isAdmin: true,
+                isOwner,
+                roles,
+                assignedHostelId: assignedHostelId || assignedHostels[0] || null,
+                assignedHostels,
+                canAccessHostel: (hostelId) => {
+                    if (isOwner) return true;
+                    if (!hostelId) return false;
+                    const clean = String(hostelId).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    return assignedHostels.some(h => String(h).trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === clean);
+                },
                 isCustomer: false,
-                userId: adminPayload.sub,
-                role: adminPayload.role || 'admin',
+                userId: adminUser.id,
+                role: adminPayload.role || adminUser.role || 'admin',
                 authMethod: 'admin_hmac'
             };
         }
     }
+
+    const rawGuestCookie = String(req?.cookies?.[GUEST_COOKIE_NAME] || '').trim();
+    const guestPayload = rawGuestCookie ? verifyGuestSessionToken(rawGuestCookie) : null;
+    const verifiedGuestId = guestPayload ? guestPayload.gid : null;
 
     const rawCustCookie = String(req?.cookies?.[CUSTOMER_COOKIE_NAME] || '').trim();
     const rawCustHeader = String(req?.headers?.['x-customer-token'] || '').trim();
     for (const candidate of [rawCustCookie, rawCustHeader, rawAuthHeader].filter(Boolean)) {
         const custPayload = verifyCustomerToken(candidate);
         if (custPayload) {
+            try {
+                const dbUser = await supabaseDb.users.getById(custPayload.sub);
+                if (dbUser && dbUser.account_status && dbUser.account_status !== 'ACTIVE') {
+                    return {
+                        isAdmin: false,
+                        isCustomer: false,
+                        userId: null,
+                        guestId: verifiedGuestId,
+                        role: 'guest',
+                        authMethod: 'customer_rejected'
+                    };
+                }
+            } catch {}
             return {
                 isAdmin: false,
                 isCustomer: true,
                 userId: custPayload.sub,
+                guestId: verifiedGuestId,
                 email: custPayload.email || '',
                 phone: custPayload.phone || '',
                 role: custPayload.role || 'student',
@@ -261,6 +332,7 @@ async function resolveRequestActor(req) {
                 isAdmin: false,
                 isCustomer: true,
                 userId: sbActor.userId,
+                guestId: verifiedGuestId,
                 authUid: sbActor.authUid,
                 email: sbActor.email,
                 phone: sbActor.phone,
@@ -270,14 +342,11 @@ async function resolveRequestActor(req) {
         }
     }
 
-    const rawGuestCookie = String(req?.cookies?.[GUEST_COOKIE_NAME] || '').trim();
-    const guestPayload = rawGuestCookie ? verifyGuestSessionToken(rawGuestCookie) : null;
-
     return {
         isAdmin: false,
         isCustomer: false,
         userId: null,
-        guestId: guestPayload ? guestPayload.gid : null,
+        guestId: verifiedGuestId,
         role: 'guest',
         authMethod: 'none'
     };

@@ -36,9 +36,11 @@ function computeSandboxCartPricing(items = []) {
     const totalMrp = items.reduce((s, it) => s + ((Number(it.mrp) || Number(it.price) || 0) * (Number(it.quantity) || 0)), 0);
     const subtotal = Math.round(items.reduce((s, it) => s + ((Number(it.price) || 0) * (Number(it.quantity) || 0)), 0) * 100) / 100;
     const mrpDiscount = Math.max(0, Math.round((totalMrp - subtotal) * 100) / 100);
+    const foodOrderService = require('../services/foodOrderService');
+    const hasFoodItem = items.some(it => foodOrderService.isFoodProduct(it));
     const handling = items.length > 0 ? SANDBOX_PRICING_POLICY.handling_fee : 0;
     const delivery = 0;
-    const minOrderValue = SANDBOX_PRICING_POLICY.min_cart_value;
+    const minOrderValue = hasFoodItem ? 0 : SANDBOX_PRICING_POLICY.min_cart_value;
     const total = Math.max(0, subtotal + delivery + handling);
     const deliverySavings = items.length > 0 ? 25 : 0;
 
@@ -56,8 +58,8 @@ function computeSandboxCartPricing(items = []) {
         total,
         total_savings: mrpDiscount + deliverySavings,
         min_order_value: minOrderValue,
-        is_min_order_met: subtotal >= minOrderValue,
-        min_order_shortfall: Math.max(0, minOrderValue - subtotal),
+        is_min_order_met: hasFoodItem ? (items.length > 0) : (subtotal >= minOrderValue),
+        min_order_shortfall: hasFoodItem ? 0 : Math.max(0, minOrderValue - subtotal),
         item_count: totalQuantity,
         total_items: totalQuantity
     };

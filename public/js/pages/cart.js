@@ -42,7 +42,7 @@ function checkCartHasFood(items) {
 
 
 window.calculateCartCharges = calculateCartCharges;
-function calculateCartCharges(cartSubtotal, settings) {
+function calculateCartCharges(cartSubtotal, settings, hasFoodOrder = false) {
     const s = settings || window.latestCheckoutSettings || {
         offers_enabled: true,
         offer_type: 'percentage',
@@ -57,9 +57,10 @@ function calculateCartCharges(cartSubtotal, settings) {
         min_cart_value: 35
     };
 
-    const minCart = Number(s.min_cart_value) || 35;
-    const isMinMet = cartSubtotal >= minCart;
-    const minShortfall = Math.max(0, minCart - cartSubtotal);
+    const configuredMin = (s.min_cart_value !== undefined && s.min_cart_value !== null) ? Number(s.min_cart_value) : 35;
+    const minCart = hasFoodOrder ? 0 : configuredMin;
+    const isMinMet = hasFoodOrder ? (cartSubtotal > 0) : (cartSubtotal >= minCart);
+    const minShortfall = hasFoodOrder ? 0 : Math.max(0, minCart - cartSubtotal);
 
     let isOfferActive = Boolean(s.offers_enabled);
     if (isOfferActive && (s.start_date || s.end_date)) {
@@ -191,6 +192,9 @@ window.pages.cart = async function () {
                         price: Number(cached.price) || 0,
                         mrp: Number(cached.mrp) || Number(cached.price) || 0,
                         image_url: cached.image_url || '',
+                        category: cached.category || '',
+                        subcategory: cached.subcategory || '',
+                        tags: cached.tags || '',
                         in_stock: Boolean(cached.in_stock && Number(cached.stock_left) > 0),
                         stock_left: cached.stock_left !== undefined ? Math.max(0, Number(cached.stock_left)) : 0,
                         unit: cached.unit || 'piece',
@@ -211,7 +215,7 @@ window.pages.cart = async function () {
     const mrpDiscount = Math.max(0, totalMrp - subtotal);
 
     // Dynamic charges calculation
-    const charges = calculateCartCharges(subtotal, checkoutSettings);
+    const charges = calculateCartCharges(subtotal, checkoutSettings, hasFoodOrder);
     const exactTotal = charges.total;
     const totalSavings = mrpDiscount + charges.discount + (charges.isFreeDel ? (charges.baseDelivery > 0 ? charges.baseDelivery : 25) : 0);
 
@@ -223,7 +227,7 @@ window.pages.cart = async function () {
             </div>
             <h3 class="text-lg sm:text-xl font-black text-slate-900 dark:text-white tracking-tight">Your Cart is Empty</h3>
             <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 mb-6 max-w-sm mx-auto leading-relaxed">
-                Add midnight snacks, cold energy drinks, magiee, or study supplies from ${window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus')} Hub.
+                Add midnight snacks, cold energy drinks, magiee, or study supplies from ${_escCartHtml(window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus'))} Hub.
             </p>
             <a href="#/" class="clay-btn clay-btn-primary inline-flex items-center gap-2 px-7 py-3 rounded-2xl text-xs font-black shadow-xl tracking-wide uppercase">
                 <span>Explore Store</span>
@@ -252,11 +256,11 @@ window.pages.cart = async function () {
         <div class="glass-panel card-pedestal rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3.5 shadow-md mb-3 border border-[var(--glass-border)] cart-row transition-all hover:translate-y-[-1px] ${isOutOfStock ? 'border-rose-500/30 bg-rose-500/5' : ''}" data-cart-id="${item.cart_id}" data-product-id="${item.product_id}" data-price="${itemPrice}" data-mrp="${itemMrp}" data-stock-left="${stockLeft}" data-in-stock="${!isOutOfStock}">
             <div class="flex items-center gap-3.5 min-w-0">
                 <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-white/90 to-slate-100/90 dark:from-slate-800/90 dark:to-slate-900/90 p-2 shrink-0 flex items-center justify-center border border-[var(--glass-border)] shadow-[inset_1px_1px_3px_rgba(255,255,255,0.8),inset_-1px_-1px_3px_rgba(0,0,0,0.05)] relative overflow-hidden group">
-                    <img class="w-full h-full object-contain transition-transform duration-300 group-hover:scale-110" src="${item.image_url}" alt="${item.name}" loading="lazy" decoding="async" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=200'">
+                    <img class="w-full h-full object-contain transition-transform duration-300 group-hover:scale-110" src="${_safeCartImageUrl(item.image_url, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=200')}" alt="${_escCartHtml(item.name)}" loading="lazy" decoding="async" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=200'">
                 </div>
                 <div class="min-w-0">
-                    <h4 class="font-black text-xs sm:text-sm text-slate-900 dark:text-white truncate tracking-tight">${item.name}</h4>
-                    <p class="text-[11px] text-slate-500 dark:text-slate-400 font-medium">${item.size || item.unit || '1 unit'}</p>
+                    <h4 class="font-black text-xs sm:text-sm text-slate-900 dark:text-white truncate tracking-tight">${_escCartHtml(item.name)}</h4>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400 font-medium">${_escCartHtml(item.size || item.unit || '1 unit')}</p>
                     ${isOutOfStock ? `
                     <p class="text-[10px] font-black text-rose-500 mt-0.5 flex items-center gap-1">
                         <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
@@ -302,7 +306,7 @@ window.pages.cart = async function () {
                 </a>
                 <div>
                     <h1 class="text-sm sm:text-base font-black text-slate-900 dark:text-white tracking-tight leading-tight">Your Cart</h1>
-                    <p class="text-[10px] sm:text-[11px] text-slate-500 font-semibold" id="cart-header-subtitle">${totalQuantity} ${totalQuantity === 1 ? 'item' : 'items'} · Delivering to ${window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus')} (${deliveryEtaText})</p>
+                    <p class="text-[10px] sm:text-[11px] text-slate-500 font-semibold" id="cart-header-subtitle">${totalQuantity} ${totalQuantity === 1 ? 'item' : 'items'} · Delivering to ${_escCartHtml(window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus'))} (${_escCartHtml(deliveryEtaText)})</p>
                 </div>
             </div>
             <div class="flex items-center gap-2">
@@ -344,7 +348,7 @@ window.pages.cart = async function () {
             <div class="glass-panel rounded-2xl p-3.5 flex items-center justify-between text-xs border border-emerald-500/30 bg-emerald-500/10 shadow-sm backdrop-blur-xl">
                 <div class="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
                     <span class="material-symbols-outlined text-base">verified</span>
-                    <span>${charges.offerLabel} Applied</span>
+                    <span>${_escCartHtml(charges.offerLabel)} Applied</span>
                 </div>
                 <span class="text-[11px] font-black text-emerald-700 dark:text-emerald-300 liquid-badge px-2.5 py-0.5">Extra ₹${charges.discount} OFF</span>
             </div>
@@ -352,7 +356,7 @@ window.pages.cart = async function () {
             <div class="glass-panel rounded-2xl p-3.5 flex items-center justify-between text-xs border border-amber-500/30 bg-amber-500/10 shadow-sm backdrop-blur-xl">
                 <div class="flex items-center gap-2 font-bold text-amber-700 dark:text-amber-300">
                     <span class="material-symbols-outlined text-base">local_offer</span>
-                    <span>Add ₹${charges.minOrderVal - subtotal} more to get ${charges.offerLabel} on your order</span>
+                    <span>Add ₹${charges.minOrderVal - subtotal} more to get ${_escCartHtml(charges.offerLabel)} on your order</span>
                 </div>
                 <a href="#/" class="text-[11px] font-black text-amber-700 dark:text-amber-400 underline">Add Items</a>
             </div>
@@ -398,7 +402,7 @@ window.pages.cart = async function () {
                     <span class="material-symbols-outlined text-base text-emerald">room_service</span>
                     <div>
                         <p class="text-[11px] font-black text-slate-900 dark:text-white">Room Delivery</p>
-                        <p class="text-[9px] text-slate-400">${window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus')} hostel door drop</p>
+                        <p class="text-[9px] text-slate-400">${_escCartHtml(window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus'))} hostel door drop</p>
                     </div>
                 </div>
             </div>
@@ -433,7 +437,7 @@ window.pages.cart = async function () {
                     </div>
 
                     <div id="bill-discount-row" class="flex justify-between items-center text-emerald-700 dark:text-emerald-400 font-bold ${charges.discount > 0 ? '' : 'hidden'}">
-                        <span id="bill-discount-label">${charges.offerLabel || 'Offer Discount'}</span>
+                        <span id="bill-discount-label">${_escCartHtml(charges.offerLabel || 'Offer Discount')}</span>
                         <span id="bill-discount-val">-₹${charges.discount}</span>
                     </div>
 
@@ -476,7 +480,7 @@ window.pages.cart = async function () {
                 ${window.__isUserBlocked ? `
                 <div class="p-3 bg-rose-500/10 border border-rose-500/30 rounded-2xl text-center space-y-1">
                     <p class="font-black text-xs text-rose-600 dark:text-rose-400">Account Restricted</p>
-                    <p class="text-[11px] text-slate-500">Contact ${window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus')} Campus Hub for assistance.</p>
+                    <p class="text-[11px] text-slate-500">Contact ${_escCartHtml(window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus'))} Campus Hub for assistance.</p>
                 </div>
                 <button disabled class="w-full clay-card text-slate-400 rounded-2xl py-3.5 font-bold text-xs cursor-not-allowed">
                     Checkout Disabled
@@ -655,13 +659,12 @@ window.pageInits.cart = function () {
             }
 
             const mrpDiscount = Math.max(0, totalMrp - subtotal);
-            const charges = calculateCartCharges(subtotal, window.latestCheckoutSettings);
+            const hasFoodNow = checkCartHasFood(currentItems);
+            const charges = calculateCartCharges(subtotal, window.latestCheckoutSettings, hasFoodNow);
             const exactTotal = charges.total;
             const totalSavings = mrpDiscount + charges.discount + (charges.isFreeDel ? (charges.baseDelivery > 0 ? charges.baseDelivery : 25) : 0);
             const isMinOrderMet = charges.isMinMet;
             const minOrderShortfall = charges.minShortfall;
-
-            const hasFoodNow = checkCartHasFood(currentItems);
             const etaText = hasFoodNow ? '11 mins' : '5 mins';
 
             // 1. Header subtitle
@@ -700,7 +703,7 @@ window.pageInits.cart = function () {
                     <div class="glass-panel rounded-2xl p-3.5 flex items-center justify-between text-xs border border-emerald-500/30 bg-emerald-500/10 shadow-sm backdrop-blur-xl">
                         <div class="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
                             <span class="material-symbols-outlined text-base">verified</span>
-                            <span>${charges.offerLabel} Applied</span>
+                            <span>${_escCartHtml(charges.offerLabel)} Applied</span>
                         </div>
                         <span class="text-[11px] font-black text-emerald-700 dark:text-emerald-300 liquid-badge px-2.5 py-0.5">Extra ₹${charges.discount} OFF</span>
                     </div>`;
@@ -986,3 +989,23 @@ window.pageInits.cart = function () {
         };
     });
 };
+
+function _escCartHtml(val) {
+    if (typeof window.escapeClientHtml === 'function') return window.escapeClientHtml(val);
+    return String(val === null || val === undefined ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _safeCartImageUrl(rawUrl, fallback = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=200') {
+    if (typeof window.safeClientImageUrl === 'function') return window.safeClientImageUrl(rawUrl, fallback);
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return fallback;
+    if (/^(https?:\/\/|\/[^/]|data:image\/(?:png|jpeg|jpg|webp);base64,)/i.test(raw)) {
+        return _escCartHtml(raw);
+    }
+    return fallback;
+}

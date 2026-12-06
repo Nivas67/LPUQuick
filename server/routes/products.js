@@ -39,7 +39,7 @@ function isAdminToken(tokenString) {
 }
 
 const { getSupabaseClient } = require('../supabase');
-const { validateBase64Image, sanitizeFileName } = require('../services/securityService');
+const { validateBase64Image, sanitizeFileName, sanitizeSafeImageUrl } = require('../services/securityService');
 
 function normalizeHostelCode(hostelId) {
     if (supabaseDb.products && typeof supabaseDb.products._normalizeHostelCode === 'function') {
@@ -328,7 +328,15 @@ router.post('/admin/upload-image', requireAdmin, async (req, res) => {
             return res.json({ success: true, image_url: publicUrl });
         }
 
-        return res.json({ success: true, image_url: image_data });
+        const safeUrl = sanitizeSafeImageUrl(image_data);
+        if (!safeUrl) {
+            return res.status(400).json({
+                success: false,
+                code: 'INVALID_IMAGE_URL',
+                error: 'Invalid image URL or unsupported file type. Only HTTPS/HTTP URLs, /uploads paths, or valid JPEG/PNG/WebP images are permitted.'
+            });
+        }
+        return res.json({ success: true, image_url: safeUrl });
     } catch (err) {
         console.error('[Upload Image Error]:', err.message);
         res.status(err.status || 500).json({ success: false, error: err.message || 'Failed to upload image. Please try again.' });
@@ -634,8 +642,18 @@ router.post('/admin/create', requireAdmin, async (req, res) => {
             : null;
 
         let finalImageUrl = image_url;
-        if (finalImageUrl && finalImageUrl.startsWith('data:image/')) {
-            finalImageUrl = await uploadBase64ToSupabaseStorage(finalImageUrl, `prod_${String(name).replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`);
+        if (finalImageUrl && String(finalImageUrl).trim()) {
+            const safeImg = sanitizeSafeImageUrl(finalImageUrl);
+            if (!safeImg) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_IMAGE_URL',
+                    error: 'Invalid image URL or image format. Only HTTPS/HTTP URLs, /uploads paths, or valid JPEG/PNG/WebP images are allowed.'
+                });
+            }
+            finalImageUrl = safeImg.startsWith('data:image/')
+                ? await uploadBase64ToSupabaseStorage(safeImg, `prod_${String(name).replace(/[^a-zA-Z0-9]/g, '_').toLowerCase()}`)
+                : safeImg;
         }
 
         const targetStock = Math.max(0, Math.floor(numericStock));
@@ -850,9 +868,19 @@ router.put('/admin/update/:id', requireAdmin, async (req, res) => {
             });
         }
 
-        // Handle image upload if a base64 data URL was supplied (only after auth & conflict checks pass!)
-        if (catalogUpdates.image_url && catalogUpdates.image_url.startsWith('data:image/')) {
-            catalogUpdates.image_url = await uploadBase64ToSupabaseStorage(catalogUpdates.image_url, `prod_${id}`);
+        // Handle & validate image URL or base64 upload (only after auth & conflict checks pass!)
+        if (catalogUpdates.image_url !== undefined && String(catalogUpdates.image_url).trim() !== '') {
+            const safeImg = sanitizeSafeImageUrl(catalogUpdates.image_url);
+            if (!safeImg) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_IMAGE_URL',
+                    error: 'Invalid image URL or unsupported image format.'
+                });
+            }
+            catalogUpdates.image_url = safeImg.startsWith('data:image/')
+                ? await uploadBase64ToSupabaseStorage(safeImg, `prod_${id}`)
+                : safeImg;
         }
 
         const canMutateCatalog = isOwner || isCustomForThisHostel;

@@ -255,7 +255,8 @@ async function getUserPersonalizedBuyAgain(userId) {
                         if (ord.order_items) {
                             for (const item of ord.order_items) {
                                 if (item.products && item.products.id && !productMap.has(item.products.id)) {
-                                    productMap.set(item.products.id, item.products);
+                                    const { cost_price, cost, ...cleanProd } = item.products;
+                                    productMap.set(cleanProd.id, cleanProd);
                                 }
                             }
                         }

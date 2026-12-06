@@ -1,4 +1,4 @@
-try { require('dotenv').config(); } catch (e) {}
+try { require('dotenv').config(); } catch (e) { }
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
@@ -16,7 +16,7 @@ if (!isServerlessRuntime()) {
     try {
         const hostelGroupService = require('./services/hostelGroupService');
         hostelGroupService.init().catch(err => console.warn('[HostelGroupService init note]:', err.message));
-    } catch (e) {}
+    } catch (e) { }
 }
 
 // Security Middleware & Response Headers
@@ -117,13 +117,20 @@ if (!isServerlessRuntime()) {
     }));
 }
 
-// Strict CORS: Allow recognized origins, mobile webviews, server-to-server, and local development (Req 13)
+const isProductionRuntime = (
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL_ENV === 'production'
+);
+
+// Strict CORS: Allow recognized production origins (local dev origins disabled in production)
 const allowedOrigins = [
     process.env.APP_URL,
     process.env.PUBLIC_APP_URL,
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-    'http://localhost:5173',
+    ...(!isProductionRuntime ? [
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+        'http://localhost:5173'
+    ] : []),
     'https://lpuquick.vercel.app',
     'https://lpuquick.in',
     'https://www.lpuquick.in'
@@ -140,8 +147,8 @@ app.use(cors({
             if (isAllowedDeploymentHost(originHostname)) {
                 return callback(null, true);
             }
-        } catch (e) {}
-        if (/^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
+        } catch (e) { }
+        if (!isProductionRuntime && /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
             return callback(null, true);
         }
         callback(null, false);
@@ -178,7 +185,7 @@ app.use((req, res, next) => {
         const isAllowedOrigin = allowedOrigins.some(o => {
             try { return new URL(o).host === originHost; } catch { return false; }
         }) || isAllowedDeploymentHost(originHostname) ||
-        /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(originHost);
+            (!isProductionRuntime && /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(originHost));
 
         if (!isAllowedOrigin && originHost !== req.headers.host) {
             console.warn(`[SECURITY AUDIT] CSRF_BLOCKED: Origin ${origin} does not match host ${req.headers.host} on ${req.method} ${req.path}`);
@@ -198,7 +205,7 @@ app.use((req, res, next) => {
         const isAllowedReferer = allowedOrigins.some(o => {
             try { return new URL(o).host === refererHost; } catch { return false; }
         }) || isAllowedDeploymentHost(refererHostname) ||
-        /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(refererHost);
+            (!isProductionRuntime && /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(refererHost));
 
         if (!isAllowedReferer && refererHost !== req.headers.host) {
             console.warn(`[SECURITY AUDIT] CSRF_BLOCKED: Referer ${referer} does not match host ${req.headers.host} on ${req.method} ${req.path}`);
@@ -229,9 +236,10 @@ function sanitizeInput(data) {
             data[key] = data[key]
                 .replace(/\0/g, '')
                 .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-                .replace(/<\s*(?:iframe|object|embed|applet|meta|link|style)\b[^>]*>/gi, '')
-                .replace(/on\w+\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]+)/gi, '')
-                .replace(/javascript:[^"'\s]*/gi, '');
+                .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '')
+                .replace(/<\s*(?:iframe|object|embed|applet|meta|link|style|svg)\b[^>]*>/gi, '')
+                .replace(/\bon\w+\s*=\s*(?:'[^']*'|"[^"]*"|[^\s>]*)/gi, '')
+                .replace(/(?:(?:javascript|vbscript)\s*:|data\s*:\s*text\/html\b)[^"'\s]*/gi, '');
         } else if (typeof data[key] === 'object' && data[key] !== null) {
             sanitizeInput(data[key]);
         }
@@ -285,6 +293,48 @@ const staticOptions = {
     }
 };
 
+// Security block for internal review / unauthenticated admin simulator files before static middleware
+app.get(['/changes_review.html', '/public/changes_review.html', '/client/changes_review.html'], (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    return res.status(404).json({ success: false, error: 'Not found', code: 'NOT_FOUND' });
+});
+
+async function handleAdminPreviewRoute(req, res) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (isProductionRuntime || process.env.VERCEL) {
+        const { verifyAdminToken, staffUserCache } = require('./middleware/adminAuth');
+        const supabaseDb = require('./db/supabaseDb');
+        const rawTok = req.cookies?.lpuquick_admin_token || req.headers['authorization'] || req.headers['x-admin-token'] || req.headers['x-admin-key'] || '';
+        const verified = rawTok ? verifyAdminToken(rawTok) : null;
+        if (!verified || !verified.sub) {
+            return res.redirect('/admin/');
+        }
+        let user = null;
+        let dbLookupSucceeded = false;
+        try {
+            user = await supabaseDb.users.getUserById(verified.sub);
+            dbLookupSucceeded = true;
+        } catch { }
+        if (!user && !dbLookupSucceeded) {
+            const cached = staffUserCache?.get(verified.sub);
+            if (cached && (Date.now() - (cached.cachedAt || 0) < 30 * 60 * 1000)) {
+                user = cached.user;
+            }
+        }
+        if (!user || (user.account_status && user.account_status !== 'ACTIVE') || (user.role !== 'admin' && user.role !== 'owner' && !user.is_owner)) {
+            return res.redirect('/admin/');
+        }
+    }
+    const fs = require('fs');
+    const privatePreviewPath = path.join(__dirname, 'views', 'admin-preview.html');
+    const fallbackPreviewPath = path.join(__dirname, '..', 'public', 'admin-preview.html');
+    return res.sendFile(fs.existsSync(privatePreviewPath) ? privatePreviewPath : fallbackPreviewPath);
+}
+
+app.get(['/admin-preview', '/admin-preview.html', '/public/admin-preview.html', '/admin/admin-preview.html', '/ad-new/admin-preview.html', '/client/admin-preview.html', '/admin/preview', '/preview-admin', '/mobile-admin', '/ad-new-preview', '/ad-new/preview', '/ad-new_preview'], handleAdminPreviewRoute);
+
 app.use('/uploads', express.static(path.join(__dirname, '..', 'public', 'uploads'), staticOptions));
 app.use('/uploads', express.static(path.join(__dirname, '..', 'client', 'uploads'), staticOptions));
 app.use(['/ad-new', '/admin'], express.static(path.join(__dirname, '..', 'admin'), staticOptions));
@@ -328,7 +378,7 @@ app.get('/api/realtime/config', (req, res) => {
     });
 });
 
-app.use(['/api/auth', '/api/cart', '/api/checkout', '/api/orders', '/api/payments', '/api/admin', '/api/partner', '/api/notifications', '/api/backup', '/api/financial', '/api/security'], (req, res, next) => {
+app.use(['/api/auth', '/api/cart', '/api/checkout', '/api/orders', '/api/payments', '/api/admin', '/api/partner', '/api/notifications', '/api/backup', '/api/financial', '/api/security', '/api/food', '/api/order-mode/analytics'], (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     next();
@@ -390,17 +440,14 @@ app.all('/api/*', (req, res) => {
     });
 });
 
-// Mobile phone simulator for Admin Dashboard
 // Mobile phone simulator for Customer Storefront
 app.get(['/mobile', '/mobile-preview', '/phone', '/preview'], (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     res.sendFile(path.join(__dirname, '..', 'public', 'mobile-preview.html'));
 });
 
-// Mobile phone simulator for Admin Dashboard
-app.get(['/admin-preview', '/admin/preview', '/preview-admin', '/mobile-admin', '/ad-new-preview', '/ad-new/preview', '/ad-new_preview'], (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public', 'admin-preview.html'));
-});
+// Admin preview routes are enforced pre-static above in handleAdminPreviewRoute
 
 // Partner portal route
 app.get(['/partner', '/partner/*'], (req, res) => {

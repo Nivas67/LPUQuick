@@ -83,7 +83,18 @@ function buildIsolatedSupabaseDbFixture() {
         }]
     ]);
 
-    const usersById = new Map();
+    const usersById = new Map([
+        ['nivas_naidu_ad', {
+            id: 'nivas_naidu_ad',
+            name: 'Nivas Naidu',
+            email: 'nivasnaiduad@lpu-quick.com',
+            phone: '07671836211',
+            dob: JSON.stringify({ roles: ['owner', 'store_manager', 'inventory_manager', 'delivery_person', 'cook', 'food_department'], assigned_hostel_id: null, assigned_hostels: [] }),
+            role: 'owner',
+            is_owner: true,
+            account_status: 'ACTIVE'
+        }]
+    ]);
     const cartsByUser = new Map();
     const ordersById = new Map();
     const auditLog = [];

@@ -133,14 +133,34 @@ function persistSubscriptions() {
     }
 }
 
+function isValidPushEndpoint(endpoint) {
+    if (!endpoint || typeof endpoint !== 'string' || endpoint.length > 2048) return false;
+    try {
+        const u = new URL(endpoint.trim());
+        if (u.protocol !== 'https:') return false;
+        const host = (u.hostname || '').toLowerCase();
+        if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+        if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host)) return false;
+        if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) return false;
+        if (host === '::1' || host.startsWith('[::1]') || host.startsWith('[fc') || host.startsWith('[fd') || host.startsWith('[fe80')) return false;
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 class PushNotificationService {
+    isValidEndpoint(endpoint) {
+        return isValidPushEndpoint(endpoint);
+    }
+
     getPublicKey() {
         const cfg = resolveVapidConfig();
         return cfg ? cfg.publicKey : null;
     }
 
     saveSubscription(subscription, adminInfo = {}) {
-        if (!subscription || !subscription.endpoint) return false;
+        if (!subscription || !isValidPushEndpoint(subscription.endpoint)) return false;
 
         const existingIndex = subscriptions.findIndex(s => s.endpoint === subscription.endpoint);
         const assignedHostels = Array.isArray(adminInfo.assigned_hostels) && adminInfo.assigned_hostels.length > 0
@@ -176,9 +196,12 @@ class PushNotificationService {
     }
 
     saveCustomerSubscription(subscription, customerInfo = {}) {
-        if (!subscription || !subscription.endpoint) return false;
+        if (!subscription || !isValidPushEndpoint(subscription.endpoint)) return false;
 
         const existingIndex = subscriptions.findIndex(s => s.endpoint === subscription.endpoint);
+        if (existingIndex >= 0 && subscriptions[existingIndex].userType === 'admin') {
+            return false;
+        }
         const entry = {
             endpoint: subscription.endpoint,
             keys: subscription.keys || {},
@@ -217,8 +240,13 @@ class PushNotificationService {
                 const subHostel = String(s.hostelId).toUpperCase().replace(/[\s-]/g, '');
                 if (subHostel === cleanTarget) return true;
             }
-            if (s.roles && (s.roles.includes('owner') || s.roles.includes('store_manager'))) {
+            if (s.is_owner || (s.roles && s.roles.includes('owner'))) {
                 return true;
+            }
+            if (s.roles && s.roles.includes('store_manager') && Array.isArray(s.assigned_hostels)) {
+                if (s.assigned_hostels.some(h => String(h || '').toUpperCase().replace(/[\s-]/g, '') === cleanTarget)) {
+                    return true;
+                }
             }
             return false;
         });
@@ -235,6 +263,10 @@ class PushNotificationService {
         }));
 
         return { delivered, failed, total: targets.length };
+    }
+
+    getSubscriptionByEndpoint(endpoint) {
+        return subscriptions.find(s => s.endpoint === endpoint) || null;
     }
 
     removeSubscription(endpoint) {

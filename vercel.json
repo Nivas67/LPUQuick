@@ -204,7 +204,7 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, s-maxage=60, stale-while-revalidate=120"
+          "value": "no-cache, no-store, must-revalidate, private"
         }
       ]
     },
@@ -213,7 +213,7 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, s-maxage=120, stale-while-revalidate=300"
+          "value": "no-cache, no-store, must-revalidate, private"
         }
       ]
     },
@@ -330,32 +330,64 @@
       "destination": "/admin/$1.$2"
     },
     {
+      "source": "/changes_review.html",
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/public/changes_review.html",
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/client/changes_review.html",
+      "destination": "/api/index.js"
+    },
+    {
       "source": "/ad-new-preview",
-      "destination": "/public/admin-preview.html"
+      "destination": "/api/index.js"
     },
     {
       "source": "/ad-new/preview",
-      "destination": "/public/admin-preview.html"
+      "destination": "/api/index.js"
     },
     {
       "source": "/ad-new_preview",
-      "destination": "/public/admin-preview.html"
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/ad-new/admin-preview.html",
+      "destination": "/api/index.js"
     },
     {
       "source": "/admin-preview",
-      "destination": "/public/admin-preview.html"
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/admin-preview.html",
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/admin/admin-preview.html",
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/client/admin-preview.html",
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/public/admin-preview.html",
+      "destination": "/api/index.js"
     },
     {
       "source": "/admin/preview",
-      "destination": "/public/admin-preview.html"
+      "destination": "/api/index.js"
     },
     {
       "source": "/preview-admin",
-      "destination": "/public/admin-preview.html"
+      "destination": "/api/index.js"
     },
     {
       "source": "/mobile-admin",
-      "destination": "/public/admin-preview.html"
+      "destination": "/api/index.js"
     },
     {
       "source": "/ad-new/(.*)",

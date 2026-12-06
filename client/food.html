@@ -437,18 +437,19 @@
                 return `<div class="w-full py-2 text-center rounded-xl bg-gray-100 text-gray-500 border border-gray-200 text-xs font-bold">✕ Order Cancelled</div>`;
             }
             const btns = [];
+            const safeOid = escapeHtml(String(oid || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
             if (st === 'New Order' || st === 'Pending Assignment' || st === 'Assigned to Cook') {
-                btns.push(`<button type="button" onclick="transitionOrder('${oid}', 'Accepted by Cook', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Accept Order</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Accepted by Cook', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Accept Order</button>`);
             } else if (st === 'Accepted by Cook') {
-                btns.push(`<button type="button" onclick="transitionOrder('${oid}', 'Preparing', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Preparation</button>`);
-                btns.push(`<button type="button" onclick="transitionOrder('${oid}', 'Cooking', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Cooking</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Preparing', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Preparation</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Cooking', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Cooking</button>`);
             } else if (st === 'Preparing') {
-                btns.push(`<button type="button" onclick="transitionOrder('${oid}', 'Cooking', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Cooking</button>`);
-                btns.push(`<button type="button" onclick="transitionOrder('${oid}', 'Ready for Pickup', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Ready</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Cooking', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">Start Cooking</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Ready for Pickup', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Ready</button>`);
             } else if (st === 'Cooking') {
-                btns.push(`<button type="button" onclick="transitionOrder('${oid}', 'Ready for Pickup', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Ready for Pickup</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Ready for Pickup', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Ready for Pickup</button>`);
             } else if (st === 'Ready for Pickup') {
-                btns.push(`<button type="button" onclick="transitionOrder('${oid}', 'Picked Up / Delivered', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Picked Up / Delivered</button>`);
+                btns.push(`<button type="button" onclick="transitionOrder('${safeOid}', 'Picked Up / Delivered', this)" class="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">Mark Picked Up / Delivered</button>`);
             }
             return `<div class="flex flex-wrap gap-2">${btns.join('')}</div>`;
         }

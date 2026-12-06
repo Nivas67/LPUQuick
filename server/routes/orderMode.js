@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const requireAdmin = require('../middleware/adminAuth');
+const { requireRole } = require('../middleware/adminAuth');
 const { requireOwner } = require('../middleware/partnerAuth');
 const orderModeService = require('../services/orderModeService');
 const { getSupabaseClient } = require('../supabase');
@@ -100,7 +101,7 @@ router.put('/admin/store/:hostel_id', requireAdmin, requireOwner, async (req, re
         console.error('[OrderMode Store Update Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to update store settings'
+            error: 'Failed to update store settings'
         });
     }
 });
@@ -109,8 +110,9 @@ router.put('/admin/store/:hostel_id', requireAdmin, requireOwner, async (req, re
  * 5. ADMIN/OWNER ENDPOINT: Analytics for Delivery vs Takeaway
  * GET /api/order-mode/analytics
  */
-router.get('/analytics', requireAdmin, async (req, res) => {
+router.get('/analytics', requireAdmin, requireRole('owner', 'store_manager'), async (req, res) => {
     try {
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
         const supabase = getSupabaseClient();
         let orders = [];
         if (supabase) {
@@ -118,6 +120,10 @@ router.get('/analytics', requireAdmin, async (req, res) => {
                 .from('orders')
                 .select('id, total, subtotal, delivery_fee, order_mode, takeaway_fee, status, created_at, hostel_id');
             if (Array.isArray(data)) orders = data;
+        }
+
+        if (!isOwner) {
+            orders = orders.filter(o => o.hostel_id && req.admin?.canAccessHostel?.(o.hostel_id));
         }
 
         // Filter valid completed/active orders (excluding cancelled/failed)
@@ -160,7 +166,7 @@ router.get('/analytics', requireAdmin, async (req, res) => {
         console.error('[OrderMode Analytics Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to calculate analytics'
+            error: 'Failed to calculate analytics'
         });
     }
 });

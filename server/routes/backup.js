@@ -173,7 +173,8 @@ router.post('/restore-prepare', async (req, res) => {
             errors
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Backup Restore Prepare Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to prepare restore operation.' });
     }
 });
 
@@ -183,18 +184,19 @@ router.post('/restore-prepare', async (req, res) => {
  */
 router.post('/restore-table-batch', async (req, res) => {
     const { table, rows } = req.body || {};
-    if (!backupService.TABLES_DEPENDENCY_ORDER.includes(table) || !Array.isArray(rows)) {
-        return res.status(400).json({ success: false, error: 'Valid table name and rows array required.' });
-    }
+        if (!backupService.TABLES_DEPENDENCY_ORDER.includes(table) || !Array.isArray(rows) || rows.length > 500) {
+            return res.status(400).json({ success: false, error: 'Valid table name and rows array (max 500 rows per batch) required.' });
+        }
 
-    try {
-        const result = await backupService.restoreTableBatch(table, rows);
-        cache.invalidateAll();
-        res.json({ success: true, ...result });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
+        try {
+            const result = await backupService.restoreTableBatch(table, rows);
+            cache.invalidateAll();
+            res.json({ success: true, ...result });
+        } catch (err) {
+            console.error('[Backup Restore Batch Error]:', err.message);
+            res.status(500).json({ success: false, error: 'Failed to restore database batch.' });
+        }
+    });
 
 /**
  * POST /api/admin/backup/restore-data
@@ -256,7 +258,7 @@ router.post('/restore-data', async (req, res) => {
         });
     } catch (err) {
         console.error('[Backup Engine Error]:', err);
-        res.status(500).json({ success: false, error: err.message });
+        res.status(500).json({ success: false, error: 'Database restore failed.' });
     }
 });
 
@@ -280,7 +282,8 @@ router.post('/restore-images', async (req, res) => {
             errors: result.errors
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Backup Restore Images Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Image restore failed.' });
     }
 });
 
@@ -294,7 +297,8 @@ router.post('/verify', async (req, res) => {
         const report = await backupService.verifyIntegrity(manifest);
         res.json({ success: true, report });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Backup Verify Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Backup integrity verification failed.' });
     }
 });
 

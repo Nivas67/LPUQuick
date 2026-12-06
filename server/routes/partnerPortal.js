@@ -228,7 +228,7 @@ router.get('/dashboard', async (req, res) => {
         console.error('[Partner Dashboard Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to load partner dashboard data'
+            error: 'Failed to load partner dashboard data'
         });
     }
 });
@@ -332,7 +332,7 @@ router.get('/hostel-data', async (req, res) => {
         console.error('[Partner Hostel-Data Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to retrieve hostel financial data'
+            error: 'Failed to retrieve hostel financial data'
         });
     }
 });
@@ -366,7 +366,7 @@ router.get('/investments', async (req, res) => {
         console.error('[Partner Investments Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to retrieve investment records'
+            error: 'Failed to retrieve investment records'
         });
     }
 });
@@ -394,7 +394,7 @@ router.get('/payments', async (req, res) => {
         console.error('[Partner Payments Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to retrieve payment records'
+            error: 'Failed to retrieve payment records'
         });
     }
 });
@@ -438,7 +438,7 @@ router.get('/reports', async (req, res) => {
         console.error('[Partner Reports Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to generate financial report'
+            error: 'Failed to generate financial report'
         });
     }
 });

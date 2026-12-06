@@ -178,7 +178,8 @@ function createSupabaseSandboxStore(options = {}) {
             .eq('is_active', true);
 
         if (category && category !== 'All' && category !== '__all__') {
-            query = query.ilike('category', `%${String(category).trim()}%`);
+            const escapedCat = String(category).trim().replace(/[\\%_]/g, ch => `\\${ch}`);
+            query = query.ilike('category', `%${escapedCat}%`);
         }
 
         const { data, error } = await query.order('bestseller', { ascending: false }).order('name', { ascending: true });

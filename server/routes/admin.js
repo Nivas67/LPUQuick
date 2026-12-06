@@ -4,8 +4,29 @@ const fs = require('fs');
 const path = require('path');
 const supabaseDb = require('../db/supabaseDb');
 const requireAdmin = require('../middleware/adminAuth');
-const { requireRole } = require('../middleware/adminAuth');
-const { setSessionRevocationEpoch, staffUserCache } = require('../middleware/adminAuth');
+const { requireRole, generateAdminToken, setSessionRevocationEpoch, staffUserCache } = require('../middleware/adminAuth');
+const ipBlockService = require('../services/ipBlockService');
+const { sanitizePayload } = require('../middleware/auditLogger');
+
+function stripSensitiveUserFields(user) {
+    if (!user || typeof user !== 'object') return user;
+    const { password_hash, verification_code, otp_code, otp_expires_at, ...safeUser } = user;
+    return safeUser;
+}
+
+function getCallerHostelSet(admin) {
+    const list = (Array.isArray(admin?.assigned_hostels) && admin.assigned_hostels.length > 0)
+        ? admin.assigned_hostels
+        : (admin?.assigned_hostel_id ? [admin.assigned_hostel_id] : []);
+    return new Set(list.map(h => String(h || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean));
+}
+
+function orderMatchesHostelSet(order, hostelSet) {
+    if (!order || !hostelSet || hostelSet.size === 0) return false;
+    const rawHostel = order.hostel_id || supabaseDb.orders.extractHostel(order.delivery_address) || '';
+    const norm = String(rawHostel).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return Boolean(norm && hostelSet.has(norm));
+}
 const { broadcastClientLockUpdate, broadcastUserBlocked, broadcastUserUnblocked, broadcastAdvertisementsUpdate, broadcastHostelStatusChanged } = require('../realtime');
 const { getRiderStatus, isRiderOnline, setRiderStatus } = require('../services/riderAvailability');
 const cache = require('../cache');
@@ -94,12 +115,26 @@ router.post('/terminate-all-sessions', requireRole('owner'), async (req, res) =>
                         timestamp: new Date().toISOString()
                     }
                 });
+            }
+        } catch (auditErr) {}
+
+        res.json({
+            success: true,
+            message: 'All administrator sessions across all devices have been terminated.',
+            revocation_epoch: nowEpoch,
+            new_token: newToken
+        });
+    } catch (err) {
+        console.error('[Terminate Sessions Route Error]:', err);
+        res.status(500).json({ success: false, error: 'Failed to terminate administrator sessions.' });
+    }
+});
 
 // ============================================================
 // AUDIT LOGS & IP SECURITY CONTROL
 // ============================================================
 
-// GET /api/admin/audit-logs
+// GET /api/admin/audit-logs (Owner sees all; Store Manager scoped to own hostel/actions)
 router.get('/audit-logs', requireRole('owner', 'store_manager'), async (req, res) => {
     try {
         const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
@@ -107,6 +142,15 @@ router.get('/audit-logs', requireRole('owner', 'store_manager'), async (req, res
         const search = req.query.search ? String(req.query.search).trim().toLowerCase() : null;
 
         let logs = await supabaseDb.audit.getLogs(limit * 2);
+        if (!req.admin.is_owner) {
+            const myHostels = getCallerHostelSet(req.admin);
+            logs = (logs || []).filter(l => {
+                if (l.admin_id === req.admin.id) return true;
+                const h = l.metadata?.target_hostel || l.metadata?.hostel_id || '';
+                const normH = String(h).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+                return Boolean(normH && myHostels.has(normH));
+            });
+        }
         if (actionFilter && actionFilter !== 'ALL') {
             logs = logs.filter(l => (l.action || '').toUpperCase() === actionFilter);
         }
@@ -127,7 +171,7 @@ router.get('/audit-logs', requireRole('owner', 'store_manager'), async (req, res
         });
     } catch (err) {
         console.error('[Get Audit Logs Error]:', err);
-        res.status(500).json({ success: false, error: err.message });
+        res.status(500).json({ success: false, error: 'Failed to fetch audit logs.' });
     }
 });
 
@@ -151,12 +195,12 @@ router.post('/audit/page-view', async (req, res) => {
         });
         res.json({ success: true });
     } catch (err) {
-        res.json({ success: true, warning: err.message });
+        res.json({ success: true });
     }
 });
 
-// GET /api/admin/ip-blocks (List blocked IPs)
-router.get('/ip-blocks', requireRole('owner', 'store_manager'), (req, res) => {
+// GET /api/admin/ip-blocks (List blocked IPs - Owner Only)
+router.get('/ip-blocks', requireRole('owner'), (req, res) => {
     try {
         const list = ipBlockService.getAllBlockedIps();
         res.json({
@@ -165,12 +209,12 @@ router.get('/ip-blocks', requireRole('owner', 'store_manager'), (req, res) => {
             blocked_ips: list
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        res.status(500).json({ success: false, error: 'Failed to load blocked IPs.' });
     }
 });
 
-// POST /api/admin/ip-block (Block an IP address)
-router.post('/ip-block', requireRole('owner', 'store_manager'), async (req, res) => {
+// POST /api/admin/ip-block (Block an IP address - Owner Only)
+router.post('/ip-block', requireRole('owner'), async (req, res) => {
     try {
         const { ip, message = '', reason = 'Blocked by administrator' } = req.body || {};
         if (!ip || typeof ip !== 'string' || !ip.trim()) {
@@ -205,12 +249,12 @@ router.post('/ip-block', requireRole('owner', 'store_manager'), async (req, res)
         });
     } catch (err) {
         console.error('[Block IP Route Error]:', err);
-        res.status(500).json({ success: false, error: err.message });
+        res.status(500).json({ success: false, error: 'Failed to block IP address.' });
     }
 });
 
-// DELETE /api/admin/ip-block/:ip (Unblock an IP address)
-router.delete('/ip-block/:ip', requireRole('owner', 'store_manager'), async (req, res) => {
+// DELETE /api/admin/ip-block/:ip (Unblock an IP address - Owner Only)
+router.delete('/ip-block/:ip', requireRole('owner'), async (req, res) => {
     try {
         const { ip } = req.params;
         if (!ip) {
@@ -238,22 +282,7 @@ router.delete('/ip-block/:ip', requireRole('owner', 'store_manager'), async (req
         });
     } catch (err) {
         console.error('[Unblock IP Route Error]:', err);
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-            }
-        } catch (auditErr) {}
-
-        res.json({
-            success: true,
-            message: 'All administrator sessions across all devices have been terminated.',
-            revocation_epoch: nowEpoch,
-            new_token: newToken
-        });
-    } catch (err) {
-        console.error('[Terminate Sessions Route Error]:', err);
-        res.status(500).json({ success: false, error: 'Failed to terminate administrator sessions.' });
+        res.status(500).json({ success: false, error: 'Failed to unblock IP address.' });
     }
 });
 
@@ -302,7 +331,7 @@ router.get('/verify', (req, res) => {
 // ============================================================
 
 // GET /api/admin/client-lock
-router.get('/client-lock', async (req, res) => {
+router.get('/client-lock', requireRole('owner', 'store_manager'), async (req, res) => {
     try {
         const isOwner = Boolean(req.admin && req.admin.is_owner);
         const myAssignedHostels = (Array.isArray(req.admin?.assigned_hostels) && req.admin.assigned_hostels.length > 0)
@@ -397,7 +426,7 @@ router.get('/client-lock', async (req, res) => {
 });
 
 // POST /api/admin/client-lock
-router.post('/client-lock', async (req, res) => {
+router.post('/client-lock', requireRole('owner', 'store_manager'), async (req, res) => {
     const { lock_type, message, start_at, end_at, duration_minutes, hostel_id } = req.body;
     const adminId = req.admin?.id || 'admin_001';
     const isOwner = Boolean(req.admin && req.admin.is_owner);
@@ -534,7 +563,7 @@ router.post('/client-lock', async (req, res) => {
 });
 
 // DELETE /api/admin/client-lock (Unlock store now)
-router.delete('/client-lock', async (req, res) => {
+router.delete('/client-lock', requireRole('owner', 'store_manager'), async (req, res) => {
     const adminId = req.admin?.id || 'admin_001';
     const isOwner = Boolean(req.admin && req.admin.is_owner);
     const myAssignedHostels = (Array.isArray(req.admin?.assigned_hostels) && req.admin.assigned_hostels.length > 0)
@@ -639,9 +668,21 @@ router.get('/users', requireRole('owner', 'store_manager'), async (req, res) => 
         const search = (req.query.search || '').trim().toLowerCase();
         const statusFilter = req.query.status || 'all';
 
-        const customers = await supabaseDb.users.getAllCustomersWithMetrics();
+        let customers = await supabaseDb.users.getAllCustomersWithMetrics();
+        if (!req.admin.is_owner) {
+            const myHostels = getCallerHostelSet(req.admin);
+            const allOrders = myHostels.size > 0 ? await supabaseDb.orders.getAllOrders() : [];
+            const allowedUserIds = new Set(
+                (allOrders || []).filter(o => orderMatchesHostelSet(o, myHostels)).map(o => o.user_id).filter(Boolean)
+            );
+            customers = (customers || []).filter(c => allowedUserIds.has(c.id));
+        }
 
-        let filtered = customers;
+        let filtered = (customers || []).map(c => {
+            const safe = stripSensitiveUserFields(c);
+            delete safe.dob;
+            return safe;
+        });
         if (search) {
             filtered = filtered.filter(c => 
                 (c.name || '').toLowerCase().includes(search) ||
@@ -663,41 +704,66 @@ router.get('/users', requireRole('owner', 'store_manager'), async (req, res) => 
             users: filtered
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Admin Users List Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to load customers.' });
     }
 });
 
 // GET /api/admin/users/:id
-router.get('/users/:id', async (req, res) => {
+router.get('/users/:id', requireRole('owner', 'store_manager'), async (req, res) => {
     const { id } = req.params;
     try {
         const user = await supabaseDb.users.getById(id);
         if (!user) return res.status(404).json({ error: 'User not found' });
+
+        if (!req.admin.is_owner) {
+            if (['admin', 'owner', 'partner'].includes(user.role)) {
+                return res.status(403).json({ success: false, error: 'Access denied.' });
+            }
+            const myHostels = getCallerHostelSet(req.admin);
+            const userOrders = myHostels.size > 0 ? await supabaseDb.orders.getCustomerOrderHistory(id) : [];
+            if (!userOrders.some(o => orderMatchesHostelSet(o, myHostels))) {
+                return res.status(403).json({ success: false, error: 'Access denied: Customer is outside your assigned hostel scope.' });
+            }
+        }
         
         const blacklistCheck = await supabaseDb.blacklist.isUserBlacklisted(id);
+        const safeUser = stripSensitiveUserFields(user);
+        delete safeUser.dob;
         res.json({
             success: true,
             user: {
-                ...user,
+                ...safeUser,
                 account_status: (user.account_status === 'BLOCKED' || blacklistCheck.isBlacklisted) ? 'BLOCKED' : 'ACTIVE',
                 block_reason: user.block_reason || blacklistCheck.reason || null
             }
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Admin User Get Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to fetch user.' });
     }
 });
 
 // PATCH /api/admin/users/:id/block
-router.patch('/users/:id/block', async (req, res) => {
+router.patch('/users/:id/block', requireRole('owner', 'store_manager'), async (req, res) => {
     const { id } = req.params;
     const { reason, notes } = req.body;
-    const adminId = req.admin?.id || 'admin_001';
+    const adminId = req.admin.id;
 
     const cleanReason = reason ? reason.trim() : 'Fake Orders';
 
     try {
         let user = await supabaseDb.users.getById(id);
+        if (user && (user.role === 'admin' || user.role === 'owner' || user.role === 'partner')) {
+            return res.status(403).json({ success: false, error: 'Access denied: Privileged staff accounts cannot be blocked here.' });
+        }
+        if (!req.admin.is_owner) {
+            const myHostels = getCallerHostelSet(req.admin);
+            const userOrders = myHostels.size > 0 ? await supabaseDb.orders.getCustomerOrderHistory(id) : [];
+            if (!userOrders.some(o => orderMatchesHostelSet(o, myHostels))) {
+                return res.status(403).json({ success: false, error: 'Access denied: Customer is outside your assigned hostel scope.' });
+            }
+        }
         if (!user) {
             user = { id, name: 'Student', email: '', phone: '', account_status: 'ACTIVE' };
         }
@@ -725,11 +791,13 @@ router.patch('/users/:id/block', async (req, res) => {
             }
         } catch (wsErr) {}
 
+        const safeUser = stripSensitiveUserFields(user);
+        delete safeUser.dob;
         res.json({
             success: true,
             message: `User ${user.name || id} has been BLOCKED and added to blacklist.`,
             user: {
-                ...user,
+                ...safeUser,
                 account_status: 'BLOCKED',
                 block_reason: cleanReason
             },
@@ -739,17 +807,25 @@ router.patch('/users/:id/block', async (req, res) => {
             blacklist_record: blRecord
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Admin User Block Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to block user.' });
     }
 });
 
 // PATCH /api/admin/users/:id/unblock
-router.patch('/users/:id/unblock', async (req, res) => {
+router.patch('/users/:id/unblock', requireRole('owner', 'store_manager'), async (req, res) => {
     const { id } = req.params;
-    const adminId = req.admin?.id || 'admin_001';
+    const adminId = req.admin.id;
 
     try {
         let user = await supabaseDb.users.getById(id);
+        if (!req.admin.is_owner) {
+            const myHostels = getCallerHostelSet(req.admin);
+            const userOrders = myHostels.size > 0 ? await supabaseDb.orders.getCustomerOrderHistory(id) : [];
+            if (!userOrders.some(o => orderMatchesHostelSet(o, myHostels))) {
+                return res.status(403).json({ success: false, error: 'Access denied: Customer is outside your assigned hostel scope.' });
+            }
+        }
         if (!user) {
             user = { id, name: 'Student', email: '', phone: '', account_status: 'BLOCKED' };
         }
@@ -774,12 +850,13 @@ router.patch('/users/:id/unblock', async (req, res) => {
             }
         } catch (wsErr) {}
 
-
+        const safeUser = stripSensitiveUserFields(user);
+        delete safeUser.dob;
         res.json({
             success: true,
             message: `User ${user.name || id} has been unblocked.`,
             user: {
-                ...user,
+                ...safeUser,
                 account_status: 'ACTIVE',
                 block_reason: null
             },
@@ -787,14 +864,23 @@ router.patch('/users/:id/unblock', async (req, res) => {
             account_status: 'ACTIVE'
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Admin User Unblock Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to unblock user.' });
     }
 });
 
 // GET /api/admin/blacklist
-router.get('/blacklist', async (req, res) => {
+router.get('/blacklist', requireRole('owner', 'store_manager'), async (req, res) => {
     try {
-        const list = await supabaseDb.blacklist.getAll();
+        let list = await supabaseDb.blacklist.getAll();
+        if (!req.admin.is_owner) {
+            const myHostels = getCallerHostelSet(req.admin);
+            const allOrders = myHostels.size > 0 ? await supabaseDb.orders.getAllOrders() : [];
+            const allowedUserIds = new Set(
+                (allOrders || []).filter(o => orderMatchesHostelSet(o, myHostels)).map(o => o.user_id).filter(Boolean)
+            );
+            list = (list || []).filter(b => allowedUserIds.has(b.user_id));
+        }
         const search = (req.query.search || '').trim().toLowerCase();
         const reasonFilter = (req.query.reason || 'all').toLowerCase();
 
@@ -818,22 +904,8 @@ router.get('/blacklist', async (req, res) => {
             blacklist: filtered
         });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-
-// ============================================================
-// 4. AUDIT LOGS
-// ============================================================
-
-// GET /api/admin/audit-logs
-router.get('/audit-logs', requireRole('owner'), async (req, res) => {
-    try {
-        const logs = await supabaseDb.audit.getLogs(50);
-        res.json({ success: true, logs });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Admin Blacklist Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to fetch blacklist.' });
     }
 });
 
@@ -842,11 +914,18 @@ router.get('/audit-logs', requireRole('owner'), async (req, res) => {
 // ============================================================
 
 // GET /api/admin/customers/:id/orders
-router.get('/customers/:id/orders', async (req, res) => {
+router.get('/customers/:id/orders', requireRole('owner', 'store_manager'), async (req, res) => {
     const { id } = req.params;
     try {
         let user = await supabaseDb.users.getById(id);
-        const orders = await supabaseDb.orders.getCustomerOrderHistory(id);
+        let orders = await supabaseDb.orders.getCustomerOrderHistory(id);
+        if (!req.admin.is_owner) {
+            const myHostels = getCallerHostelSet(req.admin);
+            orders = (orders || []).filter(o => orderMatchesHostelSet(o, myHostels));
+            if (orders.length === 0) {
+                return res.status(403).json({ success: false, error: 'Access denied: Customer has no orders in your assigned hostel scope.' });
+            }
+        }
 
         if (!user) {
             if (orders.length > 0) {
@@ -1036,8 +1115,9 @@ router.get('/staff', requireRole('owner'), async (req, res) => {
         const enrichedStaff = (staff || []).map(s => {
             const riderDuty = getRiderStatus(s.id);
             const isDuty = riderDuty === 'Active' && s.account_status === 'ACTIVE';
+            const { password_hash, verification_code, ...safeStaff } = s;
             return {
-                ...s,
+                ...safeStaff,
                 duty_status: isDuty ? 'ON_DUTY' : 'OFF_DUTY',
                 is_on_duty: isDuty
             };
@@ -1078,9 +1158,10 @@ router.post('/staff', requireRole('owner'), async (req, res) => {
             metadata: { staffEmail: email, roles, assigned_hostel_id: assigned_hostel_id || null }
         });
 
-        res.json({ success: true, message: 'Admin staff member created successfully', staff: created });
+        res.json({ success: true, message: 'Admin staff member created successfully', staff: stripSensitiveUserFields(created) });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Create Staff Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to create staff member.' });
     }
 });
 
@@ -1096,11 +1177,12 @@ router.put('/staff/:id', requireRole('owner'), async (req, res) => {
         await supabaseDb.audit.logAction({
             adminId: req.admin.id,
             action: 'STAFF_UPDATED',
-            metadata: { targetId: id, updates: req.body }
+            metadata: { targetId: id, updates: sanitizePayload(req.body) }
         });
-        res.json({ success: true, message: 'Staff member updated successfully', staff: updated });
+        res.json({ success: true, message: 'Staff member updated successfully', staff: stripSensitiveUserFields(updated) });
     } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        console.error('[Update Staff Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to update staff member.' });
     }
 });
 

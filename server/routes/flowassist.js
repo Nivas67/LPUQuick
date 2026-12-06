@@ -131,10 +131,11 @@ router.post('/', async (req, res) => {
             ? `${intent.occasion} ${bundle.length > 2 ? 'Bundle' : 'Pack'}`
             : 'Custom Bundle';
 
+        const sanitizePublicItem = ({ _score, cost_price, profit_margin, ...safe }) => safe;
         const response = {
             bundle_name: bundleName,
             tag: intent.occasion || 'Custom',
-            items: bundle.map(({ _score, ...p }) => p),
+            items: bundle.map(sanitizePublicItem),
             total_price: total,
             mrp_total: mrpTotal,
             savings: savings,

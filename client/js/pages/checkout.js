@@ -2,6 +2,26 @@
 window.pages = window.pages || {};
 window.pageInits = window.pageInits || {};
 
+function _escCheckoutHtml(val) {
+    if (typeof window.escapeClientHtml === 'function') return window.escapeClientHtml(val);
+    return String(val === null || val === undefined ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _safeCheckoutImageUrl(rawUrl, fallback = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100') {
+    if (typeof window.safeClientImageUrl === 'function') return window.safeClientImageUrl(rawUrl, fallback);
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return fallback;
+    if (/^(https?:\/\/|\/[^/]|data:image\/(?:png|jpeg|jpg|webp);base64,)/i.test(raw)) {
+        return _escCheckoutHtml(raw);
+    }
+    return fallback;
+}
+
 function isQuickInstantFoodProduct(p) {
     if (!p) return false;
     const cat = (p.category || p.product_category || '').trim().toLowerCase();
@@ -139,6 +159,9 @@ window.pages.checkout = async function () {
                         price: Number(cached.price) || 0,
                         mrp: Number(cached.mrp) || Number(cached.price) || 0,
                         image_url: cached.image_url || '',
+                        category: cached.category || '',
+                        subcategory: cached.subcategory || '',
+                        tags: cached.tags || '',
                         in_stock: Boolean(cached.in_stock && Number(cached.stock_left) > 0),
                         stock_left: cached.stock_left !== undefined ? Math.max(0, Number(cached.stock_left)) : 0,
                         unit: cached.unit || 'piece',
@@ -250,10 +273,13 @@ window.pages.checkout = async function () {
     }
 
 
-    // Minimum Order Value
-    const MIN_ORDER_VALUE = Number(checkoutSettings.min_cart_value) || 35;
-    const isMinOrderMet = subtotal >= MIN_ORDER_VALUE;
-    const minOrderShortfall = Math.max(0, MIN_ORDER_VALUE - subtotal);
+    // Minimum Order Value (No minimum order value required for Quick's Instant Food)
+    const configuredMinOrder = (checkoutSettings.min_cart_value !== undefined && checkoutSettings.min_cart_value !== null)
+        ? Number(checkoutSettings.min_cart_value)
+        : 35;
+    const MIN_ORDER_VALUE = hasFoodOrder ? 0 : configuredMinOrder;
+    const isMinOrderMet = hasFoodOrder ? (items.length > 0) : (subtotal >= MIN_ORDER_VALUE);
+    const minOrderShortfall = hasFoodOrder ? 0 : Math.max(0, MIN_ORDER_VALUE - subtotal);
 
     // Exact Total
     const effectiveDeliveryFee = isTakeawayActive ? 0 : deliveryFee;
@@ -298,10 +324,10 @@ window.pages.checkout = async function () {
         <div class="flex items-center justify-between py-3 border-b border-[var(--glass-border)] text-xs cart-checkout-row" data-cart-id="${item.cart_id}" data-product-id="${item.product_id}" data-price="${itemPrice}" data-mrp="${itemMrp}" data-stock-left="${stockLeft}">
             <div class="flex items-center gap-3 min-w-0">
                 <div class="w-12 h-12 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 p-1 shrink-0 flex items-center justify-center border border-[var(--glass-border)] shadow-inner">
-                    <img class="w-full h-full object-contain" src="${item.image_url}" alt="${item.name}" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100'">
+                    <img class="w-full h-full object-contain" src="${_safeCheckoutImageUrl(item.image_url, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100')}" alt="${_escCheckoutHtml(item.name)}" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100'">
                 </div>
                 <div class="min-w-0">
-                    <p class="font-black text-slate-900 dark:text-white truncate tracking-tight">${item.name}</p>
+                    <p class="font-black text-slate-900 dark:text-white truncate tracking-tight">${_escCheckoutHtml(item.name)}</p>
                     <div class="flex items-center gap-2 mt-0.5">
                         <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">₹${itemPrice}</span>
                         ${hasItemDiscount ? `<span class="line-through text-[10px] text-slate-400">₹${itemMrp}</span> <span class="text-[9px] text-emerald-700 dark:text-emerald-400 font-black liquid-badge px-1 rounded">${discPercent}% OFF</span>` : ''}
@@ -448,17 +474,17 @@ window.pages.checkout = async function () {
                                 </span>
                             </div>
                             <p class="text-xs text-slate-700 dark:text-slate-300 mt-1 font-medium leading-relaxed" id="pickup-store-address">
-                                📍 ${orderModeStatus?.pickup_details?.pickup_address || ('Ground Floor Lift Lobby / Common Room Corridor, ' + savedHostel + ', LPU Campus')}
+                                📍 ${_escCheckoutHtml(orderModeStatus?.pickup_details?.pickup_address || ('Ground Floor Lift Lobby / Common Room Corridor, ' + savedHostel + ', LPU Campus'))}
                             </p>
                             <div class="mt-2.5 flex items-center gap-4 text-xs font-bold text-slate-600 dark:text-slate-400 flex-wrap">
-                                <a href="tel:${orderModeStatus?.pickup_details?.pickup_contact || '+91 98765 43210'}" class="text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1">
+                                <a href="tel:${_escCheckoutHtml(String(orderModeStatus?.pickup_details?.pickup_contact || '+91 98765 43210').replace(/[^0-9+\s-]/g, ''))}" class="text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1">
                                     <span>📞</span>
-                                    <span id="pickup-store-contact">${orderModeStatus?.pickup_details?.pickup_contact || '+91 98765 43210'}</span>
+                                    <span id="pickup-store-contact">${_escCheckoutHtml(orderModeStatus?.pickup_details?.pickup_contact || '+91 98765 43210')}</span>
                                 </a>
                                 <span class="text-slate-300 dark:text-slate-600">•</span>
                                 <span class="flex items-center gap-1" id="pickup-store-hours">
                                     <span>⏰</span>
-                                    <span>${orderModeStatus?.pickup_details?.pickup_hours || '8:00 PM - 3:30 AM'}</span>
+                                    <span>${_escCheckoutHtml(orderModeStatus?.pickup_details?.pickup_hours || '8:00 PM - 3:30 AM')}</span>
                                 </span>
                             </div>
                         </div>
@@ -470,7 +496,7 @@ window.pages.checkout = async function () {
                     <p class="text-[11px] text-emerald-800 dark:text-emerald-300 font-bold">
                         Collect your parcel directly from the hostel counter once ready
                     </p>
-                    <a id="pickup-store-maps-btn" href="${orderModeStatus?.pickup_details?.pickup_maps_url || 'https://maps.google.com/?q=Lovely+Professional+University'}" target="_blank" rel="noopener noreferrer"
+                    <a id="pickup-store-maps-btn" href="${window.safeClientHref(orderModeStatus?.pickup_details?.pickup_maps_url || 'https://maps.google.com/?q=Lovely+Professional+University', 'https://maps.google.com/?q=Lovely+Professional+University')}" target="_blank" rel="noopener noreferrer"
                         class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-xs flex items-center gap-1 transition-all cursor-pointer">
                         <span class="material-symbols-outlined text-sm">directions</span>
                         <span>Directions</span>
@@ -491,7 +517,7 @@ window.pages.checkout = async function () {
                                 <span class="liquid-badge text-[10px] text-emerald-800 dark:text-emerald-300 px-2 py-0.5 font-black">${deliveryEtaBadge}</span>
                                 <span class="clay-pill text-[10px] text-emerald-600 dark:text-emerald-400 font-black px-2 py-0.5">${savedHostel}</span>
                             </div>
-                            <p class="text-xs text-slate-600 dark:text-slate-300 mt-1 font-medium" id="checkout-address-text">${address}</p>
+                            <p class="text-xs text-slate-600 dark:text-slate-300 mt-1 font-medium" id="checkout-address-text">${_escCheckoutHtml(address)}</p>
                             ${(!savedPhone || savedPhone.length !== 10) ? `
                             <p class="text-[11px] text-rose-600 dark:text-rose-400 font-bold mt-1.5 flex items-center gap-1">
                                 <span class="material-symbols-outlined text-xs">warning</span> Mobile number missing! Required for runner.
@@ -551,7 +577,7 @@ window.pages.checkout = async function () {
 
                     ${globalDiscount > 0 ? `
                     <div class="flex justify-between items-center text-emerald-700 dark:text-emerald-400 font-bold">
-                        <span>Offer (${offerLabel})</span>
+                        <span>Offer (${_escCheckoutHtml(offerLabel)})</span>
                         <span>-₹${globalDiscount}</span>
                     </div>
                     ` : ''}
@@ -805,7 +831,7 @@ window.pages.checkout = async function () {
                     </div>
                     <div class="flex justify-between items-start pt-2 border-t border-[var(--glass-border)]">
                         <span class="text-slate-500 dark:text-slate-400 font-medium">Destination</span>
-                        <span class="font-bold text-slate-800 dark:text-slate-200 text-right max-w-[200px]" id="success-order-dest">${address}</span>
+                        <span class="font-bold text-slate-800 dark:text-slate-200 text-right max-w-[200px]" id="success-order-dest">${_escCheckoutHtml(address)}</span>
                     </div>
                 </div>
 
@@ -982,9 +1008,11 @@ window.pageInits.checkout = function () {
                 }
             }
 
-            const minCartVal = Number(cfg.min_cart_value) || 35;
-            const isMinMet = subtotal >= minCartVal;
-            const minShortfall = Math.max(0, minCartVal - subtotal);
+            const hasFoodNow = typeof checkCartHasFood === 'function' ? checkCartHasFood(items) : hasFoodOrder;
+            const configuredMinVal = (cfg.min_cart_value !== undefined && cfg.min_cart_value !== null) ? Number(cfg.min_cart_value) : 35;
+            const minCartVal = hasFoodNow ? 0 : configuredMinVal;
+            const isMinMet = hasFoodNow ? (items.length > 0) : (subtotal >= minCartVal);
+            const minShortfall = hasFoodNow ? 0 : Math.max(0, minCartVal - subtotal);
             const effectiveDeliveryFee = isTakeawayMode ? 0 : deliveryFee;
             const effectiveHandlingFee = isTakeawayMode ? 0 : handlingFee;
             const exactTotal = Math.max(0, subtotal - globalDiscount + (isTakeawayMode ? takeawayFee : (effectiveDeliveryFee + effectiveHandlingFee)));
@@ -1193,8 +1221,8 @@ window.pageInits.checkout = function () {
         const errMsg = document.getElementById('checkout-error-msg');
         if (errBanner) errBanner.classList.add('hidden');
 
-        const minOrderLimit = window.cartMinOrderCache || 35;
-        if ((window.cartSubtotalCache !== undefined) && window.cartSubtotalCache < minOrderLimit) {
+        const minOrderLimit = window.cartMinOrderCache !== undefined ? Number(window.cartMinOrderCache) : 35;
+        if (minOrderLimit > 0 && (window.cartSubtotalCache !== undefined) && window.cartSubtotalCache < minOrderLimit) {
             isSubmitting = false;
             if (typeof resetSliderUI === 'function') resetSliderUI();
             const shortfall = minOrderLimit - (window.cartSubtotalCache || 0);
@@ -1356,8 +1384,8 @@ window.pageInits.checkout = function () {
             return;
         }
 
-        const minOrderLimit = window.cartMinOrderCache || 35;
-        if ((window.cartSubtotalCache !== undefined) && window.cartSubtotalCache < minOrderLimit) {
+        const minOrderLimit = window.cartMinOrderCache !== undefined ? Number(window.cartMinOrderCache) : 35;
+        if (minOrderLimit > 0 && (window.cartSubtotalCache !== undefined) && window.cartSubtotalCache < minOrderLimit) {
             isSubmitting = false;
             const shortfall = minOrderLimit - (window.cartSubtotalCache || 0);
             if (typeof window.showClientToast === 'function') {

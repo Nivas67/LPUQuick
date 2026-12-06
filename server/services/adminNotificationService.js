@@ -148,7 +148,7 @@ class AdminNotificationService {
         return memoryNotifs
             .filter(n => {
                 if (isOwner) return true;
-                if (myHostelsNorm.size === 0) return true; // If admin has no specific hostel restriction, allow all notifications
+                if (myHostelsNorm.size === 0) return false;
                 const notifHostelNorm = String(n.norm_hostel || n.hostel || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
                 return myHostelsNorm.has(notifHostelNorm);
             })

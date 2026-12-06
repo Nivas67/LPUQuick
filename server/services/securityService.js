@@ -354,6 +354,34 @@ function sanitizeFileName(preferredName) {
         .slice(0, 50);
 }
 
+/**
+ * Validates product/media image URLs on the server.
+ * Permits only https://, http://, relative /uploads/ or /img/ paths, or validated image data URLs.
+ * Rejects javascript:, vbscript:, data:text/html, data:image/svg+xml, and control characters.
+ */
+function sanitizeSafeImageUrl(rawUrl) {
+    if (rawUrl === undefined || rawUrl === null) return null;
+    const str = String(rawUrl).trim();
+    if (!str) return null;
+    if (/[\x00-\x1f\x7f<>]/.test(str)) return null;
+
+    const lower = str.toLowerCase();
+    if (lower.startsWith('data:image/')) {
+        const res = validateBase64Image(str);
+        return res.valid ? str : null;
+    }
+    if (str.startsWith('/uploads/') || str.startsWith('/img/')) {
+        return !str.includes('..') ? str : null;
+    }
+    try {
+        const parsed = new URL(str);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            return parsed.toString();
+        }
+    } catch (e) {}
+    return null;
+}
+
 // -------------------------------------------------------------
 // 4. INPUT VALIDATION HELPERS
 // -------------------------------------------------------------
@@ -380,6 +408,7 @@ module.exports = {
     verifyPassword,
     validateBase64Image,
     sanitizeFileName,
+    sanitizeSafeImageUrl,
     validatePhone,
     validateEmail,
     LOGIN_LIMIT,

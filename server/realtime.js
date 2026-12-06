@@ -1,6 +1,66 @@
 const WebSocket = require('ws');
 const supabaseDb = require('./db/supabaseDb');
 const { getSupabaseClient } = require('./supabase');
+const { resolveRequestActor, isOwnerMatch } = require('./services/customerAuth');
+
+function parseWsCookies(cookieHeader) {
+    const cookies = {};
+    const header = String(cookieHeader || '');
+    for (const part of header.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        const k = part.slice(0, idx).trim();
+        if (!k) continue;
+        try {
+            cookies[k] = decodeURIComponent(part.slice(idx + 1).trim());
+        } catch (e) {
+            cookies[k] = part.slice(idx + 1).trim();
+        }
+    }
+    return cookies;
+}
+
+function canWsAdminAccessHostel(admin, hostelId) {
+    if (!admin) return false;
+    if (admin.is_owner || admin.role === 'owner') return true;
+    let roles = Array.isArray(admin.roles) ? admin.roles : [];
+    let assigned = Array.isArray(admin.assigned_hostels) ? [...admin.assigned_hostels] : [];
+    if (admin.assigned_hostel_id) assigned.push(admin.assigned_hostel_id);
+    if (admin.dob && typeof admin.dob === 'string' && admin.dob.startsWith('{')) {
+        try {
+            const meta = JSON.parse(admin.dob);
+            if (Array.isArray(meta.roles)) roles = [...roles, ...meta.roles];
+            if (meta.assigned_hostel_id) assigned.push(meta.assigned_hostel_id);
+            if (Array.isArray(meta.assigned_hostels)) assigned.push(...meta.assigned_hostels);
+        } catch (e) {}
+    }
+    if (roles.includes('owner')) return true;
+    if (typeof admin.canAccessHostel === 'function') {
+        return admin.canAccessHostel(hostelId);
+    }
+    if (!hostelId) return false;
+    const normTarget = String(hostelId).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return assigned.some(h => String(h || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === normTarget);
+}
+
+function broadcastAdminScoped(hostelId, payloadStr) {
+    for (const client of adminSockets) {
+        if (client.readyState === WebSocket.OPEN) {
+            if (!hostelId || canWsAdminAccessHostel(client.admin, hostelId)) {
+                client.send(payloadStr);
+            }
+        }
+    }
+}
+
+function broadcastClientUserScoped(userId, payloadStr) {
+    if (!userId) return;
+    for (const client of clientSockets) {
+        if (client.readyState === WebSocket.OPEN && client.userId === userId) {
+            client.send(payloadStr);
+        }
+    }
+}
 
 // Central Realtime Coordination Hub for LPUQuick (Powered by Supabase Cloud)
 const adminSockets = new Set();
@@ -83,7 +143,8 @@ function setupRealtime(server) {
         const pathname = parsedUrl.pathname;
 
         if (pathname.startsWith('/ws/admin')) {
-            const token = parsedUrl.searchParams.get('token') || request.headers['x-admin-token'] || '';
+            const wsCookies = parseWsCookies(request.headers.cookie);
+            const token = parsedUrl.searchParams.get('token') || request.headers['x-admin-token'] || wsCookies.lpuquick_admin_token || '';
             const { verifyAdminToken, KNOWN_STAFF_FALLBACKS } = require('./middleware/adminAuth');
             const verified = verifyAdminToken(token);
             let authorizedAdmin = null;
@@ -91,13 +152,11 @@ function setupRealtime(server) {
             if (verified && verified.sub) {
                 try {
                     const user = await supabaseDb.users.getUserById(verified.sub);
-                    if (user && (user.role === 'admin' || user.role === 'owner')) {
+                    if (user && (user.role === 'admin' || user.role === 'owner') && (!user.account_status || user.account_status === 'ACTIVE')) {
                         authorizedAdmin = user;
-                    } else if (KNOWN_STAFF_FALLBACKS[verified.sub]) {
-                        authorizedAdmin = KNOWN_STAFF_FALLBACKS[verified.sub];
                     }
                 } catch (e) {
-                    if (KNOWN_STAFF_FALLBACKS[verified.sub]) {
+                    if (!isStatelessServerless() && !getSupabaseClient() && process.env.NODE_ENV !== 'production' && KNOWN_STAFF_FALLBACKS[verified.sub]) {
                         authorizedAdmin = KNOWN_STAFF_FALLBACKS[verified.sub];
                     }
                 }
@@ -138,22 +197,19 @@ function setupRealtime(server) {
             let authorizedAdmin = request.admin;
 
             if (!authorizedAdmin) {
-                const token = parsedUrl.searchParams.get('token') || request.headers['x-admin-token'] || '';
-                const { verifyAdminToken } = require('./middleware/adminAuth');
+                const wsCookies = parseWsCookies(request.headers.cookie);
+                const token = parsedUrl.searchParams.get('token') || request.headers['x-admin-token'] || wsCookies.lpuquick_admin_token || '';
+                const { verifyAdminToken, KNOWN_STAFF_FALLBACKS } = require('./middleware/adminAuth');
                 const verified = verifyAdminToken(token);
 
                 if (verified && verified.sub) {
                     try {
-                        const { KNOWN_STAFF_FALLBACKS } = require('./middleware/adminAuth');
                         const user = await supabaseDb.users.getUserById(verified.sub);
-                        if (user && (user.role === 'admin' || user.role === 'owner')) {
+                        if (user && (user.role === 'admin' || user.role === 'owner') && (!user.account_status || user.account_status === 'ACTIVE')) {
                             authorizedAdmin = user;
-                        } else if (KNOWN_STAFF_FALLBACKS[verified.sub]) {
-                            authorizedAdmin = KNOWN_STAFF_FALLBACKS[verified.sub];
                         }
                     } catch (dbErr) {
-                        const { KNOWN_STAFF_FALLBACKS } = require('./middleware/adminAuth');
-                        if (KNOWN_STAFF_FALLBACKS[verified.sub]) {
+                        if (!isStatelessServerless() && !getSupabaseClient() && process.env.NODE_ENV !== 'production' && KNOWN_STAFF_FALLBACKS[verified.sub]) {
                             authorizedAdmin = KNOWN_STAFF_FALLBACKS[verified.sub];
                         }
                     }
@@ -206,6 +262,19 @@ function setupRealtime(server) {
 
         // 2. Global Storefront Client Connection (/ws/client or /ws/store)
         if (pathname.startsWith('/ws/client') || pathname.startsWith('/ws/store')) {
+            const wsCookies = parseWsCookies(request.headers.cookie);
+            const qTok = parsedUrl.searchParams.get('token') || '';
+            const actorReq = {
+                headers: {
+                    ...request.headers,
+                    ...(qTok && !request.headers.authorization ? { authorization: `Bearer ${qTok}` } : {})
+                },
+                cookies: wsCookies
+            };
+            ws._actor = await resolveRequestActor(actorReq);
+            if (ws._actor && (ws._actor.userId || ws._actor.guestId)) {
+                ws.userId = ws._actor.userId || ws._actor.guestId;
+            }
             clientSockets.add(ws);
             console.log(`[WS Hub] 🛍️ Client storefront connected. Total client sockets: ${clientSockets.size}`);
 
@@ -216,13 +285,26 @@ function setupRealtime(server) {
                 timestamp: new Date().toISOString()
             }));
 
-            ws.on('message', (raw) => {
+            ws.on('message', async (raw) => {
                 try {
                     const msg = JSON.parse(raw);
                     if (msg.type === 'PING') {
                         ws.send(JSON.stringify({ type: 'PONG', timestamp: new Date().toISOString() }));
                     } else if (msg.type === 'REGISTER_USER' && msg.userId) {
-                        ws.userId = msg.userId;
+                        let reqActor = ws._actor;
+                        if (msg.token && typeof msg.token === 'string') {
+                            reqActor = await resolveRequestActor({
+                                headers: { authorization: `Bearer ${msg.token}` },
+                                cookies: wsCookies
+                            });
+                        }
+                        if (reqActor && (
+                            (reqActor.isCustomer && isOwnerMatch(reqActor, msg.userId)) ||
+                            (reqActor.guestId && reqActor.guestId === msg.userId) ||
+                            reqActor.isAdmin
+                        )) {
+                            ws.userId = msg.userId;
+                        }
                     }
                 } catch (e) {}
             });
@@ -251,7 +333,32 @@ function setupRealtime(server) {
             }
 
             if (!targetOrderId || !order) {
-                ws.send(JSON.stringify({ type: 'CONNECTED', message: 'Ready for live orders' }));
+                ws.send(JSON.stringify({ type: 'ERROR', code: 'NOT_FOUND', message: 'Order not found.' }));
+                ws.close(4404, 'Not Found');
+                return;
+            }
+
+            const wsCookies = parseWsCookies(request.headers.cookie);
+            const qTok = parsedUrl.searchParams.get('token') || '';
+            const actor = await resolveRequestActor({
+                headers: {
+                    ...request.headers,
+                    ...(qTok && !request.headers.authorization ? { authorization: `Bearer ${qTok}` } : {})
+                },
+                cookies: wsCookies
+            });
+            const orderHostel = order.hostel_id || supabaseDb.orders.extractHostel(order.delivery_address) || '';
+            const isAuthorized = Boolean(
+                actor && (
+                    (actor.isAdmin && (actor.isOwner || actor.canAccessHostel(orderHostel))) ||
+                    (actor.isCustomer && isOwnerMatch(actor, order.user_id)) ||
+                    (actor.guestId && actor.guestId === order.user_id)
+                )
+            );
+            if (!isAuthorized) {
+                console.warn(`[SECURITY AUDIT] WS_TRACK_DENIED | orderId: ${targetOrderId} | ip: ${request.socket.remoteAddress}`);
+                ws.send(JSON.stringify({ type: 'ERROR', code: 'FORBIDDEN', message: 'Authentication required to track this order.' }));
+                ws.close(4403, 'Forbidden');
                 return;
             }
 
@@ -384,10 +491,12 @@ async function notifyAdminNewOrder(orderData) {
         }
     }
 
-    const payload = JSON.stringify({
+    const resolvedHostel = orderData.hostel_id || supabaseDb.orders.extractHostel(orderData.delivery_address) || 'BH-13';
+    const fullAdminPayload = JSON.stringify({
         type: 'NEW_ORDER',
         order: {
             ...orderData,
+            hostel_id: resolvedHostel,
             customer_name: customerName,
             customer_phone: customerPhone,
             customer_email: customerEmail,
@@ -396,9 +505,22 @@ async function notifyAdminNewOrder(orderData) {
         timestamp: new Date().toISOString()
     });
 
-    chunkedBroadcast(adminSockets, payload);
-    chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('NEW_ORDER', JSON.parse(payload)); } catch(e) {}
+    // Strictly sanitize public Supabase / client broadcasts — NEVER expose customer PII (phone, email, address, items, total)
+    const nonPiiSummary = {
+        type: 'NEW_ORDER',
+        order: {
+            id: orderData.id,
+            user_id: orderData.user_id,
+            hostel_id: resolvedHostel,
+            status: orderData.status || 'Order Placed',
+            created_at: orderData.created_at || new Date().toISOString()
+        },
+        timestamp: new Date().toISOString()
+    };
+
+    broadcastAdminScoped(resolvedHostel, fullAdminPayload);
+    broadcastClientUserScoped(orderData.user_id, JSON.stringify(nonPiiSummary));
+    try { broadcastToSupabase('NEW_ORDER', nonPiiSummary); } catch(e) {}
 }
 
 // Broadcast status update to tracking clients, admin sockets, AND client sockets
@@ -719,30 +841,63 @@ function broadcastOrderDeleted(orderId) {
 
 // Broadcast Food Department specific events
 function broadcastFoodOrder(data) {
-    const payload = JSON.stringify({
+    const rawOrder = data.order || {};
+    const orderHostel = rawOrder.hostel_id || 'BH-13';
+    const adminPayload = JSON.stringify({
         type: 'food_order_placed',
-        order: data.order,
+        order: rawOrder,
         target_cook_id: data.target_cook_id,
         timestamp: new Date().toISOString()
     });
-    chunkedBroadcast(adminSockets, payload);
-    chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('FOOD_ORDER_PLACED', JSON.parse(payload)); } catch(e) {}
+    const publicNonPii = {
+        type: 'food_order_placed',
+        order: {
+            id: rawOrder.id,
+            user_id: rawOrder.user_id,
+            hostel_id: orderHostel,
+            status: rawOrder.status,
+            food_status: rawOrder.food_status
+        },
+        target_cook_id: data.target_cook_id,
+        timestamp: new Date().toISOString()
+    };
+    broadcastAdminScoped(orderHostel, adminPayload);
+    broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(publicNonPii));
+    try { broadcastToSupabase('FOOD_ORDER_PLACED', publicNonPii); } catch(e) {}
 }
 
 function broadcastFoodStatus(data) {
-    const payload = JSON.stringify({
+    const rawOrder = data.order || {};
+    const orderHostel = rawOrder.hostel_id || 'BH-13';
+    const adminPayload = JSON.stringify({
         type: 'food_order_status_update',
         orderId: data.orderId,
         status: data.status,
         updatedBy: data.updatedBy,
         reason: data.reason,
-        order: data.order,
+        order: rawOrder,
         timestamp: new Date().toISOString()
     });
-    chunkedBroadcast(adminSockets, payload);
-    chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('FOOD_STATUS_UPDATE', JSON.parse(payload)); } catch(e) {}
+    const publicNonPii = {
+        type: 'food_order_status_update',
+        orderId: data.orderId,
+        status: data.status,
+        updatedBy: data.updatedBy,
+        reason: data.reason,
+        order: rawOrder.id ? {
+            id: rawOrder.id,
+            user_id: rawOrder.user_id,
+            hostel_id: orderHostel,
+            status: rawOrder.status,
+            food_status: rawOrder.food_status
+        } : null,
+        timestamp: new Date().toISOString()
+    };
+    broadcastAdminScoped(orderHostel, adminPayload);
+    if (rawOrder.user_id) {
+        broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(publicNonPii));
+    }
+    try { broadcastToSupabase('FOOD_STATUS_UPDATE', publicNonPii); } catch(e) {}
 }
 
 // Generic broadcast helper (for partner portal & admin events)

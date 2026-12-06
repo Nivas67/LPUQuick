@@ -30,8 +30,29 @@ function escapeHtml(str) {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 }
+function escapeJsArg(str) {
+    if (str === null || str === undefined) return '';
+    return escapeHtml(
+        String(str)
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/\r/g, '\\r')
+            .replace(/\n/g, '\\n')
+    );
+}
+function safeUrl(url, fallback = '') {
+    if (!url || typeof url !== 'string') return fallback;
+    const trimmed = url.trim();
+    if (!trimmed) return fallback;
+    if (trimmed.startsWith('/') || trimmed.startsWith('#')) return trimmed;
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return trimmed;
+    return fallback;
+}
 window.escapeHtml = escapeHtml;
 window.escapeHtmlStr = escapeHtml;
+window.escapeJsArg = escapeJsArg;
+window.safeUrl = safeUrl;
 
 // Universal Authenticated Fetch Helper
 function authFetch(url, options = {}) {
@@ -814,6 +835,10 @@ window.updatePendingOrdersBadge = updatePendingOrdersBadge;
 
 // View Navigation
 function switchView(viewName) {
+    if (!adminToken || !currentAdminProfile) {
+        showLoginModal();
+        return;
+    }
     // Role-based view protection
     if (currentAdminProfile && !isPlatformOwner(currentAdminProfile)) {
         const roles = currentAdminProfile.roles || [];
@@ -2156,11 +2181,14 @@ function filterProducts() {
 
     tbody.innerHTML = filtered.map(p => {
         const stock = p.stock_left !== undefined ? Math.max(0, Number(p.stock_left)) : (p.in_stock ? (p.stock_left || 0) : 0);
+        const safeProdId = escapeJsArg(p.id);
+        const safeProdName = escapeJsArg(p.name || '');
+        const safeProdImg = escapeHtml(safeUrl(p.image_url, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'));
         const statusBadge = stock > 4
-            ? `<button onclick="toggleProductStock('${p.id}', false)" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold badge-in-stock cursor-pointer hover:opacity-80 transition-all" title="Click to mark Out of Stock">In Stock</button>`
+            ? `<button onclick="toggleProductStock('${safeProdId}', false)" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold badge-in-stock cursor-pointer hover:opacity-80 transition-all" title="Click to mark Out of Stock">In Stock</button>`
             : (stock > 0
-                ? `<button onclick="toggleProductStock('${p.id}', false)" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold badge-low-stock cursor-pointer hover:opacity-80 transition-all" title="Click to mark Out of Stock">Low Stock (${stock} left)</button>`
-                : `<button onclick="toggleProductStock('${p.id}', true)" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold badge-out-of-stock cursor-pointer hover:opacity-80 transition-all" title="Click to set in-stock amount">Out of Stock</button>`);
+                ? `<button onclick="toggleProductStock('${safeProdId}', false)" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold badge-low-stock cursor-pointer hover:opacity-80 transition-all" title="Click to mark Out of Stock">Low Stock (${stock} left)</button>`
+                : `<button onclick="toggleProductStock('${safeProdId}', true)" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold badge-out-of-stock cursor-pointer hover:opacity-80 transition-all" title="Click to set in-stock amount">Out of Stock</button>`);
 
         const costPrice = Number(p.cost_price !== undefined ? p.cost_price : (p.cost || 0)) || 0;
         const sellingPrice = Number(p.price) || 0;
@@ -2172,17 +2200,17 @@ function filterProducts() {
             <tr class="hover:bg-[#f7fafd] transition-colors">
                 <td class="p-4">
                     <div class="flex items-center gap-3">
-                        <img src="${p.image_url}" class="w-10 h-10 rounded-md object-cover border border-[#DADCE0] bg-[#f1f4f7]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
+                        <img src="${safeProdImg}" class="w-10 h-10 rounded-md object-cover border border-[#DADCE0] bg-[#f1f4f7]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
                         <div>
-                            <p class="font-semibold text-xs text-[#181c1f]">${p.name}</p>
+                            <p class="font-semibold text-xs text-[#181c1f]">${escapeHtml(p.name)}</p>
                             <p class="text-[10px] text-[#5c5f60] flex items-center gap-1.5 flex-wrap">
-                                <span>${p.unit || 'piece'} • ${p.size || ''}</span>
-                                <span class="text-[9px] font-bold px-1.5 py-0.2 rounded bg-blue-50 text-[#0066cc] border border-blue-200">${p.hostel_id || 'BH-13'}</span>
+                                <span>${escapeHtml(p.unit || 'piece')} • ${escapeHtml(p.size || '')}</span>
+                                <span class="text-[9px] font-bold px-1.5 py-0.2 rounded bg-blue-50 text-[#0066cc] border border-blue-200">${escapeHtml(p.hostel_id || 'BH-13')}</span>
                             </p>
                         </div>
                     </div>
                 </td>
-                <td class="p-4 text-[#5c5f60]">${p.category}</td>
+                <td class="p-4 text-[#5c5f60]">${escapeHtml(p.category)}</td>
                 ${isOwner ? `<td class="p-4 text-[#5c5f60] font-medium">₹${costPrice.toFixed(2)}</td>` : ''}
                 <td class="p-4 font-bold text-[#181c1f]">₹${sellingPrice.toFixed(2)}</td>
                 <td class="p-4 text-[#74777a] line-through">₹${mrp.toFixed(2)}</td>
@@ -2194,7 +2222,7 @@ function filterProducts() {
                     </span>
                 </td>` : ''}
                 <td class="p-4">
-                    <button onclick="promptCustomStock('${p.id}', '${p.name.replace(/'/g, "\\'")}', ${stock})" class="font-semibold text-xs text-[#181c1f] hover:text-emerald-700 hover:bg-emerald-50 px-2 py-1 rounded transition-all flex items-center gap-1 cursor-pointer border border-transparent hover:border-emerald-200" title="Click to change exact stock quantity">
+                    <button onclick="promptCustomStock('${safeProdId}', '${safeProdName}', ${stock})" class="font-semibold text-xs text-[#181c1f] hover:text-emerald-700 hover:bg-emerald-50 px-2 py-1 rounded transition-all flex items-center gap-1 cursor-pointer border border-transparent hover:border-emerald-200" title="Click to change exact stock quantity">
                         <span>${stock}</span>
                         <span class="material-symbols-outlined text-[14px] text-[#74777a]">edit</span>
                     </button>
@@ -2202,14 +2230,14 @@ function filterProducts() {
                 <td class="p-4">${statusBadge}</td>
                 <td class="p-4 text-right">
                     <div class="flex items-center justify-end gap-1.5">
-                        <button onclick="editProduct('${p.id}')" class="p-1.5 text-[#5c5f60] hover:text-[#3c4043] hover:bg-[#ebeef2] rounded-md transition-all cursor-pointer" title="Edit Product">
+                        <button onclick="editProduct('${safeProdId}')" class="p-1.5 text-[#5c5f60] hover:text-[#3c4043] hover:bg-[#ebeef2] rounded-md transition-all cursor-pointer" title="Edit Product">
                             <span class="material-symbols-outlined text-[18px]">edit</span>
                         </button>
-                        <button onclick="deactivateProduct('${p.id}', '${p.name.replace(/'/g, "\\'")}')" class="p-1.5 text-[#f59e0b] hover:bg-[#fef3c7] rounded-md transition-all cursor-pointer" title="Deactivate (Out of Stock)">
+                        <button onclick="deactivateProduct('${safeProdId}', '${safeProdName}')" class="p-1.5 text-[#f59e0b] hover:bg-[#fef3c7] rounded-md transition-all cursor-pointer" title="Deactivate (Out of Stock)">
                             <span class="material-symbols-outlined text-[18px]">block</span>
                         </button>
                         ${isOwner ? `
-                        <button onclick="deleteProductPermanently('${p.id}', '${p.name.replace(/'/g, "\\'")}')" class="p-1.5 text-[#ba1a1a] hover:bg-[#ffdad6] rounded-md transition-all cursor-pointer" title="Delete Completely From Database">
+                        <button onclick="deleteProductPermanently('${safeProdId}', '${safeProdName}')" class="p-1.5 text-[#ba1a1a] hover:bg-[#ffdad6] rounded-md transition-all cursor-pointer" title="Delete Completely From Database">
                             <span class="material-symbols-outlined text-[18px]">delete_forever</span>
                         </button>
                         ` : ''}
@@ -2321,30 +2349,32 @@ function filterInventory() {
                 ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold badge-low-stock">Low Stock (${stock} left)</span>`
                 : '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold badge-out-of-stock">Out of Stock</span>');
 
+        const safeInvId = escapeJsArg(p.id);
+        const safeInvImg = escapeHtml(safeUrl(p.image_url, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'));
         return `
             <tr class="hover:bg-[#f7fafd] transition-colors">
                 <td class="p-4">
                     <div class="flex items-center gap-3">
-                        <img src="${p.image_url}" class="w-8 h-8 rounded object-cover bg-[#f1f4f7]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
+                        <img src="${safeInvImg}" class="w-8 h-8 rounded object-cover bg-[#f1f4f7]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
                         <div>
-                            <span class="font-semibold text-xs text-[#181c1f] block">${p.name}</span>
-                            <span class="text-[9px] font-bold px-1.5 py-0.2 rounded bg-blue-50 text-[#0066cc] border border-blue-200">${p.hostel_id || 'BH-13'}</span>
+                            <span class="font-semibold text-xs text-[#181c1f] block">${escapeHtml(p.name)}</span>
+                            <span class="text-[9px] font-bold px-1.5 py-0.2 rounded bg-blue-50 text-[#0066cc] border border-blue-200">${escapeHtml(p.hostel_id || 'BH-13')}</span>
                         </div>
                     </div>
                 </td>
-                <td class="p-4 text-[#5c5f60]">${p.category}</td>
+                <td class="p-4 text-[#5c5f60]">${escapeHtml(p.category)}</td>
                 <td class="p-4 font-bold text-sm text-[#181c1f]">${stock}</td>
                 <td class="p-4">${statusBadge}</td>
                 <td class="p-4 text-center">
                     <div class="inline-flex items-center gap-1.5 bg-[#f1f4f7] p-1 rounded-lg border border-[#DADCE0]">
-                        <button onclick="adjustStock('${p.id}', -1)" class="w-6 h-6 rounded bg-white hover:bg-[#ebeef2] text-xs font-bold flex items-center justify-center text-[#181c1f] shadow-sm">-1</button>
+                        <button onclick="adjustStock('${safeInvId}', -1)" class="w-6 h-6 rounded bg-white hover:bg-[#ebeef2] text-xs font-bold flex items-center justify-center text-[#181c1f] shadow-sm">-1</button>
                         <span class="px-2 font-mono font-bold text-xs">${stock}</span>
-                        <button onclick="adjustStock('${p.id}', 1)" class="w-6 h-6 rounded bg-white hover:bg-[#ebeef2] text-xs font-bold flex items-center justify-center text-[#181c1f] shadow-sm">+1</button>
-                        <button onclick="adjustStock('${p.id}', 10)" class="w-7 h-6 rounded bg-[#3c4043] hover:bg-[#262a2d] text-white text-[10px] font-bold flex items-center justify-center shadow-sm">+10</button>
+                        <button onclick="adjustStock('${safeInvId}', 1)" class="w-6 h-6 rounded bg-white hover:bg-[#ebeef2] text-xs font-bold flex items-center justify-center text-[#181c1f] shadow-sm">+1</button>
+                        <button onclick="adjustStock('${safeInvId}', 10)" class="w-7 h-6 rounded bg-[#3c4043] hover:bg-[#262a2d] text-white text-[10px] font-bold flex items-center justify-center shadow-sm">+10</button>
                     </div>
                 </td>
                 <td class="p-4 text-right">
-                    <button onclick="promptCustomStock('${p.id}', ${stock})" class="text-xs px-3 py-1 rounded-full border border-[#DADCE0] hover:bg-[#ebeef2] font-semibold">
+                    <button onclick="promptCustomStock('${safeInvId}', ${stock})" class="text-xs px-3 py-1 rounded-full border border-[#DADCE0] hover:bg-[#ebeef2] font-semibold">
                         Set Exact
                     </button>
                 </td>
@@ -3026,7 +3056,7 @@ async function loadDeliveryStaffForTransfer(order = null) {
             select.innerHTML = '<option value="">Failed to load staff list</option>';
         }
     } catch (e) {
-        select.innerHTML = `<option value="">Error: ${e.message}</option>`;
+        select.innerHTML = `<option value="">Error: ${escapeHtml(e.message)}</option>`;
     }
 }
 
@@ -3156,7 +3186,7 @@ function showIncomingTransferAlert(transferData) {
     const txt = document.getElementById('incoming-transfer-text');
     if (banner && txt) {
         const shortId = (transferData.orderId || '').replace('order_', '').slice(0, 8).toUpperCase();
-        txt.innerHTML = `🛵 <strong>${transferData.fromName}</strong> requested to transfer Order <span class="font-mono underline">#${shortId}</span> to you! (${transferData.reason || 'Assistance requested'})`;
+        txt.innerHTML = `🛵 <strong>${escapeHtml(transferData.fromName)}</strong> requested to transfer Order <span class="font-mono underline">#${escapeHtml(shortId)}</span> to you! (${escapeHtml(transferData.reason || 'Assistance requested')})`;
         banner.classList.remove('hidden');
         try { playCampusChime(); } catch (e) { }
     }
@@ -5521,23 +5551,24 @@ function renderCustomersTable(customers, page = 1) {
 
     tbody.innerHTML = slice.map(c => {
         const isBlocked = c.account_status === 'BLOCKED';
-        const phoneHtml = c.phone && c.phone.trim() ? `<span class="font-medium text-[#181c1f]">${c.phone}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
-        const emailHtml = c.email && c.email.trim() ? `<span class="font-medium text-[#181c1f]">${c.email}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
+        const phoneHtml = c.phone && c.phone.trim() ? `<span class="font-medium text-[#181c1f]">${escapeHtml(c.phone)}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
+        const emailHtml = c.email && c.email.trim() ? `<span class="font-medium text-[#181c1f]">${escapeHtml(c.email)}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
 
         const statusHtml = isBlocked
-            ? `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#ffdad6] text-[#ba1a1a] border border-[#ffb4ab]">BLOCKED (${c.block_reason || 'Fake Orders'})</span>`
+            ? `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#ffdad6] text-[#ba1a1a] border border-[#ffb4ab]">BLOCKED (${escapeHtml(c.block_reason || 'Fake Orders')})</span>`
             : `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#e6f4ea] text-[#137333] border border-[#ceead6]">Active Student</span>`;
 
         const lastActiveTime = c.last_login
             ? new Date(c.last_login).toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
             : (c.last_order_date ? new Date(c.last_order_date).toLocaleDateString() : '<span class="text-[#74777a] italic">Never</span>');
 
+        const safeIdArg = escapeJsArg(c.id);
         const actionBtn = isBlocked
-            ? `<button onclick="handleUnblockUser('${c.id}')" class="px-2.5 py-1.5 rounded-lg bg-[#137333]/10 hover:bg-[#137333]/20 text-[#137333] font-bold text-xs transition-colors flex items-center gap-1">
+            ? `<button onclick="handleUnblockUser('${safeIdArg}')" class="px-2.5 py-1.5 rounded-lg bg-[#137333]/10 hover:bg-[#137333]/20 text-[#137333] font-bold text-xs transition-colors flex items-center gap-1">
                  <span class="material-symbols-outlined text-[14px]">lock_open</span>
                  <span>Unblock</span>
                </button>`
-            : `<button onclick="openBlockUserModal('${c.id}', '${encodeURIComponent(c.name || 'Student')}', '${encodeURIComponent(c.phone || '')}', '${encodeURIComponent(c.email || '')}')" class="px-2.5 py-1.5 rounded-lg bg-[#ba1a1a]/10 hover:bg-[#ba1a1a]/20 text-[#ba1a1a] font-bold text-xs transition-colors flex items-center gap-1">
+            : `<button onclick="openBlockUserModal('${safeIdArg}', '${escapeJsArg(encodeURIComponent(c.name || 'Student'))}', '${escapeJsArg(encodeURIComponent(c.phone || ''))}', '${escapeJsArg(encodeURIComponent(c.email || ''))}')" class="px-2.5 py-1.5 rounded-lg bg-[#ba1a1a]/10 hover:bg-[#ba1a1a]/20 text-[#ba1a1a] font-bold text-xs transition-colors flex items-center gap-1">
                  <span class="material-symbols-outlined text-[14px]">block</span>
                  <span>Block</span>
                </button>`;
@@ -5545,28 +5576,28 @@ function renderCustomersTable(customers, page = 1) {
         return `
             <tr class="hover:bg-[#f7fafd] transition-colors ${isBlocked ? 'bg-[#fff8f7]' : ''}">
                 <td class="p-4 font-bold text-xs text-[#181c1f]">
-                    <div class="flex items-center gap-2.5 cursor-pointer group" onclick="viewCustomerDetails('${c.id}')" title="Click to view complete order history">
+                    <div class="flex items-center gap-2.5 cursor-pointer group" onclick="viewCustomerDetails('${safeIdArg}')" title="Click to view complete order history">
                         <div class="w-8 h-8 rounded-full ${isBlocked ? 'bg-[#ba1a1a]' : 'bg-[#3c4043] group-hover:bg-[#1a73e8]'} text-white flex items-center justify-center text-xs font-bold shrink-0 transition-colors">
-                            ${(c.name || 'S')[0].toUpperCase()}
+                            ${escapeHtml((c.name || 'S')[0].toUpperCase())}
                         </div>
                         <div>
                             <p class="font-bold text-[#181c1f] group-hover:text-[#1a73e8] transition-colors flex items-center gap-1">
-                                <span>${c.name || 'Student'}</span>
+                                <span>${escapeHtml(c.name || 'Student')}</span>
                                 <span class="material-symbols-outlined text-xs opacity-0 group-hover:opacity-100 transition-opacity text-[#1a73e8]">open_in_new</span>
                             </p>
-                            <p class="text-[10px] text-[#5c5f60] font-medium">${c.address ? `🏠 ${c.address}` : (c.id || '')}</p>
+                            <p class="text-[10px] text-[#5c5f60] font-medium">${c.address ? `🏠 ${escapeHtml(c.address)}` : escapeHtml(c.id || '')}</p>
                         </div>
                     </div>
                 </td>
                 <td class="p-4 text-xs">${phoneHtml}</td>
                 <td class="p-4 text-xs">${emailHtml}</td>
-                <td class="p-4 font-bold text-[#181c1f]">${c.order_count || 0}</td>
-                <td class="p-4 font-bold text-[#137333]">₹${c.total_spent || 0}</td>
+                <td class="p-4 font-bold text-[#181c1f]">${Number(c.order_count || 0)}</td>
+                <td class="p-4 font-bold text-[#137333]">₹${Number(c.total_spent || 0)}</td>
                 <td class="p-4 text-xs font-medium text-[#5c5f60]">${lastActiveTime}</td>
                 <td class="p-4">${statusHtml}</td>
                 <td class="p-4 text-right">
                     <div class="flex items-center justify-end gap-1.5">
-                        <button onclick="viewCustomerDetails('${c.id}')" class="px-2.5 py-1.5 rounded-lg bg-[#1a73e8]/10 hover:bg-[#1a73e8]/20 text-[#1a73e8] font-bold text-xs transition-colors flex items-center gap-1 shadow-sm" title="View Customer Orders & Profile">
+                        <button onclick="viewCustomerDetails('${safeIdArg}')" class="px-2.5 py-1.5 rounded-lg bg-[#1a73e8]/10 hover:bg-[#1a73e8]/20 text-[#1a73e8] font-bold text-xs transition-colors flex items-center gap-1 shadow-sm" title="View Customer Orders & Profile">
                             <span class="material-symbols-outlined text-[14px]">receipt_long</span>
                             <span>History</span>
                         </button>
@@ -5677,27 +5708,29 @@ async function viewCustomerDetails(customerId) {
 
         const phoneEl = document.getElementById('cust-modal-phone');
         if (phoneEl) {
+            const safeTel = String(c.phone || '').replace(/[^0-9+]/g, '');
             phoneEl.innerHTML = c.phone && c.phone !== 'Not provided'
-                ? `<span class="material-symbols-outlined text-xs text-[#1a73e8]">phone</span><a href="tel:${c.phone}" class="hover:underline text-[#1a73e8]">${c.phone}</a>`
+                ? `<span class="material-symbols-outlined text-xs text-[#1a73e8]">phone</span><a href="tel:${escapeHtml(safeTel)}" class="hover:underline text-[#1a73e8]">${escapeHtml(c.phone)}</a>`
                 : `<span class="text-[#74777a] italic">No phone</span>`;
         }
 
         const emailEl = document.getElementById('cust-modal-email');
         if (emailEl) {
             emailEl.innerHTML = c.email
-                ? `<span class="material-symbols-outlined text-xs text-[#5c5f60]">mail</span><span class="text-[#5c5f60]">${c.email}</span>`
+                ? `<span class="material-symbols-outlined text-xs text-[#5c5f60]">mail</span><span class="text-[#5c5f60]">${escapeHtml(c.email)}</span>`
                 : '';
         }
 
         // Action button (Block / Unblock toggle)
         const actionsEl = document.getElementById('cust-modal-actions');
         if (actionsEl) {
+            const safeCustId = escapeJsArg(c.id);
             actionsEl.innerHTML = isBlocked
-                ? `<button onclick="handleUnblockUser('${c.id}'); closeCustomerDetailsModal();" class="px-3 py-1.5 rounded-xl bg-[#137333] hover:bg-[#0f5c29] text-white font-bold text-xs flex items-center gap-1 shadow-sm">
+                ? `<button onclick="handleUnblockUser('${safeCustId}'); closeCustomerDetailsModal();" class="px-3 py-1.5 rounded-xl bg-[#137333] hover:bg-[#0f5c29] text-white font-bold text-xs flex items-center gap-1 shadow-sm">
                      <span class="material-symbols-outlined text-sm">lock_open</span>
                      <span>Unblock Student</span>
                    </button>`
-                : `<button onclick="openBlockUserModal('${c.id}', '${encodeURIComponent(c.name || 'Student')}', '${encodeURIComponent(c.phone || '')}', '${encodeURIComponent(c.email || '')}'); closeCustomerDetailsModal();" class="px-3 py-1.5 rounded-xl bg-[#ba1a1a] hover:bg-[#931515] text-white font-bold text-xs flex items-center gap-1 shadow-sm">
+                : `<button onclick="openBlockUserModal('${safeCustId}', '${escapeJsArg(encodeURIComponent(c.name || 'Student'))}', '${escapeJsArg(encodeURIComponent(c.phone || ''))}', '${escapeJsArg(encodeURIComponent(c.email || ''))}'); closeCustomerDetailsModal();" class="px-3 py-1.5 rounded-xl bg-[#ba1a1a] hover:bg-[#931515] text-white font-bold text-xs flex items-center gap-1 shadow-sm">
                      <span class="material-symbols-outlined text-sm">block</span>
                      <span>Block Student</span>
                    </button>`;
@@ -5737,20 +5770,20 @@ async function viewCustomerDetails(customerId) {
 
             return `
                 <tr class="hover:bg-[#f7fafd] transition-colors">
-                    <td class="p-3 font-mono font-bold text-[#1a73e8]">#${(o.id || '').replace('order_', '').slice(0, 8)}</td>
-                    <td class="p-3 text-[#5c5f60] whitespace-nowrap">${dateStr}</td>
-                    <td class="p-3 max-w-[220px] truncate text-[#181c1f]" title="${itemsSummary}">${itemsSummary}</td>
-                    <td class="p-3 font-bold text-[#181c1f]">₹${o.total || 0}</td>
+                    <td class="p-3 font-mono font-bold text-[#1a73e8]">#${escapeHtml((o.id || '').replace('order_', '').slice(0, 8))}</td>
+                    <td class="p-3 text-[#5c5f60] whitespace-nowrap">${escapeHtml(dateStr)}</td>
+                    <td class="p-3 max-w-[220px] truncate text-[#181c1f]" title="${escapeHtml(itemsSummary)}">${escapeHtml(itemsSummary)}</td>
+                    <td class="p-3 font-bold text-[#181c1f]">₹${Number(o.total || 0)}</td>
                     <td class="p-3">
                         <span class="inline-flex items-center text-[10px] font-semibold text-[#5c5f60]">
-                            ${(o.payment_method || 'COD').toUpperCase()} • <span class="${o.payment_status === 'PAID' ? 'text-emerald-700 font-bold' : 'text-amber-600 font-bold'} ml-1">${o.payment_status || 'PENDING'}</span>
+                            ${escapeHtml((o.payment_method || 'COD').toUpperCase())} • <span class="${o.payment_status === 'PAID' ? 'text-emerald-700 font-bold' : 'text-amber-600 font-bold'} ml-1">${escapeHtml(o.payment_status || 'PENDING')}</span>
                         </span>
                     </td>
                     <td class="p-3">
-                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusClass}">${o.status}</span>
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusClass}">${escapeHtml(o.status)}</span>
                     </td>
                     <td class="p-3 text-right">
-                        <button onclick="closeCustomerDetailsModal(); openOrderDrawer('${o.id}');" class="p-1.5 rounded-lg hover:bg-slate-100 text-[#1a73e8]" title="View Order Drawer">
+                        <button onclick="closeCustomerDetailsModal(); openOrderDrawer('${escapeJsArg(o.id)}');" class="p-1.5 rounded-lg hover:bg-slate-100 text-[#1a73e8]" title="View Order Drawer">
                             <span class="material-symbols-outlined text-base">visibility</span>
                         </button>
                     </td>
@@ -5841,15 +5874,15 @@ function renderBlacklistTable(records) {
 
     tbody.innerHTML = records.map(b => {
         const isBlocked = b.status === 'BLOCKED';
-        const phoneHtml = b.customer_phone ? `<span class="font-medium text-[#181c1f]">${b.customer_phone}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
-        const emailHtml = b.customer_email ? `<span class="font-medium text-[#181c1f]">${b.customer_email}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
+        const phoneHtml = b.customer_phone ? `<span class="font-medium text-[#181c1f]">${escapeHtml(b.customer_phone)}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
+        const emailHtml = b.customer_email ? `<span class="font-medium text-[#181c1f]">${escapeHtml(b.customer_email)}</span>` : `<span class="text-[#74777a] italic">Not provided</span>`;
 
         const statusHtml = isBlocked
             ? `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#ffdad6] text-[#ba1a1a] border border-[#ffb4ab]">BLOCKED</span>`
             : `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#e6f4ea] text-[#137333] border border-[#ceead6]">RESOLVED</span>`;
 
         const actionBtn = isBlocked
-            ? `<button onclick="handleUnblockUser('${b.user_id}')" class="px-3 py-1.5 rounded-lg bg-[#137333]/10 hover:bg-[#137333]/20 text-[#137333] font-bold text-xs transition-colors flex items-center gap-1 ml-auto">
+            ? `<button onclick="handleUnblockUser('${escapeJsArg(b.user_id)}')" class="px-3 py-1.5 rounded-lg bg-[#137333]/10 hover:bg-[#137333]/20 text-[#137333] font-bold text-xs transition-colors flex items-center gap-1 ml-auto">
                  <span class="material-symbols-outlined text-[14px]">lock_open</span>
                  <span>Unblock</span>
                </button>`
@@ -5858,14 +5891,14 @@ function renderBlacklistTable(records) {
         return `
             <tr class="hover:bg-[#f7fafd] transition-colors ${isBlocked ? 'bg-[#fff8f7]' : ''}">
                 <td class="p-4 font-bold text-xs text-[#181c1f]">
-                    <p class="font-bold text-[#181c1f]">${b.customer_name || 'Student'}</p>
-                    <p class="text-[10px] text-[#74777a] font-mono">${b.user_id || ''}</p>
+                    <p class="font-bold text-[#181c1f]">${escapeHtml(b.customer_name || 'Student')}</p>
+                    <p class="text-[10px] text-[#74777a] font-mono">${escapeHtml(b.user_id || '')}</p>
                 </td>
                 <td class="p-4 text-xs">${phoneHtml}</td>
                 <td class="p-4 text-xs">${emailHtml}</td>
-                <td class="p-4 font-bold text-[#ba1a1a]">${b.reason || 'Fake Orders'}</td>
-                <td class="p-4 text-[#5c5f60] text-xs">${b.blocked_at ? new Date(b.blocked_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'N/A'}</td>
-                <td class="p-4 text-[#5c5f60] text-xs">${b.blocked_by || 'Admin'}</td>
+                <td class="p-4 font-bold text-[#ba1a1a]">${escapeHtml(b.reason || 'Fake Orders')}</td>
+                <td class="p-4 text-[#5c5f60] text-xs">${b.blocked_at ? escapeHtml(new Date(b.blocked_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })) : 'N/A'}</td>
+                <td class="p-4 text-[#5c5f60] text-xs">${escapeHtml(b.blocked_by || 'Admin')}</td>
                 <td class="p-4">${statusHtml}</td>
                 <td class="p-4 text-right">${actionBtn}</td>
             </tr>
@@ -5884,8 +5917,8 @@ function openManualBlockModal() {
         const activeList = (list || []).filter(c => c.account_status !== 'BLOCKED');
         selectEl.innerHTML = '<option value="">-- Choose a student to block --</option>' +
             activeList.map(c => `
-                <option value="${c.id}" data-name="${encodeURIComponent(c.name || 'Student')}" data-phone="${encodeURIComponent(c.phone || '')}" data-email="${encodeURIComponent(c.email || '')}">
-                    ${c.name || 'Student'} (${c.phone || c.email || c.id})
+                <option value="${escapeHtml(c.id)}" data-name="${escapeHtml(encodeURIComponent(c.name || 'Student'))}" data-phone="${escapeHtml(encodeURIComponent(c.phone || ''))}" data-email="${escapeHtml(encodeURIComponent(c.email || ''))}">
+                    ${escapeHtml(c.name || 'Student')} (${escapeHtml(c.phone || c.email || c.id)})
                 </option>
             `).join('');
     }
@@ -6953,7 +6986,7 @@ function handleRealtimeInventoryUpdate(data) {
 }
 
 // Handle Incoming Order in Real-Time (Strict Single Alert Deduplication)
-function handleRealtimeNewOrder(order) {
+async function handleRealtimeNewOrder(order) {
     if (!order || !order.id) return;
 
     // Strict Dark-Store Hostel Isolation: Store Managers ONLY receive orders for their assigned hostel(s)
@@ -6970,6 +7003,27 @@ function handleRealtimeNewOrder(order) {
                 // This order belongs to a different hostel store! Do not show to this store manager!
                 return;
             }
+        }
+    }
+
+    // Hydrate full order details via authenticated admin API when realtime event carries non-PII summary
+    if (order.total === undefined && !order.delivery_address && !order.items) {
+        try {
+            const detRes = await fetchWithTimeout(`/api/orders/admin/detail/${encodeURIComponent(order.id)}`, {
+                headers: {
+                    'Authorization': `Bearer ${adminToken}`,
+                    'x-admin-token': adminToken
+                }
+            }, 6000);
+            if (!detRes.ok) return;
+            const detData = await detRes.json();
+            if (detData && detData.order) {
+                order = detData.order;
+            } else if (detData && detData.id) {
+                order = detData;
+            }
+        } catch (hydrationErr) {
+            return;
         }
     }
 
@@ -7019,16 +7073,17 @@ function handleRealtimeNewOrder(order) {
     if (activeView === 'dashboard') {
         const tbody = document.getElementById('dash-recent-orders-tbody');
         if (tbody) {
+            const safeOrderId = escapeJsArg(order.id);
             const rowHtml = `
-                <tr class="hover:bg-[#f7fafd] transition-colors cursor-pointer row-new-highlight" onclick="openOrderDrawer('${order.id}')" id="order-row-${order.id}">
-                    <td class="p-3.5 font-bold font-mono text-[#181c1f]">#${(order.id || '').replace('order_', '').toUpperCase()}</td>
-                    <td class="p-3.5 font-medium text-[#181c1f]">${formatCustomerDisplayName(order)}</td>
-                    <td class="p-3.5 text-[#5c5f60] truncate max-w-[150px]">${order.item_summary || 'Campus items'}</td>
-                    <td class="p-3.5 font-bold text-[#137333]">₹${order.total}</td>
-                    <td class="p-3.5 text-[#5c5f60]">${order.payment_method || 'COD'}</td>
+                <tr class="hover:bg-[#f7fafd] transition-colors cursor-pointer row-new-highlight" onclick="openOrderDrawer('${safeOrderId}')" id="order-row-${escapeHtml(order.id)}">
+                    <td class="p-3.5 font-bold font-mono text-[#181c1f]">#${escapeHtml((order.id || '').replace('order_', '').toUpperCase())}</td>
+                    <td class="p-3.5 font-medium text-[#181c1f]">${escapeHtml(formatCustomerDisplayName(order))}</td>
+                    <td class="p-3.5 text-[#5c5f60] truncate max-w-[150px]">${escapeHtml(order.item_summary || 'Campus items')}</td>
+                    <td class="p-3.5 font-bold text-[#137333]">₹${Number(order.total || 0)}</td>
+                    <td class="p-3.5 text-[#5c5f60]">${escapeHtml(order.payment_method || 'COD')}</td>
                     <td class="p-3.5">${getStatusPill(order.status)}</td>
                     <td class="p-3.5">
-                        <button onclick="event.stopPropagation(); openOrderDrawer('${order.id}')" class="text-xs font-semibold text-[#3c4043] hover:underline">View</button>
+                        <button onclick="event.stopPropagation(); openOrderDrawer('${safeOrderId}')" class="text-xs font-semibold text-[#3c4043] hover:underline">View</button>
                     </td>
                 </tr>
             `;
@@ -9268,20 +9323,19 @@ async function initAdminAuth() {
             const initialView = applyAdminRolePermissions(data.admin);
             switchView(initialView);
             initRealtimeWebSocket();
-        } else if (res.status === 401) {
+        } else if (res.status === 401 || res.status === 403) {
             logoutAdmin();
+        } else {
+            adminToken = null;
+            currentAdminProfile = null;
+            showLoginModal();
         }
     } catch (err) {
         console.warn('[Admin InitAuth Network Warning]:', err);
-        // On network timeout / offline: maintain persistent login!
-        adminToken = savedToken;
-        hideLoginModal();
-        let cachedProf = null;
-        try { cachedProf = JSON.parse(localStorage.getItem('lpuquick_admin_profile')); } catch(e) {}
-        if (cachedProf) {
-            currentAdminProfile = cachedProf;
-            applyAdminRolePermissions(cachedProf);
-        }
+        // Fail closed: require server verification before unlocking dashboard UI
+        adminToken = null;
+        currentAdminProfile = null;
+        showLoginModal();
     }
 }
 initAdminAuth();
@@ -10327,7 +10381,7 @@ function renderAdminCarouselSlides() {
                     style="min-width: 100% !important; max-width: 100% !important; flex-shrink: 0 !important; width: 100% !important; box-sizing: border-box !important; position: relative !important; overflow: hidden; border-radius: inherit; padding: 0 !important; display: block !important; min-height: 240px; height: 240px; cursor: pointer;">
                     
                     <!-- 100% Full Edge-to-Edge Poster Graphic (Full poster, completely fills slide) -->
-                    <img src="${imageUrl}" alt="${escapeHtmlStr(poster.title || 'Store Announcement')}"
+                    <img src="${escapeHtmlStr(safeUrl(imageUrl, ''))}" alt="${escapeHtmlStr(poster.title || 'Store Announcement')}"
                         class="announce-img w-full h-full object-cover object-center transition-transform duration-500 hover:scale-[1.01]"
                         style="width: 100%; height: 100%; object-fit: cover; object-position: center; display: block;"
                         onerror="this.style.display='none'">
@@ -10365,7 +10419,7 @@ function renderAdminCarouselSlides() {
                 style="min-width: 100% !important; max-width: 100% !important; flex-shrink: 0 !important; width: 100% !important; box-sizing: border-box !important; position: relative !important; padding: 1.5rem 1.5rem 2rem 1.5rem; min-height: 230px; height: 230px; display: flex; flex-direction: column; justify-content: space-between; color: #ffffff; cursor: pointer; overflow: hidden; background: ${theme.bg};">
                 
                 ${imageUrl ? `
-                    <img src="${imageUrl}" alt="${title}" class="absolute inset-0 w-full h-full object-cover z-0 transition-transform duration-700 hover:scale-105" style="filter: brightness(0.72);" onerror="this.style.display='none'">
+                    <img src="${escapeHtmlStr(safeUrl(imageUrl, ''))}" alt="${title}" class="absolute inset-0 w-full h-full object-cover z-0 transition-transform duration-700 hover:scale-105" style="filter: brightness(0.72);" onerror="this.style.display='none'">
                     <div class="absolute inset-0 bg-gradient-to-r from-black/85 via-black/45 to-transparent z-[1]"></div>
                 ` : ''}
 
@@ -16102,15 +16156,15 @@ function renderFoodDeptProducts(products) {
                 <td class="p-3.5 text-[#74777a] line-through">₹${mrp.toFixed(2)}</td>
                 <td class="p-3.5">
                     <div class="inline-flex items-center gap-1.5 bg-white border border-[#DADCE0] rounded-xl px-2 py-1 shadow-2xs">
-                        <button type="button" onclick="updateFoodItemStock('${p.id}', ${stock - 1})" class="w-6 h-6 flex items-center justify-center rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-black text-xs cursor-pointer active:scale-95">−</button>
-                        <button type="button" onclick="promptCustomStock('${p.id}', '${String(p.name || '').replace(/'/g, "\\'")}', ${stock})" class="font-bold text-xs text-[#181c1f] px-1 hover:text-amber-700 cursor-pointer" title="Click to enter exact stock">${stock}</button>
-                        <button type="button" onclick="updateFoodItemStock('${p.id}', ${stock + 1})" class="w-6 h-6 flex items-center justify-center rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-black text-xs cursor-pointer active:scale-95">+</button>
+                        <button type="button" onclick="updateFoodItemStock('${escapeJsArg(p.id)}', ${stock - 1})" class="w-6 h-6 flex items-center justify-center rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-black text-xs cursor-pointer active:scale-95">−</button>
+                        <button type="button" onclick="promptCustomStock('${escapeJsArg(p.id)}', '${escapeJsArg(p.name || '')}', ${stock})" class="font-bold text-xs text-[#181c1f] px-1 hover:text-amber-700 cursor-pointer" title="Click to enter exact stock">${stock}</button>
+                        <button type="button" onclick="updateFoodItemStock('${escapeJsArg(p.id)}', ${stock + 1})" class="w-6 h-6 flex items-center justify-center rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-black text-xs cursor-pointer active:scale-95">+</button>
                     </div>
                 </td>
                 <td class="p-3.5">${statusBadge}</td>
                 <td class="p-3.5 text-right">
                     <div class="flex items-center justify-end gap-1.5">
-                        <button type="button" onclick="editProduct('${p.id}')" class="p-1.5 text-amber-800 hover:bg-amber-100 rounded-lg transition-all cursor-pointer" title="Edit Food Item">
+                        <button type="button" onclick="editProduct('${escapeJsArg(p.id)}')" class="p-1.5 text-amber-800 hover:bg-amber-100 rounded-lg transition-all cursor-pointer" title="Edit Food Item">
                             <span class="material-symbols-outlined text-[18px]">edit</span>
                         </button>
                     </div>
@@ -18549,38 +18603,40 @@ async function loadPartnersList() {
 
         tbody.innerHTML = partners.map(p => {
             const hostelsBadges = (p.assigned_hostels || []).map(h => `
-                <span class="inline-block px-1.5 py-0.5 rounded bg-blue-50 text-[#0066cc] border border-blue-200 text-[10px] font-bold mr-1 mb-1">${h}</span>
+                <span class="inline-block px-1.5 py-0.5 rounded bg-blue-50 text-[#0066cc] border border-blue-200 text-[10px] font-bold mr-1 mb-1">${escapeHtml(h)}</span>
             `).join('') || '<span class="text-slate-400 italic">None</span>';
 
             const summary = p.summary || {};
             const isAct = p.status === 'ACTIVE';
+            const safePartnerId = escapeJsArg(p.id);
+            const safePartnerName = escapeJsArg(p.name || '');
 
             return `
                 <tr class="hover:bg-slate-50 transition-colors">
                     <td class="p-3.5">
-                        <p class="font-bold text-slate-900">${p.name}</p>
-                        <p class="text-[11px] text-slate-500">${p.email} • ${p.phone || ''}</p>
+                        <p class="font-bold text-slate-900">${escapeHtml(p.name)}</p>
+                        <p class="text-[11px] text-slate-500">${escapeHtml(p.email)} • ${escapeHtml(p.phone || '')}</p>
                     </td>
-                    <td class="p-3.5 font-mono text-[11px] font-bold text-slate-700">${p.partner_id || p.id}</td>
+                    <td class="p-3.5 font-mono text-[11px] font-bold text-slate-700">${escapeHtml(p.partner_id || p.id)}</td>
                     <td class="p-3.5">${hostelsBadges}</td>
                     <td class="p-3.5 text-right font-black text-purple-700">${formatPartnerCurrency(p.investment_amount || 0)}</td>
-                    <td class="p-3.5 text-center"><span class="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-bold text-[10px]">${p.profit_sharing_percentage || 50}%</span></td>
+                    <td class="p-3.5 text-center"><span class="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-bold text-[10px]">${Number(p.profit_sharing_percentage || 50)}%</span></td>
                     <td class="p-3.5 text-right font-bold text-slate-900">${formatPartnerCurrency(summary.revenue || 0)}</td>
                     <td class="p-3.5 text-right font-black text-rose-700">${formatPartnerCurrency(summary.pending_payment || 0)}</td>
                     <td class="p-3.5 text-center">
-                        <button onclick="togglePartnerStatus('${p.id}', '${isAct ? 'INACTIVE' : 'ACTIVE'}')" class="px-2.5 py-1 rounded-full text-[10px] font-bold ${isAct ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'} cursor-pointer">
-                            ${p.status}
+                        <button onclick="togglePartnerStatus('${safePartnerId}', '${isAct ? 'INACTIVE' : 'ACTIVE'}')" class="px-2.5 py-1 rounded-full text-[10px] font-bold ${isAct ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'} cursor-pointer">
+                            ${escapeHtml(p.status)}
                         </button>
                     </td>
                     <td class="p-3.5 text-right">
                         <div class="flex items-center justify-end gap-1.5">
-                            <button onclick="openEditPartnerModal('${p.id}')" class="p-1.5 text-slate-600 hover:text-blue-600 rounded-lg hover:bg-slate-100 transition-colors" title="Edit Partner">
+                            <button onclick="openEditPartnerModal('${safePartnerId}')" class="p-1.5 text-slate-600 hover:text-blue-600 rounded-lg hover:bg-slate-100 transition-colors" title="Edit Partner">
                                 <span class="material-symbols-outlined text-base">edit</span>
                             </button>
-                            <button onclick="openResetPartnerPasswordModal('${p.id}', '${p.name}')" class="p-1.5 text-slate-600 hover:text-indigo-600 rounded-lg hover:bg-slate-100 transition-colors" title="Reset Password">
+                            <button onclick="openResetPartnerPasswordModal('${safePartnerId}', '${safePartnerName}')" class="p-1.5 text-slate-600 hover:text-indigo-600 rounded-lg hover:bg-slate-100 transition-colors" title="Reset Password">
                                 <span class="material-symbols-outlined text-base">lock_reset</span>
                             </button>
-                            <button onclick="deletePartner('${p.id}', '${p.name}')" class="p-1.5 text-slate-600 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors" title="Delete Partner">
+                            <button onclick="deletePartner('${safePartnerId}', '${safePartnerName}')" class="p-1.5 text-slate-600 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors" title="Delete Partner">
                                 <span class="material-symbols-outlined text-base">delete</span>
                             </button>
                         </div>
@@ -18589,7 +18645,7 @@ async function loadPartnersList() {
             `;
         }).join('');
     } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-rose-500 font-bold">${err.message}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-rose-500 font-bold">${escapeHtml(err.message)}</td></tr>`;
     }
 }
 
@@ -19291,21 +19347,21 @@ function renderStoreModesTable() {
             const mapsUrl = s.pickup_maps_url || s.maps_url || `https://maps.google.com/?q=${encodeURIComponent(hId + ' LPU Phagwara')}`;
 
             return `
-                <div class="store-mode-card p-5 rounded-3xl bg-white border border-[#DADCE0] shadow-xs flex flex-col justify-between hover:border-[#0066cc] transition-all" data-hostel="${hId}" data-search="${hId} ${storeName} ${pickupAddr}">
+                <div class="store-mode-card p-5 rounded-3xl bg-white border border-[#DADCE0] shadow-xs flex flex-col justify-between hover:border-[#0066cc] transition-all" data-hostel="${escapeHtml(hId)}" data-search="${escapeHtml(`${hId} ${storeName} ${pickupAddr}`)}">
                     <div>
                         <div class="flex items-center justify-between mb-3">
-                            <span class="px-2.5 py-1 rounded-xl bg-slate-900 text-white font-black text-xs font-mono shadow-2xs">${hId}</span>
+                            <span class="px-2.5 py-1 rounded-xl bg-slate-900 text-white font-black text-xs font-mono shadow-2xs">${escapeHtml(hId)}</span>
                             <span class="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${isDel && isTak ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : (!isDel && !isTak ? 'bg-rose-100 text-rose-800 border border-rose-300' : 'bg-blue-100 text-blue-800 border border-blue-300')}">
                                 ${isDel && isTak ? 'Both Active' : (isDel ? 'Delivery Only' : (isTak ? 'Takeaway Only' : 'Closed'))}
                             </span>
                         </div>
 
-                        <h3 class="font-black text-slate-900 text-sm">${storeName}</h3>
-                        <p class="text-xs text-slate-600 mt-1 line-clamp-2 leading-relaxed" title="${pickupAddr}">📍 ${pickupAddr}</p>
+                        <h3 class="font-black text-slate-900 text-sm">${escapeHtml(storeName)}</h3>
+                        <p class="text-xs text-slate-600 mt-1 line-clamp-2 leading-relaxed" title="${escapeHtml(pickupAddr)}">📍 ${escapeHtml(pickupAddr)}</p>
 
                         <div class="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-medium">
-                            <a href="tel:${contactPhone}" class="text-emerald-700 hover:underline">📞 ${contactPhone}</a>
-                            <span>⏰ ${hours}</span>
+                            <a href="tel:${escapeHtml(String(contactPhone).replace(/[^0-9+\s-]/g, ''))}" class="text-emerald-700 hover:underline">📞 ${escapeHtml(contactPhone)}</a>
+                            <span>⏰ ${escapeHtml(hours)}</span>
                         </div>
 
                         <!-- Availability Switches -->
@@ -19316,7 +19372,7 @@ function renderStoreModesTable() {
                                     <span>Home Delivery</span>
                                 </span>
                                 <label class="relative inline-flex items-center cursor-pointer">
-                                    <input type="checkbox" ${isDel ? 'checked' : ''} onchange="toggleStoreOrderMode('${hId}', 'delivery', this.checked)" class="sr-only peer">
+                                    <input type="checkbox" ${isDel ? 'checked' : ''} onchange="toggleStoreOrderMode('${escapeJsArg(hId)}', 'delivery', this.checked)" class="sr-only peer">
                                     <div class="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
                                 </label>
                             </div>
@@ -19341,11 +19397,11 @@ function renderStoreModesTable() {
                         </span>
                         <div class="flex items-center gap-1.5">
                             ${mapsUrl ? `
-                                <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="p-1.5 text-slate-500 hover:text-blue-600 rounded-lg hover:bg-slate-100 transition-colors" title="Google Maps Directions">
+                                <a href="${escapeHtml(safeUrl(mapsUrl, 'https://maps.google.com'))}" target="_blank" rel="noopener noreferrer" class="p-1.5 text-slate-500 hover:text-blue-600 rounded-lg hover:bg-slate-100 transition-colors" title="Google Maps Directions">
                                     <span class="material-symbols-outlined text-base">near_me</span>
                                 </a>
                             ` : ''}
-                            <button onclick="openEditStoreModal('${hId}')" class="px-3 py-1.5 bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 font-bold rounded-xl text-xs flex items-center gap-1 transition-all cursor-pointer">
+                            <button onclick="openEditStoreModal('${escapeJsArg(hId)}')" class="px-3 py-1.5 bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 font-bold rounded-xl text-xs flex items-center gap-1 transition-all cursor-pointer">
                                 <span class="material-symbols-outlined text-sm">edit</span>
                                 <span>Configure</span>
                             </button>
@@ -19362,23 +19418,24 @@ function renderStoreModesTable() {
             const s = stores[hId] || {};
             const isDel = s.delivery_enabled !== false;
             const isTak = s.takeaway_enabled !== false;
+            const safeHostelAttr = escapeJsArg(hId);
             const feeInfo = (s.maintenance_fee_amount !== null && s.maintenance_fee_amount !== undefined)
-                ? (s.maintenance_fee_type === 'percentage' ? s.maintenance_fee_amount + '%' : '₹' + s.maintenance_fee_amount)
-                : '<span class="text-slate-400 text-[11px] italic">Global (₹' + (activeOrderModeSettings.global?.maintenance_fee_amount ?? 2) + ')</span>';
+                ? (s.maintenance_fee_type === 'percentage' ? escapeHtml(s.maintenance_fee_amount) + '%' : '₹' + escapeHtml(s.maintenance_fee_amount))
+                : '<span class="text-slate-400 text-[11px] italic">Global (₹' + escapeHtml(activeOrderModeSettings.global?.maintenance_fee_amount ?? 2) + ')</span>';
 
             return `
                 <tr class="hover:bg-slate-50 transition-colors border-b border-slate-100">
-                    <td class="p-3.5 font-mono font-black">${hId}</td>
-                    <td class="p-3.5 font-bold">${s.store_name || s.name || ('LPUQuick ' + hId)}</td>
+                    <td class="p-3.5 font-mono font-black">${escapeHtml(hId)}</td>
+                    <td class="p-3.5 font-bold">${escapeHtml(s.store_name || s.name || ('LPUQuick ' + hId))}</td>
                     <td class="p-3.5 text-center">
-                        <input type="checkbox" ${isDel ? 'checked' : ''} onchange="toggleStoreOrderMode('${hId}', 'delivery', this.checked)">
+                        <input type="checkbox" ${isDel ? 'checked' : ''} onchange="toggleStoreOrderMode('${safeHostelAttr}', 'delivery', this.checked)">
                     </td>
                     <td class="p-3.5 text-center">
-                        <input type="checkbox" ${isTak ? 'checked' : ''} onchange="toggleStoreOrderMode('${hId}', 'takeaway', this.checked)">
+                        <input type="checkbox" ${isTak ? 'checked' : ''} onchange="toggleStoreOrderMode('${safeHostelAttr}', 'takeaway', this.checked)">
                     </td>
                     <td class="p-3.5 text-center">${feeInfo}</td>
                     <td class="p-3.5 text-right">
-                        <button onclick="openEditStoreModal('${hId}')" class="px-2.5 py-1 bg-slate-100 rounded-lg text-xs font-bold">Edit</button>
+                        <button onclick="openEditStoreModal('${safeHostelAttr}')" class="px-2.5 py-1 bg-slate-100 rounded-lg text-xs font-bold">Edit</button>
                     </td>
                 </tr>
             `;

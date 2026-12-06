@@ -378,7 +378,13 @@ window.fetchClientDeliveryEarnings = async function () {
             _t: Date.now()
         });
 
-        const res = await fetch(`/api/orders/delivery-earnings?${queryParams.toString()}`);
+        const fetchHeaders = {};
+        const adminToken = localStorage.getItem('lpuquick_admin_token');
+        if (adminToken) fetchHeaders['Authorization'] = `Bearer ${adminToken}`;
+
+        const res = await fetch(`/api/orders/delivery-earnings?${queryParams.toString()}`, {
+            headers: fetchHeaders
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (!data.success) throw new Error(data.error || 'Failed to load');

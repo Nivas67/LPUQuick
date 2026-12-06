@@ -249,7 +249,7 @@ const backupService = {
                     let size = 0;
                     try {
                         size = fs.statSync(fullPath).size;
-                    } catch (e) {}
+                    } catch (e) { }
 
                     const ext = path.extname(entry.name).toLowerCase().replace('.', '');
                     let mime = 'application/octet-stream';
@@ -407,6 +407,9 @@ const backupService = {
      * @param {Array<{filename: string, data: string|Buffer}>} files
      */
     async restoreImageBatch(files) {
+        if (!Array.isArray(files) || files.length > 200) {
+            return { savedCount: 0, errors: ['Image restore batch exceeds safe limit (max 200 files).'] };
+        }
         if (!fs.existsSync(UPLOADS_DIR)) {
             fs.mkdirSync(UPLOADS_DIR, { recursive: true });
         }
@@ -414,13 +417,27 @@ const backupService = {
         const supabase = getSupabaseClient();
         let savedCount = 0;
         const errors = [];
+        const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+
+        const isValidImageBuffer = (buf, ext) => {
+            if (!Buffer.isBuffer(buf) || buf.length < 12 || buf.length > 5 * 1024 * 1024) return false;
+            if (ext === 'png') return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
+            if (ext === 'jpg' || ext === 'jpeg') return buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+            if (ext === 'webp') return buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
+            return false;
+        };
 
         for (const item of files) {
-            const { filename, data } = item;
+            const { filename, data } = item || {};
             if (!filename || !data) continue;
 
-            // Sanitize filename to prevent directory traversal
-            const cleanName = path.basename(filename);
+            // Sanitize filename & enforce strict binary raster image allowlist (blocks SVG/HTML/JS)
+            const cleanName = path.basename(String(filename)).replace(/[^a-zA-Z0-9._-]/g, '_');
+            const ext = path.extname(cleanName).toLowerCase().replace('.', '');
+            if (!ALLOWED_IMAGE_EXTS.has(ext)) {
+                errors.push(`Rejected unsupported image extension: ${cleanName}`);
+                continue;
+            }
             const targetPath = path.join(UPLOADS_DIR, cleanName);
 
             try {
@@ -433,6 +450,11 @@ const backupService = {
                     buffer = Buffer.from(base64Clean, 'base64');
                 }
 
+                if (!isValidImageBuffer(buffer, ext)) {
+                    errors.push(`Invalid or oversized image signature for ${cleanName}`);
+                    continue;
+                }
+
                 if (buffer) {
                     fs.writeFileSync(targetPath, buffer);
                     savedCount++;
@@ -440,11 +462,9 @@ const backupService = {
                     // Mirror to Supabase Storage bucket 'products' if connected
                     if (supabase && supabase.storage) {
                         try {
-                            const ext = path.extname(cleanName).toLowerCase().replace('.', '');
                             let contentType = 'image/jpeg';
                             if (ext === 'png') contentType = 'image/png';
                             else if (ext === 'webp') contentType = 'image/webp';
-                            else if (ext === 'svg') contentType = 'image/svg+xml';
 
                             await supabase.storage
                                 .from('products')

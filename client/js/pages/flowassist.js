@@ -207,6 +207,8 @@ window.pageInits.flowassist = function() {
 
             const aiBubble = document.createElement('div');
             aiBubble.className = 'flex items-start gap-3';
+            const esc = window.escapeHtml || (s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])));
+            const safeImg = window.safeUrl || (u => (/^(https?:\/\/|\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(String(u || '').trim()) ? String(u).trim() : 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100'));
             aiBubble.innerHTML = `
                 <div class="w-8 h-8 rounded-full bg-gradient-to-tr from-emerald to-royal-purple flex items-center justify-center text-white flex-shrink-0 mt-1 shadow-sm">
                     <span class="material-symbols-outlined text-sm">auto_awesome</span>
@@ -215,29 +217,29 @@ window.pageInits.flowassist = function() {
                     <div class="flex justify-between items-start">
                         <div>
                             <span class="inline-flex items-center gap-1 text-[10px] font-bold text-royal-purple bg-royal-purple/15 px-2.5 py-0.5 rounded-full mb-1">
-                                ${(data.tag || 'CUSTOM').toUpperCase()}
+                                ${esc((data.tag || 'CUSTOM').toUpperCase())}
                             </span>
-                            <h3 class="font-bold text-sm sm:text-base text-on-surface">${data.bundle_name}</h3>
+                            <h3 class="font-bold text-sm sm:text-base text-on-surface">${esc(data.bundle_name)}</h3>
                         </div>
-                        ${data.savings > 0 ? `<span class="text-xs bg-emerald/15 text-emerald font-semibold px-2.5 py-1 rounded-full">Saves ₹${data.savings}</span>` : ''}
+                        ${data.savings > 0 ? `<span class="text-xs bg-emerald/15 text-emerald font-semibold px-2.5 py-1 rounded-full">Saves ₹${Number(data.savings)}</span>` : ''}
                     </div>
-                    <p class="text-xs text-on-surface-variant">${data.ai_message}</p>
+                    <p class="text-xs text-on-surface-variant">${esc(data.ai_message)}</p>
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         ${items.map(i => `
                             <div class="bg-surface/80 rounded-2xl p-2 border border-surface-variant/40 text-center">
-                                <img class="w-12 h-12 object-cover mx-auto rounded-xl mb-1" src="${i.image_url}" alt="${i.name}" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100'">
-                                <p class="text-xs font-semibold truncate">${i.name}</p>
-                                <p class="text-[11px] text-on-surface-variant font-bold">₹${i.price}</p>
+                                <img class="w-12 h-12 object-cover mx-auto rounded-xl mb-1" src="${esc(safeImg(i.image_url))}" alt="${esc(i.name)}" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100'">
+                                <p class="text-xs font-semibold truncate">${esc(i.name)}</p>
+                                <p class="text-[11px] text-on-surface-variant font-bold">₹${Number(i.price || 0)}</p>
                             </div>
                         `).join('')}
                     </div>
                     <div class="flex items-center justify-between pt-2 border-t border-surface-variant/30">
                         <div>
                             <span class="text-xs text-on-surface-variant">Total:</span>
-                            <span class="text-base sm:text-lg font-bold text-on-surface ml-1">₹${data.total_price}</span>
-                            ${data.mrp_total > data.total_price ? `<span class="text-xs text-on-surface-variant line-through ml-1">₹${data.mrp_total}</span>` : ''}
+                            <span class="text-base sm:text-lg font-bold text-on-surface ml-1">₹${Number(data.total_price || 0)}</span>
+                            ${data.mrp_total > data.total_price ? `<span class="text-xs text-on-surface-variant line-through ml-1">₹${Number(data.mrp_total)}</span>` : ''}
                         </div>
-                        <button type="button" class="bg-emerald hover:bg-primary text-white text-xs font-semibold px-4 sm:px-5 py-2.5 rounded-full flex items-center gap-1.5 shadow-sm transition-all add-bundle-btn active:scale-95 cursor-pointer" data-items="${itemIds}">
+                        <button type="button" class="bg-emerald hover:bg-primary text-white text-xs font-semibold px-4 sm:px-5 py-2.5 rounded-full flex items-center gap-1.5 shadow-sm transition-all add-bundle-btn active:scale-95 cursor-pointer" data-items="${esc(itemIds)}">
                             <span class="material-symbols-outlined text-sm">add_shopping_cart</span>
                             Add Bundle to Cart
                         </button>

@@ -13,6 +13,12 @@ scratch
 scripts
 load-balancer
 server/tests
+changes_review.html
+public/changes_review.html
+client/changes_review.html
+public/admin-preview.html
+client/admin-preview.html
+admin/admin-preview.html
 server/db/*.db*
 server/db/backups
 server/data/backups

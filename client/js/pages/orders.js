@@ -652,7 +652,7 @@ window.pages.orders = async function () {
     <main class="px-3 sm:px-6 max-w-4xl mx-auto pt-6 space-y-6">
         <!-- Active Order Live Tracking Section -->
         ${activeOrder ? `
-        <section class="space-y-3.5" id="active-order-tracking-card" data-order-id="${activeOrder.id}" data-is-food="${isFoodOrder ? 'true' : 'false'}">
+        <section class="space-y-3.5" id="active-order-tracking-card" data-order-id="${window.escapeClientHtml(activeOrder.id)}" data-is-food="${isFoodOrder ? 'true' : 'false'}">
             <div class="flex justify-between items-center flex-wrap gap-2">
                 <h2 class="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2 tracking-tight">
                     <span class="w-2.5 h-2.5 rounded-full bg-emerald shadow-[0_0_8px_#10b981]"></span>
@@ -662,12 +662,12 @@ window.pages.orders = async function () {
                     <!-- High-Contrast Status Pill (Vibrant in both Dark and Light mode) -->
                     <span class="clay-pill px-3 py-1 flex items-center gap-1.5 text-xs font-black text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 dark:bg-slate-900/90 border border-emerald-500/40 shadow-sm" id="tracking-eta">
                         <span class="material-symbols-outlined text-xs text-emerald-500 animate-pulse">${activeOrder.status === 'Delivered' ? 'task_alt' : 'bolt'}</span>
-                        <span id="tracking-eta-time">${activeOrder.status === 'Delivered' ? 'Status: Delivered ✓' : `ETA: ${initialTracking.eta} · ${activeOrder.status}`}</span>
+                        <span id="tracking-eta-time">${activeOrder.status === 'Delivered' ? 'Status: Delivered ✓' : `ETA: ${window.escapeClientHtml(initialTracking.eta)} · ${window.escapeClientHtml(activeOrder.status)}`}</span>
                     </span>
                     <!-- Cancel Order Option at top of the map -->
                     <div id="tracking-cancel-container">
                         ${isOrderCancellable(activeOrder.status) ? `
-                        <button type="button" id="btn-cancel-active-order" onclick="window.promptCancelActiveOrder('${activeOrder.id}')" class="clay-pill px-2.5 sm:px-3 py-1 flex items-center gap-1 text-xs font-black text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition-all cursor-pointer active:scale-95 shadow-xs" title="Cancel this order">
+                        <button type="button" id="btn-cancel-active-order" onclick="window.promptCancelActiveOrder('${window.escapeClientJsArg(activeOrder.id)}')" class="clay-pill px-2.5 sm:px-3 py-1 flex items-center gap-1 text-xs font-black text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition-all cursor-pointer active:scale-95 shadow-xs" title="Cancel this order">
                             <span class="material-symbols-outlined text-xs text-rose-500">cancel</span>
                             <span>Cancel</span>
                         </button>
@@ -766,20 +766,20 @@ window.pages.orders = async function () {
                     <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
                         <div class="space-y-1">
                             <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-medium flex items-center gap-2" id="tracking-status-msg">
-                                <span class="material-symbols-outlined text-base text-emerald">${initialTracking.icon}</span>
-                                <span>${initialTracking.msg}</span>
+                                <span class="material-symbols-outlined text-base text-emerald">${window.escapeClientHtml(initialTracking.icon)}</span>
+                                <span>${window.escapeClientHtml(initialTracking.msg)}</span>
                             </p>
-                            <h3 class="font-black text-sm sm:text-base text-slate-900 dark:text-white tracking-tight" id="tracking-order-title">Order #${activeOrder.id.replace('order_', '').toUpperCase()} · Total ₹<span id="tracking-active-total">${activeOrder.total}</span> (${formatCustomerPaymentMethod(activeOrder.payment_method)})</h3>
+                            <h3 class="font-black text-sm sm:text-base text-slate-900 dark:text-white tracking-tight" id="tracking-order-title">Order #${window.escapeClientHtml(activeOrder.id.replace('order_', '').toUpperCase())} · Total ₹<span id="tracking-active-total">${Number(activeOrder.total || 0)}</span> (${window.escapeClientHtml(formatCustomerPaymentMethod(activeOrder.payment_method))})</h3>
                         </div>
                         <div class="flex items-center gap-3 clay-card p-2.5 px-3.5 rounded-2xl shadow-sm">
                             <div class="w-9 h-9 rounded-xl bg-emerald text-white flex items-center justify-center font-black text-sm shadow-md" id="rider-avatar">
-                                ${(activeRiderName || 'A')[0]}
+                                ${window.escapeClientHtml((activeRiderName || 'A')[0])}
                             </div>
                             <div>
-                                <p class="font-black text-xs text-slate-900 dark:text-white" id="rider-name-display">${activeRiderName}</p>
+                                <p class="font-black text-xs text-slate-900 dark:text-white" id="rider-name-display">${window.escapeClientHtml(activeRiderName)}</p>
                                 <p class="text-[10px] text-emerald font-bold">Campus Runner</p>
                             </div>
-                            <a id="rider-call-btn" href="tel:${activeRiderPhone || '7671836211'}" class="ml-1 w-8 h-8 rounded-xl clay-btn-primary flex items-center justify-center text-white active:scale-95 transition-transform" title="Call Runner">
+                            <a id="rider-call-btn" href="tel:${window.escapeClientHtml(String(activeRiderPhone || '7671836211').replace(/[^0-9+]/g, ''))}" class="ml-1 w-8 h-8 rounded-xl clay-btn-primary flex items-center justify-center text-white active:scale-95 transition-transform" title="Call Runner">
                                 <span class="material-symbols-outlined text-xs">call</span>
                             </a>
                         </div>

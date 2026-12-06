@@ -6,12 +6,13 @@ const supabaseDb = require('../db/supabaseDb');
  * Fails closed without any hardcoded secret fallback.
  */
 function getAdminSigningSecret() {
-    return String(
+    const candidate = String(
         process.env.ADMIN_SESSION_SECRET ||
         process.env.JWT_SECRET ||
         process.env.SUPABASE_SERVICE_ROLE_KEY ||
         ''
     ).trim();
+    return candidate.length >= 16 ? candidate : '';
 }
 
 function getAdminCandidateSecrets() {
@@ -19,7 +20,7 @@ function getAdminCandidateSecrets() {
         process.env.ADMIN_SESSION_SECRET,
         process.env.JWT_SECRET,
         process.env.SUPABASE_SERVICE_ROLE_KEY
-    ].map(s => String(s || '').trim()).filter(Boolean)));
+    ].map(s => String(s || '').trim()).filter(s => s.length >= 16)));
 }
 
 /**
@@ -55,12 +56,12 @@ async function syncSessionRevocationEpoch() {
         console.warn('[SessionRevocationEpoch Sync Note]:', e.message);
     }
 }
-syncSessionRevocationEpoch().catch(() => {});
+syncSessionRevocationEpoch().catch(() => { });
 
 function getSessionRevocationEpoch() {
     if (Date.now() - _epochLastFetched > 60000) {
         _epochLastFetched = Date.now();
-        syncSessionRevocationEpoch().catch(() => {});
+        syncSessionRevocationEpoch().catch(() => { });
     }
     return _sessionRevocationEpoch;
 }
@@ -162,9 +163,9 @@ function verifyAdminToken(tokenString) {
         if (!payload.sub || !payload.exp || Date.now() > payload.exp) {
             return null; // Expired or missing subject
         }
-        // Force-logout check: Invalidate token if issued prior to the revocation epoch
+        // Force-logout check: Reject tokens without iat or issued prior to the revocation epoch
         const minIat = getSessionRevocationEpoch();
-        if (payload.iat && payload.iat < minIat) {
+        if (!payload.iat || Number(payload.iat) < minIat) {
             return null; // Session revoked
         }
         return payload;
@@ -291,15 +292,15 @@ function resolveAdminRoles(user) {
             if (Array.isArray(meta.roles)) {
                 roles = meta.roles;
             }
-        } catch (e) {}
+        } catch (e) { }
     }
     if (Array.isArray(user.roles)) {
         roles = [...roles, ...user.roles];
     }
 
-    const isOwner = user.role === 'owner' || 
-                    user.is_owner === true || 
-                    roles.includes('owner');
+    const isOwner = user.role === 'owner' ||
+        user.is_owner === true ||
+        roles.includes('owner');
 
     if (isOwner) {
         if (!roles.includes('owner')) roles.unshift('owner');
@@ -322,10 +323,26 @@ function resolveAdminRoles(user) {
  * 3. Verifies user.role === 'admin' strictly from database record (or returns 403).
  * 4. Attaches resolved roles and permission helpers to req.admin.
  */
+function extractAdminCookieToken(req) {
+    if (req?.cookies?.lpuquick_admin_token) {
+        return req.cookies.lpuquick_admin_token;
+    }
+    const header = String(req?.headers?.cookie || '');
+    for (const part of header.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        if (part.slice(0, idx).trim() === 'lpuquick_admin_token') {
+            return decodeURIComponent(part.slice(idx + 1).trim());
+        }
+    }
+    return '';
+}
+
 async function requireAdmin(req, res, next) {
     const authHeader = req.headers['authorization'] || '';
     const adminHeader = req.headers['x-admin-token'] || req.headers['x-admin-key'] || '';
-    const rawToken = authHeader || adminHeader;
+    const cookieToken = extractAdminCookieToken(req);
+    const rawToken = authHeader || adminHeader || cookieToken;
 
     // 1. Check if token is provided
     if (!rawToken) {
@@ -334,6 +351,11 @@ async function requireAdmin(req, res, next) {
             code: 'UNAUTHORIZED',
             error: 'Authentication required. No administrator token provided.'
         });
+    }
+
+    // Ensure session revocation epoch is synchronized from DB on cold starts / interval
+    if (_epochLastFetched === 0 || Date.now() - _epochLastFetched > 15000) {
+        await syncSessionRevocationEpoch();
     }
 
     // 2. Cryptographic signature & expiration verification
@@ -362,12 +384,14 @@ async function requireAdmin(req, res, next) {
             console.warn('[requireAdmin getUserById Warning]:', fetchErr.message);
         }
 
-        // Resilient fallback to memory cache and known staff fallbacks on transient DB latency/drops
-        if (!user) {
+        // Resilient fallback ONLY when DB lookup failed transiently — never override an authoritative DB deletion/revocation
+        if (!user && !dbLookupSucceeded) {
             const cached = staffUserCache.get(verified.sub);
-            if (cached && (Date.now() - (cached.cachedAt || 0) < 30 * 60 * 1000)) {
+            const hasLiveDb = Boolean(require('../supabase').getSupabaseClient());
+            const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+            if (cached && (Date.now() - (cached.cachedAt || 0) < 2 * 60 * 1000)) {
                 user = cached.user;
-            } else if (KNOWN_STAFF_FALLBACKS[verified.sub]) {
+            } else if (!isProd && !hasLiveDb && KNOWN_STAFF_FALLBACKS[verified.sub]) {
                 user = { ...KNOWN_STAFF_FALLBACKS[verified.sub] };
             }
         }
@@ -422,7 +446,7 @@ async function requireAdmin(req, res, next) {
                     if (Array.isArray(parsedDob.assigned_hostels)) {
                         explicitHostels = parsedDob.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
 
             if (!assignedHostel && explicitHostels.length > 0) {
@@ -449,7 +473,7 @@ async function requireAdmin(req, res, next) {
                         assignedHostel = managed[0];
                         validHostels = managed;
                     }
-                } catch (hErr) {}
+                } catch (hErr) { }
             }
 
             user.assigned_hostel_id = assignedHostel;

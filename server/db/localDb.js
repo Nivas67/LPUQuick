@@ -378,7 +378,7 @@ const localDb = {
             const db = getLocalDb();
             const rows = db.prepare(`
                 SELECT ci.id as cart_id, ci.product_id, ci.quantity, ci.created_at,
-                       p.name, p.price, p.mrp, p.unit, p.size, p.image_url, p.image_alt, p.category, p.in_stock, p.tags
+                       p.name, p.price, p.mrp, p.unit, p.size, p.image_url, p.image_alt, p.category, p.subcategory, p.in_stock, p.tags
                 FROM cart_items ci
                 LEFT JOIN products p ON ci.product_id = p.id
                 WHERE ci.user_id = ?
@@ -399,11 +399,16 @@ const localDb = {
                     image_url: r.image_url,
                     image_alt: r.image_alt,
                     category: r.category,
+                    subcategory: r.subcategory || '',
+                    tags: r.tags || '',
                     quantity: r.quantity,
                     in_stock: r.in_stock ? 1 : 0,
                     stock_left: stockLeft
                 };
             }).filter(i => i.product_id);
+
+            const foodOrderService = require('../services/foodOrderService');
+            const hasFoodItem = items.some(it => foodOrderService.isFoodProduct(it));
 
             const totalQuantity = items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
             const totalMrp = items.reduce((sum, item) => sum + ((Number(item.mrp) || Number(item.price) || 0) * (Number(item.quantity) || 1)), 0);
@@ -417,9 +422,9 @@ const localDb = {
             const total = Math.max(0, subtotal - discount5 + platform_fee + delivery_fee + tax);
             const deliverySavings = subtotal > 0 ? 25 : 0;
             const total_savings = mrpDiscount + discount5 + deliverySavings;
-            const min_order_value = 35;
-            const is_min_order_met = subtotal >= min_order_value;
-            const min_order_shortfall = Math.max(0, min_order_value - subtotal);
+            const min_order_value = hasFoodItem ? 0 : 35;
+            const is_min_order_met = hasFoodItem ? items.length > 0 : (subtotal >= min_order_value);
+            const min_order_shortfall = hasFoodItem ? 0 : Math.max(0, min_order_value - subtotal);
 
             return {
                 items,

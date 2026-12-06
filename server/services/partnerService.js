@@ -1,7 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { getSupabaseClient } = require('../supabase');
+const _supabaseMod = require('../supabase');
+const getSupabaseClient = (...args) => _supabaseMod.getSupabaseClient(...args);
 const financialEngine = require('../utils/financialEngine');
 const { hashPassword } = require('./securityService');
 const cache = require('../cache');
@@ -590,7 +591,7 @@ class PartnerService {
 
         // Normalize hostel filter
         let targetHostels = null;
-        if (Array.isArray(hostels) && hostels.length > 0) {
+        if (Array.isArray(hostels)) {
             targetHostels = hostels.map(h => this._normalizeHostelId(h)).filter(Boolean);
         } else if (typeof hostels === 'string' && hostels !== 'all' && hostels !== 'ALL') {
             const norm = this._normalizeHostelId(hostels);
@@ -775,7 +776,7 @@ class PartnerService {
 
         for (const exp of expensesList) {
             const expHostel = exp.hostel_id;
-            const matchesHostel = !targetHostels || expHostel === 'ALL' || targetHostels.includes(expHostel);
+            const matchesHostel = !targetHostels || (targetHostels.length > 0 && (expHostel === 'ALL' || targetHostels.includes(expHostel)));
             if (!matchesHostel) continue;
 
             const amt = exp.amount;

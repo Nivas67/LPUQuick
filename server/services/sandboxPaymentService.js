@@ -183,6 +183,9 @@ function createSandboxPaymentService(deps = {}) {
                 mergedByProduct.set(item.product_id, {
                     product_id: dbProd.id,
                     name: dbProd.name,
+                    category: dbProd.category || '',
+                    subcategory: dbProd.subcategory || '',
+                    tags: dbProd.tags || '',
                     price: authoritativePrice,
                     mrp: Number(dbProd.mrp) || authoritativePrice,
                     quantity: item.quantity,
@@ -217,8 +220,10 @@ function createSandboxPaymentService(deps = {}) {
                     statusCode: 400
                 });
             }
-            const minCartVal = Number(checkoutSettings.min_cart_value) || SANDBOX_PRICING_POLICY.min_cart_value;
-            if (subtotal < minCartVal) {
+            const foodOrderService = require('./foodOrderService');
+            const isFoodOrder = verifiedItems.some(it => foodOrderService.isFoodProduct(it));
+            const minCartVal = isFoodOrder ? 0 : ((checkoutSettings.min_cart_value !== undefined && checkoutSettings.min_cart_value !== null) ? Number(checkoutSettings.min_cart_value) : SANDBOX_PRICING_POLICY.min_cart_value);
+            if (!isFoodOrder && subtotal < minCartVal) {
                 throw new GatewayError(`Minimum order value is ₹${minCartVal}.`, {
                     code: 'MIN_ORDER_VALUE',
                     statusCode: 400
@@ -236,7 +241,9 @@ function createSandboxPaymentService(deps = {}) {
                 total = Math.max(0, (subtotal - globalDiscount) + takeawayFee);
             }
         } else {
-            if (subtotal < SANDBOX_PRICING_POLICY.min_cart_value) {
+            const foodOrderService = require('./foodOrderService');
+            const isFoodOrder = verifiedItems.some(it => foodOrderService.isFoodProduct(it));
+            if (!isFoodOrder && subtotal < SANDBOX_PRICING_POLICY.min_cart_value) {
                 throw new GatewayError(`Minimum order value is ₹${SANDBOX_PRICING_POLICY.min_cart_value}. Please add ₹${Math.round((SANDBOX_PRICING_POLICY.min_cart_value - subtotal) * 100) / 100} more.`, {
                     code: 'MIN_ORDER_VALUE',
                     statusCode: 400

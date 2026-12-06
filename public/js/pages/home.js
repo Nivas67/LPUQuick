@@ -329,8 +329,8 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
                     </div>
 
                     <img class="object-contain w-full h-full max-h-[88%] max-w-[88%] group-hover:scale-105 transition-transform duration-300 pointer-events-none" 
-                         src="${p.image_url}" 
-                         alt="${p.name}" 
+                         src="${window.safeClientImageUrl(p.image_url, '/logo.png')}" 
+                         alt="${window.escapeClientHtml(p.name)}" 
                          width="140" 
                          height="140" 
                          ${isLcpCandidate ? 'fetchpriority="high"' : 'loading="lazy"'} 
@@ -341,7 +341,7 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
                 <!-- Pack Size & Cooked Indicator Pill -->
                 <div class="flex items-center gap-1 mb-0.5 sm:mb-1 h-3.5 sm:h-4 overflow-hidden">
                     <span class="clay-pill text-[8.5px] sm:text-[9.5px] font-semibold text-slate-500 dark:text-slate-400 px-1.5 py-0.2 inline-block truncate max-w-[85px] sm:max-w-none">
-                        ${p.size || p.unit || '1 pack'}
+                        ${window.escapeClientHtml(p.size || p.unit || '1 pack')}
                     </span>
                     ${isCookedFood ? `
                     <span class="text-[7.5px] sm:text-[8.5px] font-black text-amber-500 dark:text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1 py-0.2 rounded flex items-center gap-0.5 shrink-0">
@@ -627,7 +627,7 @@ function renderHomeBannerSlideHTML(poster, index) {
                 style="min-width: 100% !important; max-width: 100% !important; flex-shrink: 0 !important; width: 100% !important; box-sizing: border-box !important; position: relative !important; overflow: hidden; border-radius: inherit; padding: 0 !important; display: block !important;">
                 
                 <!-- 100% Full Edge-to-Edge Poster Graphic (Full poster, completely fills slide) -->
-                <img src="${imageUrl}" alt="${(poster.title || 'Store Announcement').replace(/"/g, '&quot;')}" ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" class="announce-img w-full h-full object-cover object-center transition-transform duration-500 hover:scale-[1.01]" style="width: 100%; height: 100%; object-fit: cover; object-position: center; display: block;" onerror="this.style.display='none'">
+                <img src="${window.safeClientImageUrl(imageUrl, '')}" alt="${window.escapeClientHtml(poster.title || 'Store Announcement')}" ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" class="announce-img w-full h-full object-cover object-center transition-transform duration-500 hover:scale-[1.01]" style="width: 100%; height: 100%; object-fit: cover; object-position: center; display: block;" onerror="this.style.display='none'">
                 
                 <!-- One Action Button -->
                 ${showButton ? `
@@ -664,7 +664,7 @@ function renderHomeBannerSlideHTML(poster, index) {
             style="min-width: 100% !important; max-width: 100% !important; flex-shrink: 0 !important; width: 100% !important; box-sizing: border-box !important; position: relative !important; padding: 1.15rem 1.15rem 2rem 1.15rem; display: flex; flex-direction: column; justify-content: space-between; color: #ffffff; overflow: hidden; background: ${theme.bg};">
             
             ${imageUrl ? `
-                <img src="${imageUrl}" alt="${title}" ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" class="absolute inset-0 w-full h-full object-cover z-0 transition-transform duration-700 hover:scale-105" style="filter: brightness(0.72);" onerror="this.style.display='none'">
+                <img src="${window.safeClientImageUrl(imageUrl, '')}" alt="${window.escapeClientHtml(title)}" ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" class="absolute inset-0 w-full h-full object-cover z-0 transition-transform duration-700 hover:scale-105" style="filter: brightness(0.72);" onerror="this.style.display='none'">
                 <div class="absolute inset-0 bg-gradient-to-r from-black/85 via-black/45 to-transparent z-[1]"></div>
             ` : ''}
 
@@ -826,33 +826,33 @@ window.pages.home = async function () {
         const stockLeft = p.stock_left !== undefined && p.stock_left !== null ? Number(p.stock_left) : 0;
         const isOutOfStock = !p.in_stock || stockLeft <= 0;
         return `
-        <div class="flex-none w-40 sm:w-48 snap-start product-card-item p-3.5 product-detail-trigger cursor-pointer flex flex-col justify-between ${isOutOfStock ? 'opacity-75' : ''}" data-product-id="${p.id}" data-out-of-stock="${isOutOfStock}">
+        <div class="flex-none w-40 sm:w-48 snap-start product-card-item p-3.5 product-detail-trigger cursor-pointer flex flex-col justify-between ${isOutOfStock ? 'opacity-75' : ''}" data-product-id="${window.escapeClientHtml(p.id)}" data-out-of-stock="${isOutOfStock}">
             <div>
                 <div class="card-pedestal h-28 sm:h-32 rounded-xl mb-2.5 relative overflow-hidden flex items-center justify-center p-2.5">
-                    <div class="stock-badge absolute top-2 left-2 z-10 text-[9px] font-bold px-2 py-0.5 rounded-full shadow-sm ${isOutOfStock ? 'bg-rose-600 text-white block' : 'hidden'}" data-id="${p.id}" style="${!isOutOfStock ? 'display: none;' : ''}">
+                    <div class="stock-badge absolute top-2 left-2 z-10 text-[9px] font-bold px-2 py-0.5 rounded-full shadow-sm ${isOutOfStock ? 'bg-rose-600 text-white block' : 'hidden'}" data-id="${window.escapeClientHtml(p.id)}" style="${!isOutOfStock ? 'display: none;' : ''}">
                         ${isOutOfStock ? 'Out of Stock' : ''}
                     </div>
                     <img class="object-contain w-full h-full" 
-                         src="${p.image_url}" 
-                         alt="${p.name}" 
+                         src="${window.safeClientImageUrl(p.image_url, 'https://images.unsplash.com/photo-1568651316335-714a806283db?w=300&auto=format&q=75')}" 
+                         alt="${window.escapeClientHtml(p.name)}" 
                          width="110" 
                          height="110" 
                          loading="lazy" 
                          decoding="async" 
                          onerror="this.src='https://images.unsplash.com/photo-1568651316335-714a806283db?w=300&auto=format&q=75'">
                 </div>
-                <p class="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">${p.name}</p>
-                <p class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">${p.size || p.unit || '1 unit'}</p>
+                <p class="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">${window.escapeClientHtml(p.name)}</p>
+                <p class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">${window.escapeClientHtml(p.size || p.unit || '1 unit')}</p>
             </div>
             <div class="flex justify-between items-center mt-2.5 pt-2 border-t border-[var(--glass-border)]">
-                <p class="text-xs font-black text-slate-900 dark:text-white">₹${p.price}</p>
-                <div class="product-action-slot" data-id="${p.id}" data-out-of-stock="${isOutOfStock}" data-stock-left="${stockLeft}">
+                <p class="text-xs font-black text-slate-900 dark:text-white">₹${Number(p.price || 0)}</p>
+                <div class="product-action-slot" data-id="${window.escapeClientHtml(p.id)}" data-out-of-stock="${isOutOfStock}" data-stock-left="${stockLeft}">
                     ${isOutOfStock ? `
                     <span class="clay-pill text-[9px] font-bold text-slate-400 px-2.5 py-0.5 rounded-full cursor-not-allowed select-none">
                         Out
                     </span>
                     ` : `
-                    <button type="button" class="add-to-cart-btn uppercase text-[10px] px-3 py-1" data-id="${p.id}" data-stock-left="${stockLeft}">ADD</button>
+                    <button type="button" class="add-to-cart-btn uppercase text-[10px] px-3 py-1" data-id="${window.escapeClientHtml(p.id)}" data-stock-left="${stockLeft}">ADD</button>
                     `}
                 </div>
             </div>
@@ -1226,19 +1226,19 @@ window.pages.home = async function () {
                         ${STORE_CATEGORIES.map(c => `
                         <button type="button" 
                                 class="category-rail-item category-sidebar-item category-mobile-pill ${c.id === 'all' ? 'active' : ''}" 
-                                data-cat-id="${c.id}"
-                                title="${c.name}">
+                                data-cat-id="${window.escapeClientHtml(c.id)}"
+                                title="${window.escapeClientHtml(c.name)}">
                             <!-- Active Indicator Strip on the right edge -->
                             <span class="category-rail-indicator"></span>
 
                             <!-- Squircle Category Icon with Real Packshot Image -->
                             <div class="category-rail-icon-box">
-                                <img src="${c.img}" alt="${c.name}" class="category-rail-img" loading="eager" decoding="async" onerror="this.classList.add('hidden'); if(this.nextElementSibling) this.nextElementSibling.classList.remove('hidden');">
-                                <span class="category-rail-emoji select-none ${c.img ? 'hidden' : ''}">${c.emoji}</span>
+                                <img src="${window.safeClientImageUrl(c.img, '/logo.png')}" alt="${window.escapeClientHtml(c.name)}" class="category-rail-img" loading="eager" decoding="async" onerror="this.classList.add('hidden'); if(this.nextElementSibling) this.nextElementSibling.classList.remove('hidden');">
+                                <span class="category-rail-emoji select-none ${c.img ? 'hidden' : ''}">${window.escapeClientHtml(c.emoji)}</span>
                             </div>
 
                             <!-- Category Name Beneath -->
-                            <span class="category-rail-label">${c.name}</span>
+                            <span class="category-rail-label">${window.escapeClientHtml(c.name)}</span>
                         </button>
                         `).join('')}
 

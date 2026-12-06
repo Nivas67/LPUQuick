@@ -6,277 +6,298 @@ const { resolveRequestActor, isOwnerMatch, setGuestSessionCookie } = require('..
 
 const GUEST_ID_RE = /^guest_[a-zA-Z0-9_-]{4,64}$/;
 
-async function authorizeCartActor(req, res, userId) {
-    const uid = String(userId || '').trim();
-    if (!uid) {
-        res.status(400).json({ error: 'userId is required' });
-        return null;
-    }
-    const actor = await resolveRequestActor(req);
-    if (uid.startsWith('guest_')) {
-        if (!GUEST_ID_RE.test(uid)) {
-            res.status(400).json({ error: 'Invalid guest cart identifier' });
+    async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false } = {}) {
+        const uid = String(userId || '').trim();
+        if (!uid) {
+            res.status(400).json({ error: 'userId is required' });
             return null;
         }
-        if (actor.guestId && actor.guestId !== uid && !actor.isAdmin) {
-            res.status(403).json({ success: false, code: 'FORBIDDEN_CART_SCOPE', error: 'Guest cart session mismatch.' });
-            return null;
+        const actor = await resolveRequestActor(req);
+        if (uid.startsWith('guest_')) {
+            if (!GUEST_ID_RE.test(uid)) {
+                res.status(400).json({ error: 'Invalid guest cart identifier' });
+                return null;
+            }
+                if (actor.isAdmin) {
+                    return actor;
+                }
+                if (actor.guestId && actor.guestId !== uid) {
+                    res.status(403).json({ success: false, code: 'FORBIDDEN_CART_SCOPE', error: 'Guest cart session mismatch.' });
+                    return null;
+                }
+                if (!actor.guestId) {
+                    if (!allowNewGuestInit) {
+                        res.status(401).json({ success: false, code: 'GUEST_SESSION_REQUIRED', error: 'Guest cart session required.' });
+                        return null;
+                    }
+                    // Prevent hijacking an existing populated guest cart belonging to another browser
+                    try {
+                        const existing = await supabaseDb.cart.getCart(uid);
+                        if (existing && Array.isArray(existing.items) && existing.items.length > 0) {
+                            res.status(401).json({ success: false, code: 'GUEST_SESSION_REQUIRED', error: 'Guest cart session required.' });
+                            return null;
+                        }
+                    } catch { }
+                }
+                setGuestSessionCookie(res, req, uid);
+                return actor;
+            }
+            if (!actor.isAdmin && !actor.isCustomer) {
+                res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required for customer cart.' });
+                return null;
+            }
+            if (!isOwnerMatch(actor, uid)) {
+                res.status(403).json({ success: false, code: 'FORBIDDEN_CART_SCOPE', error: 'Cannot access another customer cart.' });
+                return null;
+            }
+            return actor;
         }
-        setGuestSessionCookie(res, req, uid);
-        return actor;
-    }
-    if (!actor.isAdmin && !actor.isCustomer) {
-        res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required for customer cart.' });
-        return null;
-    }
-    if (!isOwnerMatch(actor, uid)) {
-        res.status(403).json({ success: false, code: 'FORBIDDEN_CART_SCOPE', error: 'Cannot access another customer cart.' });
-        return null;
-    }
-    return actor;
-}
 
-// Pricing Calculation Engine (Powered by checkoutSettingsService with fallback)
-function calculatePricing(items = [], settings = null) {
-    return checkoutSettingsService.calculateCharges(items, settings);
-}
+        // Pricing Calculation Engine (Powered by checkoutSettingsService with fallback)
+        function calculatePricing(items = [], settings = null) {
+            return checkoutSettingsService.calculateCharges(items, settings);
+        }
 
-function formatCartResponse(cart) {
-    if (!cart) {
-        return { items: [], item_count: 0, total_items: 0, pricing: calculatePricing([]) };
-    }
-    const items = Array.isArray(cart.items) ? cart.items : [];
-    const pricing = calculatePricing(items);
-    return {
-        ...cart,
-        items,
-        item_count: pricing.item_count,
-        total_items: pricing.total_items,
-        pricing
-    };
-}
+        function formatCartResponse(cart) {
+            if (!cart) {
+                return { items: [], item_count: 0, total_items: 0, pricing: calculatePricing([]) };
+            }
+            const items = Array.isArray(cart.items) ? cart.items : [];
+            const pricing = calculatePricing(items);
+            return {
+                ...cart,
+                items,
+                item_count: pricing.item_count,
+                total_items: pricing.total_items,
+                pricing
+            };
+        }
 
-function getHostelFromReq(req) {
-    const raw = req.query?.hostel_id || req.query?.hostelId || req.query?.hostel || req.body?.hostel_id || req.body?.hostelId || req.body?.hostel || req.headers?.['x-hostel-id'];
-    if (!raw || raw === 'all' || raw === 'ALL') return null;
-    const match = String(raw).match(/(BH|GH)[-\s]?(\d+)/i);
-    if (match) return `${match[1].toUpperCase()}-${match[2]}`;
-    return String(raw).trim().toUpperCase();
-}
+        function getHostelFromReq(req) {
+            const raw = req.query?.hostel_id || req.query?.hostelId || req.query?.hostel || req.body?.hostel_id || req.body?.hostelId || req.body?.hostel || req.headers?.['x-hostel-id'];
+            if (!raw || raw === 'all' || raw === 'ALL') return null;
+            const match = String(raw).match(/(BH|GH)[-\s]?(\d+)/i);
+            if (match) return `${match[1].toUpperCase()}-${match[2]}`;
+            return String(raw).trim().toUpperCase();
+        }
 
-// GET /api/cart?userId=... or GET /api/cart?user_id=...
-router.get('/', async (req, res) => {
-    const userId = req.query.userId || req.query.user_id || req.query.id;
-    const actor = await authorizeCartActor(req, res, userId);
-    if (!actor) return;
-    const hostelId = getHostelFromReq(req);
-    try {
-        const cart = await supabaseDb.cart.getCart(userId, hostelId);
-        res.json(formatCartResponse(cart));
-    } catch (err) {
-        console.error('[Cart Fetch Error]:', err.message);
-        res.status(500).json({ error: 'Failed to retrieve cart. Please try again.' });
-    }
-});
+        // GET /api/cart?userId=... or GET /api/cart?user_id=...
+        router.get('/', async (req, res) => {
+            const userId = req.query.userId || req.query.user_id || req.query.id;
+            const actor = await authorizeCartActor(req, res, userId, { allowNewGuestInit: true });
+            if (!actor) return;
+            const hostelId = getHostelFromReq(req);
+            try {
+                const cart = await supabaseDb.cart.getCart(userId, hostelId);
+                res.json(formatCartResponse(cart));
+            } catch (err) {
+                console.error('[Cart Fetch Error]:', err.message);
+                res.status(500).json({ error: 'Failed to retrieve cart. Please try again.' });
+            }
+        });
 
-// GET /api/cart/:userId
-router.get('/:userId', async (req, res) => {
-    const { userId } = req.params;
-    const actor = await authorizeCartActor(req, res, userId);
-    if (!actor) return;
-    const hostelId = getHostelFromReq(req);
-    try {
-        const cart = await supabaseDb.cart.getCart(userId, hostelId);
-        res.json(formatCartResponse(cart));
-    } catch (err) {
-        console.error('[Cart Fetch User Error]:', err.message);
-        res.status(500).json({ error: 'Failed to retrieve cart. Please try again.' });
-    }
-});
+        // GET /api/cart/:userId
+        router.get('/:userId', async (req, res) => {
+            const { userId } = req.params;
+            const actor = await authorizeCartActor(req, res, userId);
+            if (!actor) return;
+            const hostelId = getHostelFromReq(req);
+            try {
+                const cart = await supabaseDb.cart.getCart(userId, hostelId);
+                res.json(formatCartResponse(cart));
+            } catch (err) {
+                console.error('[Cart Fetch User Error]:', err.message);
+                res.status(500).json({ error: 'Failed to retrieve cart. Please try again.' });
+            }
+        });
 
-async function checkHostelConflict(userId, productId) {
-    try {
-        const [cart, product] = await Promise.all([
-            supabaseDb.cart.getCart(userId),
-            supabaseDb.products.getById(productId)
-        ]);
+        async function checkHostelConflict(userId, productId) {
+            try {
+                const [cart, product] = await Promise.all([
+                    supabaseDb.cart.getCart(userId),
+                    supabaseDb.products.getById(productId)
+                ]);
 
-        if (cart && Array.isArray(cart.items) && cart.items.length > 0 && product) {
-            const productHostel = product.hostel_id || 'BH-13';
-            const otherItems = cart.items.filter(it => (it.product_id || it.id) !== productId);
-            if (otherItems.length > 0) {
-                const existingHostel = otherItems[0]?.hostel_id || 'BH-13';
-                if (existingHostel.toLowerCase().replace('-', '') !== productHostel.toLowerCase().replace('-', '')) {
-                    return {
-                        hasConflict: true,
-                        cartHostel: existingHostel,
-                        productHostel
-                    };
+                if (cart && Array.isArray(cart.items) && cart.items.length > 0 && product) {
+                    const productHostel = product.hostel_id || 'BH-13';
+                    const otherItems = cart.items.filter(it => (it.product_id || it.id) !== productId);
+                    if (otherItems.length > 0) {
+                        const existingHostel = otherItems[0]?.hostel_id || 'BH-13';
+                        if (existingHostel.toLowerCase().replace('-', '') !== productHostel.toLowerCase().replace('-', '')) {
+                            return {
+                                hasConflict: true,
+                                cartHostel: existingHostel,
+                                productHostel
+                            };
+                        }
+                    }
+                }
+            } catch (e) { }
+            return { hasConflict: false };
+        }
+
+        // POST /api/cart/check-conflict (Pre-flight conflict checker)
+        router.post('/check-conflict', async (req, res) => {
+            const { userId, productId, incoming_hostel_id, existing_items } = req.body;
+            if (userId && productId) {
+                const actor = await authorizeCartActor(req, res, userId, { allowNewGuestInit: true });
+                if (!actor) return;
+                const conflict = await checkHostelConflict(userId, productId);
+                return res.json({ conflict: conflict.hasConflict, ...conflict });
+            }
+            if (incoming_hostel_id && Array.isArray(existing_items) && existing_items.length > 0) {
+                const existingHostel = existing_items[0]?.hostel_id || 'BH-13';
+                const hasConflict = existingHostel.toLowerCase().replace('-', '') !== incoming_hostel_id.toLowerCase().replace('-', '');
+                return res.json({ conflict: hasConflict, cartHostel: existingHostel, productHostel: incoming_hostel_id });
+            }
+            return res.json({ conflict: false });
+        });
+
+        // POST /api/cart/set-quantity (Authoritative atomic quantity setter - no duplication)
+        router.post('/set-quantity', async (req, res) => {
+            const userId = req.body.userId || req.body.user_id;
+            const productId = req.body.productId || req.body.product_id;
+            const quantity = req.body.quantity !== undefined ? Number(req.body.quantity) : 0;
+            const hostelId = getHostelFromReq(req);
+
+            if (!userId || !productId) {
+                return res.status(400).json({ error: 'userId and productId are required' });
+            }
+            const actor = await authorizeCartActor(req, res, userId, { allowNewGuestInit: true });
+            if (!actor) return;
+
+            if (quantity > 0) {
+                const conflict = await checkHostelConflict(userId, productId);
+                if (conflict.hasConflict) {
+                    return res.status(400).json({
+                        error: `Your cart contains items from ${conflict.cartHostel}. Clear your cart to add items from ${conflict.productHostel}.`,
+                        code: 'MIXED_HOSTELS',
+                        cart_hostel: conflict.cartHostel,
+                        product_hostel: conflict.productHostel
+                    });
                 }
             }
-        }
-    } catch (e) {}
-    return { hasConflict: false };
-}
 
-// POST /api/cart/check-conflict (Pre-flight conflict checker)
-router.post('/check-conflict', async (req, res) => {
-    const { userId, productId, incoming_hostel_id, existing_items } = req.body;
-    if (userId && productId) {
-        const conflict = await checkHostelConflict(userId, productId);
-        return res.json({ conflict: conflict.hasConflict, ...conflict });
-    }
-    if (incoming_hostel_id && Array.isArray(existing_items) && existing_items.length > 0) {
-        const existingHostel = existing_items[0]?.hostel_id || 'BH-13';
-        const hasConflict = existingHostel.toLowerCase().replace('-', '') !== incoming_hostel_id.toLowerCase().replace('-', '');
-        return res.json({ conflict: hasConflict, cartHostel: existingHostel, productHostel: incoming_hostel_id });
-    }
-    return res.json({ conflict: false });
-});
-
-// POST /api/cart/set-quantity (Authoritative atomic quantity setter - no duplication)
-router.post('/set-quantity', async (req, res) => {
-    const userId = req.body.userId || req.body.user_id;
-    const productId = req.body.productId || req.body.product_id;
-    const quantity = req.body.quantity !== undefined ? Number(req.body.quantity) : 0;
-    const hostelId = getHostelFromReq(req);
-
-    if (!userId || !productId) {
-        return res.status(400).json({ error: 'userId and productId are required' });
-    }
-    const actor = await authorizeCartActor(req, res, userId);
-    if (!actor) return;
-
-    if (quantity > 0) {
-        const conflict = await checkHostelConflict(userId, productId);
-        if (conflict.hasConflict) {
-            return res.status(400).json({
-                error: `Your cart contains items from ${conflict.cartHostel}. Clear your cart to add items from ${conflict.productHostel}.`,
-                code: 'MIXED_HOSTELS',
-                cart_hostel: conflict.cartHostel,
-                product_hostel: conflict.productHostel
-            });
-        }
-    }
-
-    try {
-        const cart = await supabaseDb.cart.setQuantity(userId, productId, quantity, hostelId);
-        res.json(formatCartResponse(cart));
-    } catch (err) {
-        res.status(400).json({ error: err.message });
-    }
-});
-
-// POST /api/cart and POST /api/cart/add (Add item to cart)
-async function handleAddToCart(req, res) {
-    const userId = req.body.userId || req.body.user_id;
-    const productId = req.body.productId || req.body.product_id;
-    const quantity = req.body.quantity !== undefined ? Number(req.body.quantity) : 1;
-    const hostelId = getHostelFromReq(req);
-
-    if (!userId || !productId) {
-        return res.status(400).json({ error: 'userId and productId are required' });
-    }
-    const actor = await authorizeCartActor(req, res, userId);
-    if (!actor) return;
-
-    const conflict = await checkHostelConflict(userId, productId);
-    if (conflict.hasConflict) {
-        return res.status(400).json({
-            error: `Your cart contains items from ${conflict.cartHostel}. Clear your cart to add items from ${conflict.productHostel}.`,
-            code: 'MIXED_HOSTELS',
-            cart_hostel: conflict.cartHostel,
-            product_hostel: conflict.productHostel
+            try {
+                const cart = await supabaseDb.cart.setQuantity(userId, productId, quantity, hostelId);
+                res.json(formatCartResponse(cart));
+            } catch (err) {
+                const isClientErr = /out of stock|insufficient|max|invalid|not found/i.test(err.message);
+                res.status(isClientErr ? 400 : 500).json({ error: isClientErr ? err.message : 'Failed to update cart item quantity.' });
+            }
         });
-    }
 
-    try {
-        const cart = await supabaseDb.cart.addItem(userId, productId, quantity, hostelId);
-        res.json(formatCartResponse(cart));
-    } catch (err) {
-        res.status(400).json({ error: err.message });
-    }
-}
+        // POST /api/cart and POST /api/cart/add (Add item to cart)
+        async function handleAddToCart(req, res) {
+            const userId = req.body.userId || req.body.user_id;
+            const productId = req.body.productId || req.body.product_id;
+            const quantity = req.body.quantity !== undefined ? Number(req.body.quantity) : 1;
+            const hostelId = getHostelFromReq(req);
 
-router.post('/', handleAddToCart);
-router.post('/add', handleAddToCart);
+            if (!userId || !productId) {
+                return res.status(400).json({ error: 'userId and productId are required' });
+            }
+            const actor = await authorizeCartActor(req, res, userId, { allowNewGuestInit: true });
+            if (!actor) return;
 
-// PUT /api/cart/:id (Update quantity)
-router.put('/:id', async (req, res) => {
-    const { id } = req.params;
-    const { quantity, userId } = req.body;
-    const hostelId = getHostelFromReq(req);
+            const conflict = await checkHostelConflict(userId, productId);
+            if (conflict.hasConflict) {
+                return res.status(400).json({
+                    error: `Your cart contains items from ${conflict.cartHostel}. Clear your cart to add items from ${conflict.productHostel}.`,
+                    code: 'MIXED_HOSTELS',
+                    cart_hostel: conflict.cartHostel,
+                    product_hostel: conflict.productHostel
+                });
+            }
 
-    if (quantity === undefined) {
-        return res.status(400).json({ error: 'quantity is required' });
-    }
-    const actor = await authorizeCartActor(req, res, userId);
-    if (!actor) return;
-
-    try {
-        const cart = await supabaseDb.cart.updateItem(id, Number(quantity), userId, hostelId);
-        res.json(formatCartResponse(cart));
-    } catch (err) {
-        res.status(400).json({ error: err.message });
-    }
-});
-
-// DELETE /api/cart/:id (Remove single item by cartId or productId)
-router.delete('/:id', async (req, res) => {
-    const { id } = req.params;
-    const userId = req.body?.userId || req.query?.userId;
-    const hostelId = getHostelFromReq(req);
-
-    const actor = await authorizeCartActor(req, res, userId);
-    if (!actor) return;
-
-    try {
-        if (id && id.startsWith('prod_')) {
-            const cart = await supabaseDb.cart.setQuantity(userId, id, 0, hostelId);
-            return res.json(formatCartResponse(cart));
+            try {
+                const cart = await supabaseDb.cart.addItem(userId, productId, quantity, hostelId);
+                res.json(formatCartResponse(cart));
+            } catch (err) {
+                const isClientErr = /out of stock|insufficient|max|invalid|not found/i.test(err.message);
+                res.status(isClientErr ? 400 : 500).json({ error: isClientErr ? err.message : 'Failed to add item to cart.' });
+            }
         }
-        const cart = await supabaseDb.cart.updateItem(id, 0, userId, hostelId);
-        res.json(formatCartResponse(cart));
-    } catch (err) {
-        console.error('[Cart Remove Error]:', err.message);
-        res.status(500).json({ error: 'Failed to update cart. Please try again.' });
-    }
-});
 
-// DELETE /api/cart/user/:userId (Clear entire cart)
-router.delete('/user/:userId', async (req, res) => {
-    const { userId } = req.params;
-    const actor = await authorizeCartActor(req, res, userId);
-    if (!actor) return;
-    try {
-        await supabaseDb.cart.clearCart(userId);
-        res.json({ message: 'Cart cleared successfully', ...formatCartResponse({ items: [] }) });
-    } catch (err) {
-        console.error('[Cart Clear Error]:', err.message);
-        res.status(500).json({ error: 'Failed to clear cart. Please try again.' });
-    }
-});
+        router.post('/', handleAddToCart);
+        router.post('/add', handleAddToCart);
 
-// POST /api/cart/merge (Migrate guest cart items to logged in user)
-router.post('/merge', async (req, res) => {
-    const { guestUserId, targetUserId } = req.body;
-    if (!guestUserId || !targetUserId) {
-        return res.status(400).json({ error: 'guestUserId and targetUserId are required' });
-    }
-    const actor = await authorizeCartActor(req, res, targetUserId);
-    if (!actor) return;
-    if (actor.guestId && actor.guestId !== String(guestUserId).trim() && !actor.isAdmin) {
-        return res.status(403).json({ success: false, code: 'FORBIDDEN_CART_SCOPE', error: 'Guest cart session mismatch.' });
-    }
-    try {
-        const cart = await supabaseDb.cart.mergeCart(guestUserId, targetUserId);
-        res.json(formatCartResponse(cart));
-    } catch (err) {
-        console.error('[Cart Merge Error]:', err.message);
-        res.status(500).json({ error: 'Failed to merge cart. Please try again.' });
-    }
-});
+        // PUT /api/cart/:id (Update quantity)
+        router.put('/:id', async (req, res) => {
+            const { id } = req.params;
+            const { quantity, userId } = req.body;
+            const hostelId = getHostelFromReq(req);
 
-module.exports = router;
-module.exports.calculatePricing = calculatePricing;
-module.exports.formatCartResponse = formatCartResponse;
+            if (quantity === undefined) {
+                return res.status(400).json({ error: 'quantity is required' });
+            }
+            const actor = await authorizeCartActor(req, res, userId);
+            if (!actor) return;
+
+            try {
+                const cart = await supabaseDb.cart.updateItem(id, Number(quantity), userId, hostelId);
+                res.json(formatCartResponse(cart));
+            } catch (err) {
+                res.status(400).json({ error: err.message });
+            }
+        });
+
+        // DELETE /api/cart/:id (Remove single item by cartId or productId)
+        router.delete('/:id', async (req, res) => {
+            const { id } = req.params;
+            const userId = req.body?.userId || req.query?.userId;
+            const hostelId = getHostelFromReq(req);
+
+            const actor = await authorizeCartActor(req, res, userId);
+            if (!actor) return;
+
+            try {
+                if (id && id.startsWith('prod_')) {
+                    const cart = await supabaseDb.cart.setQuantity(userId, id, 0, hostelId);
+                    return res.json(formatCartResponse(cart));
+                }
+                const cart = await supabaseDb.cart.updateItem(id, 0, userId, hostelId);
+                res.json(formatCartResponse(cart));
+            } catch (err) {
+                console.error('[Cart Remove Error]:', err.message);
+                res.status(500).json({ error: 'Failed to update cart. Please try again.' });
+            }
+        });
+
+        // DELETE /api/cart/user/:userId (Clear entire cart)
+        router.delete('/user/:userId', async (req, res) => {
+            const { userId } = req.params;
+            const actor = await authorizeCartActor(req, res, userId);
+            if (!actor) return;
+            try {
+                await supabaseDb.cart.clearCart(userId);
+                res.json({ message: 'Cart cleared successfully', ...formatCartResponse({ items: [] }) });
+            } catch (err) {
+                console.error('[Cart Clear Error]:', err.message);
+                res.status(500).json({ error: 'Failed to clear cart. Please try again.' });
+            }
+        });
+
+        // POST /api/cart/merge (Migrate guest cart items to logged in user)
+        router.post('/merge', async (req, res) => {
+            const { guestUserId, targetUserId } = req.body;
+            if (!guestUserId || !targetUserId) {
+                return res.status(400).json({ error: 'guestUserId and targetUserId are required' });
+            }
+            const actor = await authorizeCartActor(req, res, targetUserId);
+            if (!actor) return;
+                if (!actor.isAdmin && actor.guestId !== String(guestUserId).trim()) {
+                    return res.status(403).json({ success: false, code: 'FORBIDDEN_CART_SCOPE', error: 'Guest cart session mismatch.' });
+                }
+                try {
+                    const cart = await supabaseDb.cart.mergeCart(guestUserId, targetUserId);
+                    res.json(formatCartResponse(cart));
+                } catch (err) {
+                    console.error('[Cart Merge Error]:', err.message);
+                    res.status(500).json({ error: 'Failed to merge cart. Please try again.' });
+                }
+            });
+
+        module.exports = router;
+        module.exports.calculatePricing = calculatePricing;
+        module.exports.formatCartResponse = formatCartResponse;

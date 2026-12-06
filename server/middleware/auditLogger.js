@@ -9,12 +9,23 @@ function sanitizePayload(body) {
     if (!body || typeof body !== 'object') return body;
     try {
         const copy = JSON.parse(JSON.stringify(body));
-        const sensitiveKeys = ['password', 'admin_password', 'pin', 'financial_pin', 'token', 'secret', 'key'];
+        const sensitiveKeys = new Set([
+            'password', 'admin_password', 'current_password', 'new_password', 'confirm_password',
+            'password_hash', 'pin', 'financial_pin', 'current_pin', 'new_pin', 'confirm_pin',
+            'otp', 'code', 'token', 'secret', 'key', 'p256dh', 'auth', 'keys',
+            'authorization', 'x-admin-token', 'x-admin-key', 'x-partner-token', 'x-financial-token',
+            'x-customer-token', 'signature', 'x-signature', 'credential', 'private_key', 'service_role_key'
+        ]);
 
         function redact(obj) {
             if (!obj || typeof obj !== 'object') return;
             for (const key of Object.keys(obj)) {
-                if (sensitiveKeys.includes(key.toLowerCase())) {
+                const lower = key.toLowerCase();
+                if (lower === '__proto__' || lower === 'constructor' || lower === 'prototype') {
+                    delete obj[key];
+                    continue;
+                }
+                if (sensitiveKeys.has(lower) || /(password|secret|token|signature|private_key|p256dh|_pin$|^pin$)/i.test(lower)) {
                     obj[key] = '[REDACTED]';
                 } else if (typeof obj[key] === 'object' && obj[key] !== null) {
                     redact(obj[key]);
@@ -222,6 +233,7 @@ function auditMiddleware(req, res, next) {
 
     const clientIp = ipBlockService.extractClientIp(req);
     const sanitizedBody = isMutation ? sanitizePayload(req.body) : null;
+    const sanitizedQuery = req.query && Object.keys(req.query).length > 0 ? sanitizePayload(req.query) : null;
 
     res.on('finish', () => {
         // If route already wrote an explicit custom audit log, avoid logging a second duplicate
@@ -247,7 +259,7 @@ function auditMiddleware(req, res, next) {
             admin_email: adminEmail,
             target_hostel: details.targetHostel || req.body?.hostel_id || req.query?.hostel_id || undefined,
             user_agent: req.headers['user-agent'] || '',
-            query: Object.keys(req.query || {}).length > 0 ? req.query : undefined,
+            query: sanitizedQuery && Object.keys(sanitizedQuery).length > 0 ? sanitizedQuery : undefined,
             body: sanitizedBody && Object.keys(sanitizedBody).length > 0 ? sanitizedBody : undefined
         };
 

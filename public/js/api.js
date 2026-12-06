@@ -1377,7 +1377,10 @@ const api = {
 
         const p = (async () => {
             try {
-                const res = await fetch(`${API_BASE}/auth/check-status/${userId}`);
+                const res = await fetch(`${API_BASE}/auth/check-status/${userId}`, {
+                    headers: typeof getCustomerAuthHeaders === 'function' ? getCustomerAuthHeaders() : {},
+                    credentials: 'same-origin'
+                });
                 const data = await res.json();
                 if (cache && data) cache.set(userId, { ts: Date.now(), data });
                 return data;

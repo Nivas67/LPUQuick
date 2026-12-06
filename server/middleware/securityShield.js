@@ -150,7 +150,7 @@ function apiSecurityShield(req, res, next) {
         record.otpRequests.push(now);
     }
 
-    if (isMutation && (reqPath.includes('/admin-login') || reqPath.includes('/partner/login') || reqPath.includes('/auth/signin') || reqPath.includes('/auth/signup') || reqPath.includes('/auth/google'))) {
+    if (isMutation && (reqPath.includes('/admin-login') || reqPath.includes('/partner/login') || reqPath.includes('/auth/signin') || reqPath.includes('/auth/signup') || reqPath.includes('/auth/google') || reqPath.includes('/auth/supabase-session') || reqPath.includes('/notifications/customer-subscribe'))) {
         if (record.loginRequests.length >= LIMITS.LOGIN_API_PER_MINUTE) {
             res.setHeader('Retry-After', 60);
             res.setHeader('Cache-Control', 'no-store');
@@ -163,7 +163,7 @@ function apiSecurityShield(req, res, next) {
         record.loginRequests.push(now);
     }
 
-    if (isMutation && reqPath.includes('/checkout')) {
+    if (isMutation && (reqPath.includes('/checkout') || reqPath.includes('/payments/sandbox/create-order') || /\/orders\/[^/]+\/cancel/.test(reqPath))) {
         if (record.checkoutRequests.length >= LIMITS.CHECKOUT_API_PER_MINUTE) {
             res.setHeader('Retry-After', 60);
             res.setHeader('Cache-Control', 'no-store');
@@ -176,7 +176,7 @@ function apiSecurityShield(req, res, next) {
         record.checkoutRequests.push(now);
     }
 
-    const isSensitive = reqPath.includes('/auth') || reqPath.includes('/checkout') || reqPath.includes('/partner/login');
+    const isSensitive = reqPath.includes('/auth') || reqPath.includes('/checkout') || reqPath.includes('/partner/login') || reqPath.includes('/payments/sandbox/create-order') || reqPath.includes('/notifications/customer-subscribe') || /\/orders\/[^/]+\/cancel/.test(reqPath);
 
     if (isMutation && isSensitive) {
         if (record.mutations.length >= LIMITS.MUTATION_API_PER_MINUTE) {
@@ -203,8 +203,8 @@ function apiSecurityShield(req, res, next) {
     record.requests.push(now);
 
     const isOtpEndpoint = isMutation && (reqPath.includes('/send-otp') || reqPath.includes('/verify-otp'));
-    const isAuthEndpoint = isMutation && (reqPath.includes('/admin-login') || reqPath.includes('/partner/login') || reqPath.includes('/auth/signin') || reqPath.includes('/auth/signup') || reqPath.includes('/auth/google'));
-    const isCheckoutEndpoint = isMutation && reqPath.includes('/checkout');
+    const isAuthEndpoint = isMutation && (reqPath.includes('/admin-login') || reqPath.includes('/partner/login') || reqPath.includes('/auth/signin') || reqPath.includes('/auth/signup') || reqPath.includes('/auth/google') || reqPath.includes('/auth/supabase-session') || reqPath.includes('/notifications/customer-subscribe'));
+    const isCheckoutEndpoint = isMutation && (reqPath.includes('/checkout') || reqPath.includes('/payments/sandbox/create-order') || /\/orders\/[^/]+\/cancel/.test(reqPath));
     const supabase = (isOtpEndpoint || isAuthEndpoint || isCheckoutEndpoint) ? getSupabaseClient() : null;
 
     if (!supabase || typeof supabase.rpc !== 'function') {

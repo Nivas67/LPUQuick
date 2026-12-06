@@ -2,6 +2,47 @@
 window.pages = window.pages || {};
 window.pageInits = window.pageInits || {};
 
+// Safe client-side HTML & URL escaping helpers to neutralize stored/reflected XSS sinks
+window.escapeClientHtml = window.escapeClientHtml || function escapeClientHtml(val) {
+    return String(val === null || val === undefined ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+};
+
+window.safeClientImageUrl = window.safeClientImageUrl || function safeClientImageUrl(rawUrl, fallback = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=200') {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return fallback;
+    if (/^(\/\/|javascript:|vbscript:|data:(?!image\/(?:png|jpeg|jpg|webp);base64,))/i.test(raw)) {
+        return fallback;
+    }
+    if (/^(https?:\/\/|\/[^/]|data:image\/(?:png|jpeg|jpg|webp);base64,)/i.test(raw)) {
+        return window.escapeClientHtml(raw);
+    }
+    return fallback;
+};
+
+window.safeClientHref = window.safeClientHref || function safeClientHref(rawUrl, fallback = '/#/') {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return fallback;
+    if (/^(https?:\/\/|\/[^/]|#)/i.test(raw)) {
+        return window.escapeClientHtml(raw);
+    }
+    return fallback;
+};
+
+window.escapeClientJsArg = window.escapeClientJsArg || function escapeClientJsArg(val) {
+    return window.escapeClientHtml(
+        String(val === null || val === undefined ? '' : val)
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/\r/g, '\\r')
+            .replace(/\n/g, '\\n')
+    );
+};
+
 if (typeof window.renderBottomNav !== 'function') {
     window.renderBottomNav = function (activeTab = 'home') {
         const norm = String(activeTab || '').toLowerCase().trim();
@@ -60,9 +101,9 @@ window.syncBottomNavVisualActive = function (activeTab) {
 
     const tabName = (norm === '/' || norm === 'home' || !norm) ? 'home'
         : (norm.includes('categor') ? 'categories'
-        : (norm.includes('cart') ? 'cart'
-        : (norm.includes('order') ? 'orders'
-        : (norm.includes('setting') || norm.includes('profile') ? 'settings' : norm))));
+            : (norm.includes('cart') ? 'cart'
+                : (norm.includes('order') ? 'orders'
+                    : (norm.includes('setting') || norm.includes('profile') ? 'settings' : norm))));
 
     document.querySelectorAll('nav.liquid-dock-pill').forEach(nav => {
         nav.querySelectorAll('a.bottom-nav-item').forEach(a => {
@@ -111,7 +152,7 @@ window.refreshUserActivity = function () {
 
 window.logoutUser = function () {
     if (window.api && typeof window.api.logout === 'function') {
-        window.api.logout().catch(() => {});
+        window.api.logout().catch(() => { });
     }
     if (window.api && typeof window.api.clearProductsCache === 'function') {
         window.api.clearProductsCache();
@@ -186,7 +227,7 @@ if (typeof window !== 'undefined' && typeof fetch === 'function') {
                 window.CURRENT_USER_EMAIL = sessionRes.user.email || window.CURRENT_USER_EMAIL;
                 localStorage.setItem('lpuquick_user', JSON.stringify(sessionRes.user));
             }
-        } catch (e) {}
+        } catch (e) { }
     }, 50);
 }
 
@@ -346,7 +387,7 @@ window.applyAuthenticatedGooglePayload = async function (res) {
 
     const guestId = localStorage.getItem('lpuquick_guest_cart_id');
     if (guestId && guestId !== res.user.id && typeof window.api?.mergeCart === 'function') {
-        window.api.mergeCart(guestId, res.user.id).catch(() => {});
+        window.api.mergeCart(guestId, res.user.id).catch(() => { });
         localStorage.removeItem('lpuquick_guest_cart_id');
     }
 
@@ -355,7 +396,7 @@ window.applyAuthenticatedGooglePayload = async function (res) {
     const room = localStorage.getItem('lpuquick_room');
     const phone = localStorage.getItem('lpuquick_phone');
     if (hId && window.api?.updateAddress) {
-        window.api.updateAddress(res.user.id, hId, block, room, phone).catch(() => {});
+        window.api.updateAddress(res.user.id, hId, block, room, phone).catch(() => { });
     }
     return { ok: true, user: res.user };
 };
@@ -784,7 +825,7 @@ window.openAddressModal = function (isMandatorySetup = false, onComplete = null)
             try {
                 const p = JSON.parse(raw);
                 if (Array.isArray(p) && p.length > 0) return p.map(b => String(b).trim()).filter(Boolean);
-            } catch (e) {}
+            } catch (e) { }
             return raw.split(',').map(b => b.trim()).filter(Boolean);
         }
         return ['Block A', 'Block B'];
@@ -1012,17 +1053,17 @@ window.openAddressModal = function (isMandatorySetup = false, onComplete = null)
                     </div>
                     <div class="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-36 overflow-y-auto p-0.5 no-scrollbar" id="hostels-container">
                         ${allLocations.map(h => {
-            const isSelected = h.active && (normalizeHostelKey(h.id) === normalizeHostelKey(selectedHostel) || normalizeHostelKey(h.name) === normalizeHostelKey(selectedHostel));
-            const activeClass = h.active
-                ? (isSelected ? 'clay-pill text-emerald-600 dark:text-emerald-400 border border-emerald-500/40 bg-emerald-500/15' : 'clay-card text-slate-700 dark:text-slate-300 hover:border-emerald')
-                : 'clay-card text-slate-400 dark:text-slate-500 opacity-60 hover:border-amber-400/50';
-            return `
+        const isSelected = h.active && (normalizeHostelKey(h.id) === normalizeHostelKey(selectedHostel) || normalizeHostelKey(h.name) === normalizeHostelKey(selectedHostel));
+        const activeClass = h.active
+            ? (isSelected ? 'clay-pill text-emerald-600 dark:text-emerald-400 border border-emerald-500/40 bg-emerald-500/15' : 'clay-card text-slate-700 dark:text-slate-300 hover:border-emerald')
+            : 'clay-card text-slate-400 dark:text-slate-500 opacity-60 hover:border-amber-400/50';
+        return `
                             <button type="button" class="p-2 rounded-xl text-xs font-bold transition-all relative flex flex-col items-center justify-center gap-1 hostel-pick-btn cursor-pointer ${activeClass}" data-hostel="${h.name}" data-hostel-id="${h.id}" data-active="${h.active ? 'true' : 'false'}">
                                 <span>${h.name}</span>
                                 <span class="${h.active ? 'bg-emerald text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'} text-[8px] px-1.5 py-0.2 rounded-full font-black">${h.active ? 'Live' : 'Soon'}</span>
                             </button>
                             `;
-        }).join('')}
+    }).join('')}
                     </div>
                 </div>
 
@@ -1338,7 +1379,7 @@ window.openAddressModal = function (isMandatorySetup = false, onComplete = null)
     if (window.api && typeof window.api.getActiveHostels === 'function') {
         window.api.getActiveHostels(true).then(list => {
             onHostelsSync(list);
-        }).catch(() => {});
+        }).catch(() => { });
     }
 
     onHostelsLiveUpdateHandler = (e) => {
@@ -2975,7 +3016,7 @@ async function router() {
 
     // Check user block status on route change (never let transient error stall router)
     if (window.isUserLoggedIn()) {
-        try { window.syncUserBlockStatus(); } catch (_) {}
+        try { window.syncUserBlockStatus(); } catch (_) { }
     }
 
     // Blocked user guard: Prevent checkout navigation
@@ -3289,10 +3330,10 @@ function showClientToast(message, type = 'info', icon = 'bolt') {
     const toastHtml = `
         <div id="${id}" class="pointer-events-auto flex items-center justify-between gap-3 p-3.5 rounded-2xl border-l-4 ${styles[type] || styles.info} shadow-xl backdrop-blur-xl transition-all duration-300 transform translate-y-2 opacity-0">
             <div class="flex items-center gap-2.5 min-w-0">
-                <span class="material-symbols-outlined text-lg shrink-0 text-emerald">${icon}</span>
-                <p class="text-xs font-bold leading-tight truncate">${message}</p>
+                <span class="material-symbols-outlined text-lg shrink-0 text-emerald">${window.escapeClientHtml(icon)}</span>
+                <p class="text-xs font-bold leading-tight truncate">${window.escapeClientHtml(message)}</p>
             </div>
-            <button onclick="dismissClientToast('${id}')" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs shrink-0 p-1">✕</button>
+            <button onclick="dismissClientToast('${window.escapeClientJsArg(id)}')" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs shrink-0 p-1">✕</button>
         </div>
     `;
 
@@ -3502,7 +3543,7 @@ async function initClientSupabaseRealtime() {
         if (!cfg?.supabaseUrl || !cfg?.supabaseAnonKey) return;
 
         if (clientSupabaseChannel) {
-            try { clientSupabaseChannel.unsubscribe(); } catch(e) {}
+            try { clientSupabaseChannel.unsubscribe(); } catch (e) { }
             clientSupabaseChannel = null;
         }
 
@@ -3550,7 +3591,7 @@ async function initClientSupabaseRealtime() {
                 }
             }
         });
-    } catch(err) {
+    } catch (err) {
         console.warn('[LPUQuick Client Supabase Realtime Error]:', err.message);
     }
 }
@@ -4143,10 +4184,10 @@ function getNotificationStageDetails(status, riderName, addressStr) {
 function updateLiveSystemNotification(orderId, stageInfo) {
     try {
         if (!('Notification' in window)) return;
-        
+
         // Ask permission non-intrusively if not already decided
         if (Notification.permission === 'default') {
-            Notification.requestPermission().catch(() => {});
+            Notification.requestPermission().catch(() => { });
         }
 
         if (Notification.permission === 'granted' && stageInfo && stageInfo.stageIndex >= 0) {
@@ -4177,13 +4218,13 @@ function updateLiveSystemNotification(orderId, stageInfo) {
             if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
                 navigator.serviceWorker.ready.then(reg => {
                     if (reg && reg.showNotification) {
-                        reg.showNotification(payload.title, payload).catch(() => {});
+                        reg.showNotification(payload.title, payload).catch(() => { });
                     }
-                }).catch(() => {});
+                }).catch(() => { });
             } else {
                 try {
                     new Notification(payload.title, payload);
-                } catch (e) {}
+                } catch (e) { }
             }
         }
     } catch (err) {
@@ -4236,7 +4277,7 @@ function showStoreOpenedNotification(hostelName) {
         if (!('Notification' in window)) return;
 
         if (Notification.permission === 'default') {
-            Notification.requestPermission().catch(() => {});
+            Notification.requestPermission().catch(() => { });
             return;
         }
 
@@ -4268,13 +4309,13 @@ function showStoreOpenedNotification(hostelName) {
         if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
             navigator.serviceWorker.ready.then(reg => {
                 if (reg && reg.showNotification) {
-                    reg.showNotification(payload.title, payload).catch(() => {});
+                    reg.showNotification(payload.title, payload).catch(() => { });
                 }
-            }).catch(() => {});
+            }).catch(() => { });
         } else {
             try {
                 new Notification(payload.title, payload);
-            } catch (e) {}
+            } catch (e) { }
         }
 
         if (typeof window.showClientToast === 'function') {
@@ -4490,7 +4531,7 @@ function bootstrapApp() {
 
     // Sync live hostels & admin-configured blocks via deduplicated cache
     if (window.api && typeof window.api.getActiveHostels === 'function') {
-        window.api.getActiveHostels(false).catch(() => {});
+        window.api.getActiveHostels(false).catch(() => { });
     }
 }
 
@@ -4663,7 +4704,7 @@ async function registerCustomerPushSubscription(opts = {}) {
             try {
                 const tok = localStorage.getItem('lpuquick_token') || sessionStorage.getItem('lpuquick_token') || '';
                 if (tok) headers['x-customer-token'] = tok;
-            } catch (e) {}
+            } catch (e) { }
 
             const subRes = await fetch('/api/notifications/customer-subscribe', {
                 method: 'POST',
@@ -4712,13 +4753,13 @@ window.openCustomerNotificationsModal = async function () {
             const timeAgo = formatTimeAgo(item.sentAt || item.createdAt);
             const imageHtml = item.imageUrl ? `
                 <div class="mt-2 rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 aspect-[2.4/1]">
-                    <img src="${item.imageUrl}" loading="lazy" decoding="async" class="w-full h-full object-cover" alt="Announcement" />
+                    <img src="${window.safeClientImageUrl(item.imageUrl, '/logo.png')}" loading="lazy" decoding="async" class="w-full h-full object-cover" alt="Announcement" />
                 </div>
             ` : '';
             const actionHtml = item.actionText ? `
                 <div class="mt-2.5 pt-1">
-                    <a href="${item.actionUrl || '/#/'}" onclick="window.closeCustomerNotificationsModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase tracking-wider transition-all shadow-xs">
-                        <span>${item.actionText}</span>
+                    <a href="${window.safeClientHref(item.actionUrl || '/#/', '/#/')}" onclick="window.closeCustomerNotificationsModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase tracking-wider transition-all shadow-xs">
+                        <span>${window.escapeClientHtml(item.actionText)}</span>
                         <span class="material-symbols-outlined text-xs">arrow_forward</span>
                     </a>
                 </div>
@@ -4727,11 +4768,11 @@ window.openCustomerNotificationsModal = async function () {
             return `
                 <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-white/10 text-left space-y-1">
                     <div class="flex items-center justify-between text-[10.5px]">
-                        <span class="font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">${item.category ? item.category.replace('_', ' ') : 'Announcement'}</span>
-                        <span class="text-slate-400">${timeAgo}</span>
+                        <span class="font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">${window.escapeClientHtml(item.category ? item.category.replace('_', ' ') : 'Announcement')}</span>
+                        <span class="text-slate-400">${window.escapeClientHtml(timeAgo)}</span>
                     </div>
-                    <h4 class="text-xs font-black text-slate-900 dark:text-white">${escapeHtml(item.title)}</h4>
-                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${escapeHtml(item.body)}</p>
+                    <h4 class="text-xs font-black text-slate-900 dark:text-white">${window.escapeClientHtml(item.title)}</h4>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${window.escapeClientHtml(item.body)}</p>
                     ${imageHtml}
                     ${actionHtml}
                 </div>
@@ -4791,7 +4832,7 @@ function formatTimeAgo(dateStr) {
 if (typeof window !== 'undefined') {
     setTimeout(() => {
         if ('Notification' in window && Notification.permission === 'granted') {
-            registerCustomerPushSubscription().catch(() => {});
+            registerCustomerPushSubscription().catch(() => { });
         }
     }, 3000);
 }

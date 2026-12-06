@@ -20,60 +20,71 @@ router.get('/vapid-public-key', (req, res) => {
 
 // POST /api/notifications/subscribe
 router.post('/subscribe', requireAdmin, (req, res) => {
-    const { subscription, adminId, adminName, roles, assigned_hostels, hostelId, is_owner } = req.body;
-    if (!subscription || !subscription.endpoint) {
-        return res.status(400).json({ success: false, error: 'Valid push subscription object required' });
-    }
+        const { subscription } = req.body || {};
+        if (!subscription || !pushService.isValidEndpoint(subscription.endpoint)) {
+            return res.status(400).json({ success: false, error: 'Valid HTTPS push subscription endpoint required' });
+        }
 
-    try {
-        const ok = pushService.saveSubscription(subscription, {
-            adminId,
-            adminName,
-            roles: Array.isArray(roles) ? roles : ['delivery_person'],
-            assigned_hostels: Array.isArray(assigned_hostels) ? assigned_hostels : (hostelId ? [hostelId] : []),
-            hostelId: hostelId || (Array.isArray(assigned_hostels) && assigned_hostels[0]) || null,
-            is_owner: Boolean(is_owner)
-        });
-        res.json({ success: ok, message: 'Push subscription registered successfully' });
-    } catch (err) {
-        console.error('[Subscribe Error]:', err.message);
-        res.status(500).json({ success: false, error: 'Failed to register push subscription.' });
-    }
-});
+        try {
+            const assignedHostels = Array.isArray(req.admin?.assigned_hostels) && req.admin.assigned_hostels.length > 0
+                ? req.admin.assigned_hostels
+                : (req.admin?.assigned_hostel_id ? [req.admin.assigned_hostel_id] : []);
+            const ok = pushService.saveSubscription(subscription, {
+            adminId: req.admin.id,
+                adminName: req.admin.name || 'Admin',
+                roles: Array.isArray(req.admin.roles) && req.admin.roles.length > 0 ? req.admin.roles : [req.admin.role || 'admin'],
+                assigned_hostels: assignedHostels,
+                hostelId: req.admin.assigned_hostel_id || assignedHostels[0] || null,
+                is_owner: Boolean(req.admin.is_owner)
+            });
+            res.json({ success: ok, message: 'Push subscription registered successfully' });
+        } catch (err) {
+            console.error('[Subscribe Error]:', err.message);
+            res.status(500).json({ success: false, error: 'Failed to register push subscription.' });
+        }
+    });
 
 // POST /api/notifications/customer-subscribe
 router.post('/customer-subscribe', async (req, res) => {
-    const { subscription, userId, userName, hostelId } = req.body;
-    if (!subscription || !subscription.endpoint) {
-        return res.status(400).json({ success: false, error: 'Valid push subscription object required' });
-    }
-
-    try {
-        let verifiedUserId = null;
-        if (userId && !String(userId).startsWith('guest_')) {
-            const actor = await resolveRequestActor(req);
-            if (!actor || (!actor.isCustomer && !actor.isAdmin)) {
-                return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Sign in required to bind customer alerts to an account.' });
-            }
-            if (!isOwnerMatch(actor, userId)) {
-                return res.status(403).json({ success: false, code: 'FORBIDDEN_USER_SCOPE', error: 'Access denied.' });
-            }
-            verifiedUserId = actor.userId;
-        } else if (userId) {
-            verifiedUserId = String(userId);
+        const { subscription, userId, userName, hostelId } = req.body || {};
+        if (!subscription || !pushService.isValidEndpoint(subscription.endpoint)) {
+            return res.status(400).json({ success: false, error: 'Valid HTTPS push subscription endpoint required' });
         }
 
-        const ok = pushService.saveCustomerSubscription(subscription, {
-            userId: verifiedUserId,
-            userName,
-            hostelId
-        });
-        res.json({ success: ok, message: 'Customer device registered for live alerts' });
-    } catch (err) {
-        console.error('[Customer Subscribe Error]:', err.message);
-        res.status(500).json({ success: false, error: 'Failed to register customer device.' });
-    }
-});
+        try {
+            const actor = await resolveRequestActor(req);
+            let verifiedUserId = null;
+            if (userId && !String(userId).startsWith('guest_')) {
+                if (!actor || (!actor.isCustomer && !actor.isAdmin)) {
+                    return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Sign in required to bind customer alerts to an account.' });
+                }
+                if (!isOwnerMatch(actor, userId)) {
+                    return res.status(403).json({ success: false, code: 'FORBIDDEN_USER_SCOPE', error: 'Access denied.' });
+                }
+                verifiedUserId = actor.userId;
+            } else if (actor && actor.guestId) {
+                if (userId && String(userId) !== 'guest_student' && String(userId) !== actor.guestId) {
+                    return res.status(403).json({ success: false, code: 'FORBIDDEN_GUEST_SCOPE', error: 'Access denied.' });
+                }
+                verifiedUserId = actor.guestId;
+            } else if (userId === 'guest_student') {
+                verifiedUserId = 'guest_student';
+            }
+
+            const ok = pushService.saveCustomerSubscription(subscription, {
+                userId: verifiedUserId,
+                userName: actor?.name || userName,
+                hostelId
+            });
+            if (!ok) {
+                return res.status(403).json({ success: false, error: 'Cannot register push subscription for this endpoint.' });
+            }
+            res.json({ success: true, message: 'Customer device registered for live alerts' });
+        } catch (err) {
+            console.error('[Customer Subscribe Error]:', err.message);
+            res.status(500).json({ success: false, error: 'Failed to register customer device.' });
+        }
+    });
 
 // POST /api/notifications/track-click
 router.post('/track-click', (req, res) => {
@@ -103,12 +114,16 @@ router.get('/customer-feed', (req, res) => {
 
 // POST /api/notifications/unsubscribe
 router.post('/unsubscribe', requireAdmin, (req, res) => {
-    const { endpoint } = req.body;
+    const { endpoint } = req.body || {};
     if (!endpoint) {
         return res.status(400).json({ success: false, error: 'Endpoint is required' });
     }
 
     try {
+        const existingSub = pushService.getSubscriptionByEndpoint(endpoint);
+        if (existingSub && !req.admin.is_owner && existingSub.adminId && existingSub.adminId !== req.admin.id) {
+            return res.status(403).json({ success: false, error: 'Access denied: Cannot remove another administrator subscription.' });
+        }
         pushService.removeSubscription(endpoint);
         res.json({ success: true, message: 'Unsubscribed from push notifications' });
     } catch (err) {
@@ -119,11 +134,16 @@ router.post('/unsubscribe', requireAdmin, (req, res) => {
 
 // POST /api/notifications/test
 router.post('/test', requireAdmin, async (req, res) => {
-    const { adminId, adminName } = req.body;
+    const requestedAdminId = req.body?.adminId;
     try {
+        const isOwner = Boolean(req.admin && req.admin.is_owner);
+        if (!isOwner && (!requestedAdminId || requestedAdminId !== req.admin.id)) {
+            return res.status(403).json({ success: false, error: 'Access denied: You can only send a test push to your own devices.' });
+        }
+
         const payload = {
             title: '🔔 LPUQuick Alerts Active!',
-            body: `Hello ${adminName || 'Admin'}! You will now receive background delivery alerts even when your browser is closed.`,
+            body: `Hello ${req.admin?.name || 'Admin'}! You will now receive background delivery alerts even when your browser is closed.`,
             icon: '/icon-192.png',
             badge: '/favicon.png',
             data: { url: '/admin#orders' },
@@ -132,8 +152,9 @@ router.post('/test', requireAdmin, async (req, res) => {
             ]
         };
 
-        const result = adminId 
-            ? await pushService.sendToAdmin(adminId, payload)
+        const targetAdminId = isOwner ? requestedAdminId : req.admin.id;
+        const result = targetAdminId
+            ? await pushService.sendToAdmin(targetAdminId, payload)
             : await pushService.broadcastAll(payload);
 
         res.json({
