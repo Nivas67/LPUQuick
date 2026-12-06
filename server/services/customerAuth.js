@@ -82,10 +82,10 @@ function issueCustomerSessionToken(user) {
     return `lpuquick_cust_${encoded}.${sig}`;
 }
 
-function verifyCustomerToken(rawToken) {
-    if (!rawToken || typeof rawToken !== 'string') return null;
+function verifyCustomerTokenWithSecret(rawToken, secret) {
+    if (!rawToken || typeof rawToken !== 'string' || !secret) return null;
     let token = rawToken.trim();
-    if (token.startsWith('Bearer ')) {
+    if (token.toLowerCase().startsWith('bearer ')) {
         token = token.slice(7).trim();
     }
     if (!token.startsWith('lpuquick_cust_')) return null;
@@ -93,9 +93,6 @@ function verifyCustomerToken(rawToken) {
     const body = token.slice('lpuquick_cust_'.length);
     const parts = body.split('.');
     if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-
-    const secret = getCustomerSigningSecret();
-    if (!secret) return null;
 
     const expectedSig = crypto
         .createHmac('sha256', `lpuquick_cust_v1:${secret}`)
@@ -118,6 +115,27 @@ function verifyCustomerToken(rawToken) {
     } catch {
         return null;
     }
+}
+
+function verifyCustomerToken(rawToken) {
+    const secret = getCustomerSigningSecret();
+    if (!secret) return null;
+    return verifyCustomerTokenWithSecret(rawToken, secret);
+}
+
+// Transition verify-only bridge for active non-privileged customer tokens signed before key separation (2026-12-06T14:15Z).
+// Never used for issuing tokens and never accepted for admin/owner/staff/partner roles.
+const LEGACY_CUSTOMER_IAT_CUTOFF_SEC = 1796567500;
+function verifyLegacyCustomerToken(rawToken) {
+    if (process.env.ALLOW_LEGACY_CUSTOMER_UPGRADE === 'false') return null;
+    const legacySecret = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    if (legacySecret.length < 16) return null;
+    const parsed = verifyCustomerTokenWithSecret(rawToken, legacySecret);
+    if (!parsed) return null;
+    const tokenRole = String(parsed.role || 'student').trim().toLowerCase();
+    if (!['student', 'customer', 'user'].includes(tokenRole)) return null;
+    if (parsed.iat && Number(parsed.iat) >= LEGACY_CUSTOMER_IAT_CUTOFF_SEC) return null;
+    return parsed;
 }
 
 function issueGuestSessionToken(guestId) {
@@ -314,13 +332,22 @@ async function resolveRequestActor(req) {
     const rawCustCookie = String(req?.cookies?.[CUSTOMER_COOKIE_NAME] || '').trim();
     const rawCustHeader = String(req?.headers?.['x-customer-token'] || '').trim();
     for (const candidate of [rawCustCookie, rawCustHeader, rawAuthHeader].filter(Boolean)) {
-        const custPayload = verifyCustomerToken(candidate);
+        const cleanCandidate = candidate.toLowerCase().startsWith('bearer ') ? candidate.slice(7).trim() : candidate;
+        let custPayload = verifyCustomerToken(cleanCandidate);
+        let upgradedFromLegacy = false;
+        if (!custPayload) {
+            custPayload = verifyLegacyCustomerToken(cleanCandidate);
+            if (custPayload) upgradedFromLegacy = true;
+        }
         if (custPayload) {
             if (custPayload.jti && await tokenRevocationService.isTokenRevoked(custPayload.jti)) {
                 continue;
             }
+            let dbUser = null;
+            let dbLookupSucceeded = false;
             try {
-                const dbUser = await supabaseDb.users.getById(custPayload.sub);
+                dbUser = await supabaseDb.users.getById(custPayload.sub);
+                dbLookupSucceeded = Boolean(dbUser && dbUser.id);
                 if (dbUser && dbUser.account_status && dbUser.account_status !== 'ACTIVE') {
                     return {
                         isAdmin: false,
@@ -332,15 +359,22 @@ async function resolveRequestActor(req) {
                     };
                 }
             } catch {}
+            if (upgradedFromLegacy) {
+                const dbRole = String(dbUser?.role || '').trim().toLowerCase();
+                if (!dbLookupSucceeded || !['student', 'customer', 'user'].includes(dbRole)) {
+                    continue;
+                }
+            }
             return {
                 isAdmin: false,
                 isCustomer: true,
                 userId: custPayload.sub,
                 guestId: verifiedGuestId,
-                email: custPayload.email || '',
-                phone: custPayload.phone || '',
-                role: custPayload.role || 'student',
-                authMethod: 'customer_cookie'
+                email: dbUser?.email || custPayload.email || '',
+                phone: dbUser?.phone || custPayload.phone || '',
+                role: dbUser?.role || custPayload.role || 'student',
+                upgradedFromLegacy,
+                authMethod: upgradedFromLegacy ? 'customer_token_upgraded' : 'customer_cookie'
             };
         }
     }

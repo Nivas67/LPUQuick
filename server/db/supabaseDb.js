@@ -302,7 +302,7 @@ const supabaseDb = {
 
         async ensureFreshCache(force = false) {
             const now = Date.now();
-            if (!force && (now - this._lastCatalogVersionCheck < 1500)) {
+            if (!force && (now - this._lastCatalogVersionCheck < 5000)) {
                 return;
             }
             this._lastCatalogVersionCheck = now;
@@ -578,50 +578,50 @@ const supabaseDb = {
                     return query;
                 };
 
-                try {
+                // Run product query and hostel inventory fetch in parallel to eliminate sequential DB RTT
+                const productFetchPromise = (async () => {
                     const res = await buildProductQuery('id, hostel_id, assigned_hostels, prep_time_minutes, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at, version, updated_at');
                     if (!res.error) {
-                        data = res.data;
-                    } else if (res.error.code === '42703' || (res.error.message && (res.error.message.includes('version') || res.error.message.includes('updated_at') || res.error.message.includes('hostel_id') || res.error.message.includes('assigned_hostels') || res.error.message.includes('prep_time_minutes')))) {
+                        return { data: res.data, fetchError: null };
+                    }
+                    if (res.error.code === '42703' || (res.error.message && (res.error.message.includes('version') || res.error.message.includes('updated_at') || res.error.message.includes('hostel_id') || res.error.message.includes('assigned_hostels') || res.error.message.includes('prep_time_minutes')))) {
                         const fallbackRes = await buildProductQuery('id, name, category, subcategory, price, mrp, cost_price, unit, size, image_url, image_alt, tags, in_stock, bestseller, is_new, created_at');
                         if (!fallbackRes.error) {
-                            data = fallbackRes.data;
-                        } else {
-                            fetchError = fallbackRes.error;
+                            return { data: fallbackRes.data, fetchError: null };
                         }
-                    } else {
-                        fetchError = res.error;
+                        return { data: null, fetchError: fallbackRes.error };
                     }
-                } catch (e) {
-                    fetchError = e;
-                }
+                    return { data: null, fetchError: res.error };
+                })().catch(e => ({ data: null, fetchError: e }));
+
+                const inventoryFetchPromise = !supabaseDb.inventory
+                    ? Promise.resolve(cleanHostel ? {} : {})
+                    : (cleanHostel
+                        ? supabaseDb.inventory.getHostelInventory(cleanHostel, isFreshRequired).catch(invErr => {
+                            console.warn('[Hostel Inventory Load Note]:', invErr.message);
+                            return {};
+                        })
+                        : supabaseDb.inventory.getAllHostelInventories(isFreshRequired).catch(allErr => {
+                            console.warn('[All Hostel Inventories Load Note]:', allErr.message);
+                            return {};
+                        }));
+
+                const [prodOutcome, resolvedInventory] = await Promise.all([productFetchPromise, inventoryFetchPromise]);
+                data = prodOutcome.data;
+                fetchError = prodOutcome.fetchError;
 
                 if (fetchError) {
                     throw new Error(`PostgreSQL query error: ${fetchError.message}`);
                 }
 
                 if (cleanHostel) {
-                    let hostelInventory = {};
-                    if (supabaseDb.inventory) {
-                        try {
-                            hostelInventory = await supabaseDb.inventory.getHostelInventory(cleanHostel, isFreshRequired);
-                        } catch (invErr) {
-                            console.warn('[Hostel Inventory Load Note]:', invErr.message);
-                        }
-                    }
+                    const hostelInventory = resolvedInventory || {};
                     return (data || []).map(p => {
                         const prod = this._formatProduct(p);
                         return this._applyHostelStockOverlay(prod, cleanHostel, hostelInventory);
                     });
                 } else {
-                    let allInventories = {};
-                    if (supabaseDb.inventory) {
-                        try {
-                            allInventories = await supabaseDb.inventory.getAllHostelInventories(isFreshRequired);
-                        } catch (allErr) {
-                            console.warn('[All Hostel Inventories Load Note]:', allErr.message);
-                        }
-                    }
+                    const allInventories = resolvedInventory || {};
                     return (data || []).map(p => {
                         const prod = this._formatProduct(p);
                         const targetHostel = prod.hostel_id || this._extractProductHostel(p);

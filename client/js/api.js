@@ -434,17 +434,85 @@ const api = {
         homeFeedCacheUserId = null;
     },
 
-    // Home with Intelligent SWR Memory Cache (0ms instant page loads)
-    async fetchHome(userId = null, hostelId = null) {
+    // Home with Instant Persistent Snapshot + Parallel Prefetch SWR (0ms repeat boot)
+    async fetchHome(userId = null, hostelId = null, force = false) {
         const uid = userId || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : window.CURRENT_USER_ID) || '';
         const targetHostel = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         const tz = new Date().getTimezoneOffset();
-        const url = `${API_BASE}/home?tz=${tz}&hostel_id=${encodeURIComponent(targetHostel)}`;
+        const baseHomeUrl = `${API_BASE}/home?tz=${tz}&hostel_id=${encodeURIComponent(targetHostel)}`;
+        const url = force ? `${baseHomeUrl}&force=true&_t=${Date.now()}` : baseHomeUrl;
         const now = Date.now();
         const homeCacheKey = `${uid}:${targetHostel}`;
+        const snapKey = `lpuquick_home_snap_v1:${targetHostel}`;
+
+        const readPersistedHomeSnapshot = () => {
+            try {
+                const raw = localStorage.getItem(snapKey);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                if (!parsed || !Array.isArray(parsed.all_products) || parsed.all_products.length === 0) return null;
+                if (now - Number(parsed._savedAt || 0) > 6 * 60 * 60 * 1000) return null;
+                return parsed;
+            } catch (e) {
+                return null;
+            }
+        };
+
+        const writePersistedHomeSnapshot = (data) => {
+            if (!data || !Array.isArray(data.all_products) || data.all_products.length === 0) return;
+            try {
+                const publicSnap = {
+                    greeting: data.greeting,
+                    section_title: data.section_title,
+                    section_icon: data.section_icon,
+                    delivery_time: data.delivery_time,
+                    delivery_location: data.delivery_location,
+                    total_products_count: data.total_products_count,
+                    all_products: data.all_products,
+                    default_buy_again: data.default_buy_again,
+                    promos: data.promos,
+                    free_delivery_banner: data.free_delivery_banner,
+                    banners: data.banners,
+                    banner_settings: data.banner_settings,
+                    _savedAt: Date.now()
+                };
+                const jsonStr = JSON.stringify(publicSnap);
+                if (jsonStr.length <= 450000) {
+                    localStorage.setItem(snapKey, jsonStr);
+                }
+            } catch (e) { }
+        };
+
+        const hydrateFeedData = (data) => {
+            if (!data) return;
+            indexProducts(data.deals);
+            indexProducts(data.bestSellers);
+            indexProducts(data.recommended);
+            indexProducts(data.quickBreakfast);
+            indexProducts(data.midnightSnacks);
+            indexProducts(data.studyEssentials);
+            indexProducts(data.dormBeverages);
+            indexProducts(data.buy_again);
+            if (Array.isArray(data.all_products) && data.all_products.length > 0) {
+                indexProducts(data.all_products, true);
+                productsMemoryCache.set(`${targetHostel}:__all__`, { products: data.all_products });
+                productsMemoryCacheTime.set(`${targetHostel}:__all__`, Date.now());
+            }
+        };
+
+        // Cold boot optimization: hydrate homeFeedCache immediately from persistent snapshot (< 2ms)
+        if (!force && !homeFeedCache) {
+            const snap = readPersistedHomeSnapshot();
+            if (snap) {
+                hydrateFeedData(snap);
+                homeFeedCache = snap;
+                homeFeedCacheTime = 1; // Trigger background revalidation on first render
+                homeFeedCacheUserId = homeCacheKey;
+            }
+        }
 
         // 1. Instant 0ms Memory Cache only if same user+hostel key AND fresh (< 15s)
-        if (homeFeedCache && homeFeedCacheUserId === homeCacheKey && (now - homeFeedCacheTime < 15000)) {
+        if (!force && homeFeedCache && homeFeedCacheUserId === homeCacheKey && (now - homeFeedCacheTime < 15000)) {
             return homeFeedCache;
         }
 
@@ -466,32 +534,49 @@ const api = {
             return feedData;
         };
 
-        // 2. If stale cache for the SAME hostel/user exists, return immediately (0ms) and revalidate in background
-        if (homeFeedCache && homeFeedCacheUserId === homeCacheKey) {
-            const prevSig = getCatalogSignature(homeFeedCache.all_products);
-            fetch(`${url}&_t=${Date.now()}`, { cache: 'no-store' })
+        const fetchNetworkHome = async () => {
+            const early = !force ? window.__earlyHomeFetch : null;
+            if (early && early.hostelId === targetHostel && early.tz === tz && early.promise) {
+                window.__earlyHomeFetch = null;
+                try {
+                    const earlyData = await early.promise;
+                    if (earlyData && Array.isArray(earlyData.all_products)) {
+                        return earlyData;
+                    }
+                } catch (e) { }
+            }
+            window.__homeInFlight = window.__homeInFlight || new Map();
+            if (!force && window.__homeInFlight.has(targetHostel)) {
+                return window.__homeInFlight.get(targetHostel);
+            }
+            const reqPromise = fetch(url, { cache: 'no-store' })
                 .then(res => res.json())
+                .finally(() => {
+                    window.__homeInFlight.delete(targetHostel);
+                });
+            if (!force) {
+                window.__homeInFlight.set(targetHostel, reqPromise);
+            }
+            return reqPromise;
+        };
+
+        // 2. If stale cache (memory or persisted snapshot) exists, return immediately (0ms) and revalidate in background
+        if (!force && homeFeedCache && homeFeedCacheUserId === homeCacheKey) {
+            const prevSig = getCatalogSignature(homeFeedCache.all_products);
+            const prevBannersSig = JSON.stringify((homeFeedCache.banners || []).map(b => `${b.id}:${b.updated_at || ''}:${b.is_active}`));
+            fetchNetworkHome()
                 .then(async data => {
-                    if (data) {
+                    if (data && !data.error) {
+                        hydrateFeedData(data);
+                        writePersistedHomeSnapshot(data);
                         await enrichPersonalizedBuyAgain(data);
-                        indexProducts(data.deals);
-                        indexProducts(data.bestSellers);
-                        indexProducts(data.recommended);
-                        indexProducts(data.quickBreakfast);
-                        indexProducts(data.midnightSnacks);
-                        indexProducts(data.studyEssentials);
-                        indexProducts(data.dormBeverages);
                         indexProducts(data.buy_again);
-                        if (Array.isArray(data.all_products) && data.all_products.length > 0) {
-                            indexProducts(data.all_products, true);
-                            productsMemoryCache.set(`${targetHostel}:__all__`, { products: data.all_products });
-                            productsMemoryCacheTime.set(`${targetHostel}:__all__`, Date.now());
-                        }
                         homeFeedCache = data;
                         homeFeedCacheTime = Date.now();
                         homeFeedCacheUserId = homeCacheKey;
                         const nextSig = getCatalogSignature(data.all_products);
-                        if (nextSig !== prevSig && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                        const nextBannersSig = JSON.stringify((data.banners || []).map(b => `${b.id}:${b.updated_at || ''}:${b.is_active}`));
+                        if ((nextSig !== prevSig || nextBannersSig !== prevBannersSig) && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
                             window.dispatchEvent(new CustomEvent('lpuquick:catalog-refreshed', {
                                 detail: { hostelId: targetHostel, products: data.all_products }
                             }));
@@ -502,24 +587,12 @@ const api = {
             return homeFeedCache;
         }
 
-        const res = await fetch(`${url}&_t=${Date.now()}`, { cache: 'no-store' });
-        const data = await res.json();
-        
+        const data = await fetchNetworkHome();
+
         // Index all loaded products for instant modal & search lookups
-        if (data) {
-            indexProducts(data.deals);
-            indexProducts(data.bestSellers);
-            indexProducts(data.recommended);
-            indexProducts(data.quickBreakfast);
-            indexProducts(data.midnightSnacks);
-            indexProducts(data.studyEssentials);
-            indexProducts(data.dormBeverages);
-            indexProducts(data.buy_again);
-            if (Array.isArray(data.all_products) && data.all_products.length > 0) {
-                indexProducts(data.all_products, true);
-                productsMemoryCache.set(`${targetHostel}:__all__`, { products: data.all_products });
-                productsMemoryCacheTime.set(`${targetHostel}:__all__`, Date.now());
-            }
+        if (data && !data.error) {
+            hydrateFeedData(data);
+            writePersistedHomeSnapshot(data);
             homeFeedCache = data;
             homeFeedCacheTime = Date.now();
             homeFeedCacheUserId = homeCacheKey;
@@ -592,7 +665,9 @@ const api = {
         const baseParams = new URLSearchParams();
         if (category && category !== 'All' && category !== '__all__') baseParams.set('category', category);
         if (targetHostel) baseParams.set('hostel_id', targetHostel);
-        const url = `${API_BASE}/products?${baseParams.toString()}&_t=${Date.now()}`;
+        const url = force
+            ? `${API_BASE}/products?${baseParams.toString()}&force=true&_t=${Date.now()}`
+            : `${API_BASE}/products?${baseParams.toString()}`;
 
         // Return immediately if fresh (< 15s)
         if (!force && cached && (now - cachedTime < 15000)) {
@@ -1133,9 +1208,20 @@ const api = {
         if (window.__cachedProducts && typeof window.__cachedProducts.clear === 'function') {
             window.__cachedProducts.clear();
         }
+        if (typeof localStorage !== 'undefined') {
+            try {
+                for (let i = localStorage.length - 1; i >= 0; i--) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith('lpuquick_home_snap_v1:')) {
+                        localStorage.removeItem(k);
+                    }
+                }
+            } catch (e) { }
+        }
         if (typeof caches !== 'undefined' && caches.delete) {
             caches.delete('lpuquick-api-cache-v2').catch(() => {});
             caches.delete('lpuquick-api-cache-v3').catch(() => {});
+            caches.delete('lpuquick-api-cache-v4').catch(() => {});
         }
     },
 

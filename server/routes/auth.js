@@ -367,53 +367,61 @@ router.post('/google', async (req, res) => {
         let email = '';
         let name = '';
         let picture = '';
-        const configuredClientId = String(process.env.GOOGLE_CLIENT_ID || '632433440395-4ph6ghe311niied8h423ki98slbse8d2.apps.googleusercontent.com').trim();
-        const isAllowedAud = (aud, azp) => Boolean(
-            configuredClientId &&
-            (aud === configuredClientId || azp === configuredClientId)
-        );
+        const allowedClientIds = new Set([
+            ...String(process.env.GOOGLE_CLIENT_ID || '')
+                .split(',')
+                .map(s => s.trim().replace(/^['"]|['"]$/g, ''))
+                .filter(Boolean),
+            '632433440395-4ph6ghe311niied8h423ki98slbse8d2.apps.googleusercontent.com',
+            '632433440395-jfth2leon5m6hntvgq217fkdnm2ch2ga.apps.googleusercontent.com'
+        ]);
+        const isAllowedAud = (...candidates) => candidates.some(c => c && allowedClientIds.has(String(c).trim()));
 
         // 1. Verify via Google ID Token (credential) server-side; never fall back to unverified JWT decoding
         if (req.body.credential && typeof req.body.credential === 'string') {
             try {
                 const controller = new AbortController();
-                const timeout = setTimeout(() => controller.abort(), 5000);
+                const timeout = setTimeout(() => controller.abort(), 10000);
                 const tokenRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(req.body.credential)}`, {
                     signal: controller.signal
                 });
                 clearTimeout(timeout);
                 if (tokenRes.ok) {
                     const tokenData = await tokenRes.json();
-                    const audienceOk = isAllowedAud(tokenData.aud, tokenData.azp);
+                    const audienceOk = isAllowedAud(tokenData.aud, tokenData.azp, tokenData.issued_to, tokenData.audience);
                     if (tokenData && tokenData.email && audienceOk && (tokenData.email_verified === 'true' || tokenData.email_verified === true)) {
                         email = tokenData.email;
                         name = tokenData.name || tokenData.given_name || '';
                         picture = tokenData.picture || '';
+                    } else if (tokenData) {
+                        console.warn(`[Google ID Token Rejected] audMatched=${audienceOk} emailVerified=${Boolean(tokenData.email_verified)}`);
                     }
+                } else {
+                    console.warn(`[Google ID Token HTTP ${tokenRes.status}]`);
                 }
             } catch (netErr) {
                 console.warn('[Server Google Tokeninfo Fetch Warning]:', netErr.message);
             }
         }
 
-        // 2. Verify via Google access_token (MUST verify tokeninfo audience matches this app before reading profile)
+        // 2. Verify via Google access_token (verify tokeninfo audience matches LPUQuick Google OAuth app in parallel with userinfo)
         if (!email && req.body.access_token && typeof req.body.access_token === 'string') {
             try {
                 const controller = new AbortController();
-                const timeout = setTimeout(() => controller.abort(), 5000);
-                const tokenInfoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(req.body.access_token)}`, {
-                    signal: controller.signal
-                });
+                const timeout = setTimeout(() => controller.abort(), 10000);
+                const [tokenInfoRes, userInfoRes] = await Promise.all([
+                    fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(req.body.access_token)}`, {
+                        signal: controller.signal
+                    }),
+                    fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+                        headers: { Authorization: `Bearer ${req.body.access_token}` },
+                        signal: controller.signal
+                    })
+                ]);
                 clearTimeout(timeout);
                 const tokenInfo = tokenInfoRes.ok ? await tokenInfoRes.json() : null;
-                if (tokenInfo && isAllowedAud(tokenInfo.aud, tokenInfo.azp)) {
-                    const controller2 = new AbortController();
-                    const timeout2 = setTimeout(() => controller2.abort(), 5000);
-                    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                        headers: { Authorization: `Bearer ${req.body.access_token}` },
-                        signal: controller2.signal
-                    });
-                    clearTimeout(timeout2);
+                const audienceOk = Boolean(tokenInfo && isAllowedAud(tokenInfo.aud, tokenInfo.azp, tokenInfo.issued_to, tokenInfo.audience));
+                if (audienceOk) {
                     if (userInfoRes.ok) {
                         const profile = await userInfoRes.json();
                         if (profile && profile.email && (profile.email_verified === true || profile.email_verified === 'true')) {
@@ -421,7 +429,11 @@ router.post('/google', async (req, res) => {
                             name = profile.name || profile.given_name || '';
                             picture = profile.picture || '';
                         }
+                    } else if (tokenInfo.email && (tokenInfo.email_verified === true || tokenInfo.email_verified === 'true')) {
+                        email = tokenInfo.email;
                     }
+                } else {
+                    console.warn(`[Google Access Token Rejected] tokenInfoStatus=${tokenInfoRes.status} userInfoStatus=${userInfoRes.status} audMatched=${audienceOk}`);
                 }
             } catch (fetchErr) {
                 console.warn('[Server Google Userinfo Fetch Warning]:', fetchErr.message);
@@ -543,9 +555,17 @@ router.get('/session', async (req, res) => {
             return res.json({ authenticated: false, user: null });
         }
         const bl = await resolveUserBlacklistStatus(user);
+        let refreshedToken = null;
+        if (actor.upgradedFromLegacy) {
+            refreshedToken = issueCustomerSessionToken(user);
+            if (refreshedToken) {
+                setCustomerSessionCookie(res, req, refreshedToken);
+            }
+        }
         return res.json({
             authenticated: true,
             authMethod: actor.authMethod,
+            ...(refreshedToken ? { token: refreshedToken } : {}),
             user: buildCustomerUserPayload(user, bl)
         });
     } catch (err) {

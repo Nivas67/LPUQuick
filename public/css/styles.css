@@ -101,7 +101,6 @@ body {
         radial-gradient(at 50% 50%, rgba(168, 85, 247, 0.09) 0px, transparent 60%),
         radial-gradient(at 15% 90%, rgba(16, 185, 129, 0.12) 0px, transparent 55%),
         radial-gradient(at 90% 95%, rgba(245, 158, 11, 0.12) 0px, transparent 55%);
-    background-attachment: fixed;
     transition: background-color 0.4s ease, color 0.4s ease;
 }
 
@@ -249,15 +248,14 @@ nav.liquid-dock-pill {
     box-shadow: 0 -4px 24px rgba(15, 23, 42, 0.06), inset 0 1px 1px rgba(255, 255, 255, 1) !important;
 }
 
-/* Light Screen Product Card Glassmorphism */
+/* Light Screen Product Card Glassmorphism (fast GPU paint without per-card blur thrashing) */
 .product-card-item {
-    background: var(--glass-bg) !important;
-    backdrop-filter: var(--glass-blur) !important;
-    -webkit-backdrop-filter: var(--glass-blur) !important;
+    background: rgba(255, 255, 255, 0.92) !important;
     border: var(--glass-border) !important;
     box-shadow: var(--glass-shadow) !important;
     border-radius: 1.25rem;
-    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    contain: layout style;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .product-card-item:hover {
@@ -586,14 +584,13 @@ nav.liquid-dock-pill {
    ============================================================ */
 
 .product-card-item {
-    background: var(--glass-bg) !important;
-    backdrop-filter: var(--glass-blur) !important;
-    -webkit-backdrop-filter: var(--glass-blur) !important;
+    background: rgba(255, 255, 255, 0.92) !important;
     border: 1px solid rgba(255, 255, 255, 0.7) !important;
     box-shadow: var(--glass-shadow) !important;
     border-radius: 1.25rem;
     position: relative;
     overflow: hidden;
+    contain: layout style;
     transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease;
 }
 
@@ -2790,4 +2787,19 @@ nav.liquid-dock-pill {
 /* Outer Screen Frame Golden Aura (For Mobile Preview & Container) */
 .mobile-phone-frame {
     box-shadow: 0 0 0 2px #f59e0b, 0 0 35px rgba(245, 158, 11, 0.6), 0 25px 60px rgba(0, 0, 0, 0.9) !important;
+}
+
+/* Mobile / Touch Smooth-Scroll Performance Mode (Eliminates continuous offscreen blur & particle GPU repaints) */
+@media (max-width: 768px), (pointer: coarse), (prefers-reduced-motion: reduce) {
+    .liquid-orb {
+        filter: blur(40px);
+        animation: none !important;
+        will-change: auto;
+    }
+    .diwali-firework-burst,
+    .diwali-star,
+    .diwali-ember,
+    .closed-firework {
+        animation: none !important;
+    }
 }

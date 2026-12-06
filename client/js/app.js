@@ -225,6 +225,10 @@ if (typeof window !== 'undefined' && typeof fetch === 'function') {
                 window.CURRENT_USER_ID = sessionRes.user.id;
                 window.CURRENT_USER_NAME = sessionRes.user.name || window.CURRENT_USER_NAME;
                 window.CURRENT_USER_EMAIL = sessionRes.user.email || window.CURRENT_USER_EMAIL;
+                if (sessionRes.user.picture) window.CURRENT_USER_PICTURE = sessionRes.user.picture;
+                if (sessionRes.token) {
+                    localStorage.setItem('lpuquick_token', sessionRes.token);
+                }
                 localStorage.setItem('lpuquick_user', JSON.stringify(sessionRes.user));
             }
         } catch (e) { }
@@ -387,7 +391,7 @@ window.applyAuthenticatedGooglePayload = async function (res) {
 
     const guestId = localStorage.getItem('lpuquick_guest_cart_id');
     if (guestId && guestId !== res.user.id && typeof window.api?.mergeCart === 'function') {
-        window.api.mergeCart(guestId, res.user.id).catch(() => { });
+        await window.api.mergeCart(guestId, res.user.id).catch(() => { });
         localStorage.removeItem('lpuquick_guest_cart_id');
     }
 
@@ -4550,20 +4554,24 @@ function handlePostReloadToast() {
 
 window.addEventListener('hashchange', router);
 
+window.renderPage = router;
+
 let isAppInitialized = false;
 function bootstrapApp() {
     if (isAppInitialized) return;
     isAppInitialized = true;
     router();
-    initGlobalClientWebSocket();
-    checkAndConnectGlobalOrderTracking();
-    initPullToRefresh();
-    handlePostReloadToast();
+    setTimeout(() => {
+        initGlobalClientWebSocket();
+        checkAndConnectGlobalOrderTracking();
+        initPullToRefresh();
+        handlePostReloadToast();
 
-    // Sync live hostels & admin-configured blocks via deduplicated cache
-    if (window.api && typeof window.api.getActiveHostels === 'function') {
-        window.api.getActiveHostels(false).catch(() => { });
-    }
+        // Sync live hostels & admin-configured blocks via deduplicated cache
+        if (window.api && typeof window.api.getActiveHostels === 'function') {
+            window.api.getActiveHostels(false).catch(() => { });
+        }
+    }, 100);
 }
 
 if (document.readyState === 'complete' || document.readyState === 'interactive') {

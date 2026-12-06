@@ -11,7 +11,7 @@ let _homeBannersLastFetch = 0;
 
 async function getActiveBannersData(forceRefresh = false) {
     const now = Date.now();
-    if (!forceRefresh && _homeBannersMemoryCache && (now - _homeBannersLastFetch < 5000)) {
+    if (!forceRefresh && _homeBannersMemoryCache && (now - _homeBannersLastFetch < 20000)) {
         const posters = (_homeBannersMemoryCache.banners || [])
             .filter(b => b.is_active !== false)
             .sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
@@ -101,18 +101,29 @@ router.get('/', async (req, res) => {
         const hostelId = (supabaseDb.products && typeof supabaseDb.products._normalizeHostelCode === 'function')
             ? supabaseDb.products._normalizeHostelCode(rawHostel)
             : rawHostel;
-        const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
+        const forceFresh = req.query.force === 'true';
 
         if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
             await supabaseDb.products.ensureFreshCache(forceFresh);
         }
 
-        // 1. Fetch or retrieve global catalog & section data from shared micro-cache (< 0.1ms)
+        // 1. Fetch or retrieve global catalog, banners, and user personalization concurrently
         const homeCacheKey = `home:base:${hostelId}:${tzOffset}`;
         if (forceFresh) {
             cache.delete(homeCacheKey);
         }
-        const baseFeed = await cache.wrap(homeCacheKey, async () => {
+        const bannerPromise = getActiveBannersData(forceFresh);
+        const personalizedPromise = (userId && !String(userId).startsWith('guest_') && userId !== 'null' && userId !== 'undefined')
+            ? (async () => {
+                const actor = await resolveRequestActor(req);
+                if (actor && isOwnerMatch(actor, userId)) {
+                    return await getUserPersonalizedBuyAgain(actor.userId);
+                }
+                return null;
+            })().catch(() => null)
+            : Promise.resolve(null);
+
+        const baseFeedPromise = cache.wrap(homeCacheKey, async () => {
             let hour;
             if (tzOffset !== 'default') {
                 const now = new Date();
@@ -189,6 +200,12 @@ router.get('/', async (req, res) => {
             };
         }, forceFresh ? 0 : 15000);
 
+        const [baseFeed, bannerData, userPersonalized] = await Promise.all([
+            baseFeedPromise,
+            bannerPromise,
+            personalizedPromise
+        ]);
+
         if (baseFeed.dbUnavailable) {
             cache.delete(homeCacheKey);
         }
@@ -196,19 +213,10 @@ router.get('/', async (req, res) => {
         // 2. Compute personalized buy again ONLY for verified matching actor
         let buyAgain = baseFeed.default_buy_again;
         let isPersonalizedBuyAgain = false;
-
-        if (userId && !String(userId).startsWith('guest_') && userId !== 'null' && userId !== 'undefined') {
-            const actor = await resolveRequestActor(req);
-            if (actor && isOwnerMatch(actor, userId)) {
-                const userPersonalized = await getUserPersonalizedBuyAgain(actor.userId);
-                if (userPersonalized && userPersonalized.items) {
-                    buyAgain = userPersonalized.items;
-                    isPersonalizedBuyAgain = true;
-                }
-            }
+        if (userPersonalized && userPersonalized.items) {
+            buyAgain = userPersonalized.items;
+            isPersonalizedBuyAgain = true;
         }
-
-        const bannerData = await getActiveBannersData();
 
         // 3. Fast shallow merge and send
         // Do not serve stale product prices/stock from Edge CDN or browser HTTP cache

@@ -329,13 +329,13 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
                     </div>
 
                     <img class="object-contain w-full h-full max-h-[88%] max-w-[88%] group-hover:scale-105 transition-transform duration-300 pointer-events-none" 
-                         src="${window.safeClientImageUrl(p.image_url, '/logo.png')}" 
+                         src="${window.safeClientImageUrl(p.image_url, '/icon-192.png')}" 
                          alt="${window.escapeClientHtml(p.name)}" 
                          width="140" 
                          height="140" 
                          ${isLcpCandidate ? 'fetchpriority="high"' : 'loading="lazy"'} 
                          decoding="async" 
-                         onerror="this.onerror=null; this.src='/logo.png';">
+                         onerror="this.onerror=null; this.src='/icon-192.png';">
                 </div>
 
                 <!-- Pack Size & Cooked Indicator Pill -->
@@ -865,7 +865,7 @@ window.pages.home = async function () {
     <!-- Sticky Mobile Web Smart App Banner (Industry standard for mobile web) -->
     <div id="home-mobile-smart-banner" onclick="window.showInstallPrompt()" class="btn-install-app sm:hidden w-full bg-slate-900 text-white px-3.5 py-2 border-b border-emerald-500/30 flex items-center justify-between gap-2 shadow-lg z-50 cursor-pointer">
         <div class="flex items-center gap-2.5 min-w-0">
-            <img src="/logo.png" class="w-8 h-8 rounded-xl object-cover shadow-xs border border-white/20 shrink-0" alt="LPUQuick">
+            <img src="/icon-192.png" class="w-8 h-8 rounded-xl object-cover shadow-xs border border-white/20 shrink-0" alt="LPUQuick">
             <div class="truncate">
                 <p class="text-[11px] font-black text-white leading-tight flex items-center gap-1.5">
                     <span>LPUQuick Mobile App</span>
@@ -932,7 +932,7 @@ window.pages.home = async function () {
         <div class="flex items-center gap-2 sm:gap-3 shrink-0">
             <a href="#/" class="flex items-center gap-2 hover:scale-105 active:scale-95 transition-transform">
                 <div class="w-8 h-8 rounded-xl overflow-hidden flex items-center justify-center shadow-sm border border-emerald-500/20 shrink-0">
-                    <img src="/logo.png" alt="LPUQuick" class="w-full h-full object-cover">
+                    <img src="/icon-192.png" alt="LPUQuick" class="w-full h-full object-cover">
                 </div>
                 <div class="hidden sm:flex flex-col">
                     <span class="brand-title text-base font-black tracking-tight leading-none text-emerald-700 dark:text-emerald-400">LPUQuick</span>

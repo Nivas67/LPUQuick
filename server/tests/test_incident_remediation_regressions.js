@@ -404,6 +404,76 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         assert.ok(sqlContent.includes('ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY'));
         console.log('8. [PASS] Mirror parity & SQL migration structural assertions verified');
 
+        // 9. Legacy Student Token Silent Upgrade & Google Client ID Allowlist Verification
+        const preRotationIat = 1796500000;
+        const legacyBody = Buffer.from(JSON.stringify({
+            typ: 'customer',
+            sub: regStudent.id,
+            role: 'student',
+            email: regStudent.email,
+            phone: regStudent.phone,
+            iat: preRotationIat,
+            exp: Math.floor(Date.now() / 1000) + 3600
+        }), 'utf8').toString('base64url');
+        const legacySig = crypto.createHmac('sha256', `lpuquick_cust_v1:${process.env.SUPABASE_SERVICE_ROLE_KEY}`).update(legacyBody, 'utf8').digest('base64url');
+        const legacyStudentCookie = `lpuquick_cust_${legacyBody}.${legacySig}`;
+
+        const upgradedSess = await reqJson(base, 'GET', '/api/auth/session', {
+            headers: { Cookie: `lpuquick_customer_session=${encodeURIComponent(legacyStudentCookie)}` }
+        });
+        assert.strictEqual(upgradedSess.status, 200);
+        assert.strictEqual(upgradedSess.body.authenticated, true, 'Valid pre-rotation student cookie must stay logged in silently');
+        assert.strictEqual(upgradedSess.body.user.id, regStudent.id);
+        assert.ok(upgradedSess.body.token && upgradedSess.body.token !== legacyStudentCookie, 'Session endpoint must seamlessly upgrade cookie/token to isolated secret');
+        assert.ok(customerAuth.verifyCustomerToken(upgradedSess.body.token), 'Upgraded token must verify under strict CUSTOMER_SESSION_SECRET / JWT_SECRET');
+
+        const legacyAdminBody = Buffer.from(JSON.stringify({
+            typ: 'customer',
+            sub: ownerUser.id,
+            role: 'student',
+            iat: preRotationIat,
+            exp: Math.floor(Date.now() / 1000) + 3600
+        }), 'utf8').toString('base64url');
+        const legacyAdminSig = crypto.createHmac('sha256', `lpuquick_cust_v1:${process.env.SUPABASE_SERVICE_ROLE_KEY}`).update(legacyAdminBody, 'utf8').digest('base64url');
+        const blockedAdminUpgrade = await reqJson(base, 'GET', '/api/auth/session', {
+            headers: { Cookie: `lpuquick_customer_session=${encodeURIComponent(`lpuquick_cust_${legacyAdminBody}.${legacyAdminSig}`)}` }
+        });
+        assert.strictEqual(blockedAdminUpgrade.body.authenticated, false, 'Legacy upgrade must NEVER accept admin/owner DB accounts');
+
+        const savedGoogleClientId = process.env.GOOGLE_CLIENT_ID;
+        const savedFetch = global.fetch;
+        process.env.GOOGLE_CLIENT_ID = '632433440395-jfth2leon5m6hntvgq217fkdnm2ch2ga.apps.googleusercontent.com';
+        global.fetch = async (targetUrl, fetchOpts) => {
+            const urlStr = String(targetUrl || '');
+            if (urlStr.startsWith('https://oauth2.googleapis.com/tokeninfo?access_token=good_tok')) {
+                return { ok: true, status: 200, json: async () => ({ azp: '632433440395-4ph6ghe311niied8h423ki98slbse8d2.apps.googleusercontent.com', aud: '632433440395-4ph6ghe311niied8h423ki98slbse8d2.apps.googleusercontent.com', email_verified: 'true' }) };
+            }
+            if (urlStr.startsWith('https://oauth2.googleapis.com/tokeninfo?access_token=other_app_tok')) {
+                return { ok: true, status: 200, json: async () => ({ azp: '999999999999-attackerapp.apps.googleusercontent.com', aud: '999999999999-attackerapp.apps.googleusercontent.com', email_verified: 'true' }) };
+            }
+            if (urlStr.startsWith('https://www.googleapis.com/oauth2/v3/userinfo')) {
+                return { ok: true, status: 200, json: async () => ({ email: regStudent.email, email_verified: true, name: 'Reg Student' }) };
+            }
+            return savedFetch(targetUrl, fetchOpts);
+        };
+        try {
+            const googleOkRes = await reqJson(base, 'POST', '/api/auth/google', {
+                body: { access_token: 'good_tok' }
+            });
+            assert.strictEqual(googleOkRes.status, 200, 'Google access_token matching frontend LPUQuick Client ID must succeed even if env GOOGLE_CLIENT_ID has legacy client');
+            assert.strictEqual(googleOkRes.body.user.id, regStudent.id);
+
+            const googleBadAudRes = await reqJson(base, 'POST', '/api/auth/google', {
+                body: { access_token: 'other_app_tok' }
+            });
+            assert.strictEqual(googleBadAudRes.status, 401, 'Third-party Google Client ID access_token must still be rejected');
+        } finally {
+            global.fetch = savedFetch;
+            if (savedGoogleClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+            else process.env.GOOGLE_CLIENT_ID = savedGoogleClientId;
+        }
+        console.log('9. [PASS] Legacy student silent upgrade & Google Client ID allowlist checks verified');
+
         console.log('\n==================================================================');
         console.log('ALL INCIDENT REMEDIATION REGRESSION CHECKS PASSED!');
         console.log('==================================================================');

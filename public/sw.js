@@ -1,20 +1,15 @@
-// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.04-V38)
-const CACHE_NAME = 'lpuquick-pwa-v38-product-sync-fix';
-const API_CACHE_NAME = 'lpuquick-api-cache-v3';
+// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.06-V39)
+const CACHE_NAME = 'lpuquick-pwa-v39-fast-boot';
+const API_CACHE_NAME = 'lpuquick-api-cache-v4';
 
-// Core shell assets only; notification GIFs are cached on demand when shown to avoid wasting bandwidth on install
+// Core lightweight shell assets only (avoid eager multi-MB assets on install)
 const STATIC_ASSETS = [
     '/',
     '/index.html',
     '/manifest.json',
     '/favicon.png',
-    '/logo.png',
-    '/logo.svg',
-    '/runner.svg',
     '/icon-192.png',
-    '/icon-512.png',
-    '/apple-touch-icon.png',
-    '/css/styles.css'
+    '/css/styles.css?v=20261206_fast1'
 ];
 
 // Helper: Fetch with timeout for low-signal / spotty network fallback
@@ -98,7 +93,7 @@ self.addEventListener('fetch', (event) => {
 
     if (isPublicCatalogApi) {
         event.respondWith(
-            fetchWithTimeout(event.request, 6000)
+            fetchWithTimeout(event.request, 3500)
                 .then((networkResponse) => {
                     if (networkResponse && networkResponse.status === 200) {
                         const clone = networkResponse.clone();
@@ -128,26 +123,37 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 2. Application Core Shell (HTML, JS, CSS): Network-First with 5s Timeout Fallback to Cache
+    // 2. Application Core Shell (HTML, JS, CSS): Instant Stale-While-Revalidate for near-zero boot latency
     if (url.pathname.endsWith('.js') || url.pathname === '/' || url.pathname.endsWith('.html') || url.pathname.endsWith('.css')) {
         event.respondWith(
-            fetchWithTimeout(event.request, 5000)
-                .then((networkResponse) => {
-                    if (networkResponse && networkResponse.status === 200) {
-                        const responseClone = networkResponse.clone();
-                        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
+            caches.open(CACHE_NAME).then((cache) => {
+                return cache.match(event.request).then((cached) => {
+                    const networkFetch = fetch(event.request)
+                        .then((networkResponse) => {
+                            if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+                                const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
+                                const expectsJsOrCss = url.pathname.endsWith('.js') || url.pathname.endsWith('.css');
+                                if (!expectsJsOrCss || !ct.includes('text/html')) {
+                                    cache.put(event.request, networkResponse.clone());
+                                }
+                            }
+                            return networkResponse;
+                        })
+                        .catch(() => null);
+
+                    if (cached) {
+                        event.waitUntil(networkFetch);
+                        return cached;
                     }
-                    return networkResponse;
-                })
-                .catch(() => {
-                    return caches.match(event.request).then((cached) => {
-                        if (cached) return cached;
+                    return networkFetch.then((res) => {
+                        if (res) return res;
                         if (url.pathname === '/' || url.pathname.endsWith('.html')) {
                             return caches.match('/index.html');
                         }
                         return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
                     });
-                })
+                });
+            })
         );
         return;
     }
@@ -222,7 +228,7 @@ self.addEventListener('notificationclick', (event) => {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ campaignId: notificationData.campaignId })
-        }).catch(() => {});
+        }).catch(() => { });
     }
 
     event.waitUntil(

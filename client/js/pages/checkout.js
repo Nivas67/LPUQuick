@@ -124,8 +124,8 @@ window.pages.checkout = async function () {
                 lastSandboxSummary = parsedSbx;
             }
         }
-    } catch (e) {}
-    
+    } catch (e) { }
+
     // Determine active order mode: default to DELIVERY if available, otherwise TAKEAWAY
     if (!window.activeCheckoutOrderMode) {
         if (orderModeStatus && orderModeStatus.delivery_enabled === false && orderModeStatus.takeaway_enabled === true) {
@@ -1064,7 +1064,7 @@ window.pageInits.checkout = function () {
 
             const handlingEl = document.getElementById('checkout-handling-val');
             if (handlingEl) handlingEl.textContent = `₹${isTakeawayMode ? 0 : handlingFee}`;
-            
+
             const takeawayFeeRow = document.getElementById('checkout-takeaway-fee-row');
             const takeawayFeeVal = document.getElementById('checkout-takeaway-fee-val');
             if (takeawayFeeRow) {
@@ -1297,7 +1297,7 @@ window.pageInits.checkout = function () {
                     order_mode: res.order_mode,
                     created_at: new Date().toISOString()
                 }));
-            } catch (e) {}
+            } catch (e) { }
 
             const fallbackBox = document.getElementById('checkout-sandbox-redirect-fallback');
             const fallbackOrderEl = document.getElementById('sandbox-fallback-order-id');
@@ -1373,7 +1373,10 @@ window.pageInits.checkout = function () {
                     (err) => {
                         console.warn('[Checkout Google Auth Error]:', err);
                         if (typeof window.showClientToast === 'function') {
-                            window.showClientToast('Google sign-in is required to place your first order.', 'warning', 'lock');
+                            const msg = (err && err.message && !String(err.message).toLowerCase().includes('cancel'))
+                                ? err.message
+                                : 'Google sign-in is required to place your first order.';
+                            window.showClientToast(msg, 'warning', 'lock');
                         }
                     }
                 );
@@ -1803,7 +1806,7 @@ window.pageInits.checkout = function () {
 };
 
 
-window.switchOrderMode = function(mode) {
+window.switchOrderMode = function (mode) {
     window.activeCheckoutOrderMode = mode;
     window.__currentSandboxAttemptKey = null;
     const isTakeaway = (mode === 'TAKEAWAY');
