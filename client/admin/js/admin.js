@@ -3937,23 +3937,24 @@ function filterOrders() {
         const isAssignedToMe = (da.assigned_to && myId && da.assigned_to === myId) ||
             (myName && assignedRiderName && assignedRiderName.toLowerCase() === myName);
 
-        // Delivery Dispatch badge column
+        // Delivery Dispatch badge column (strictly escaped against stored XSS)
         let dispatchBadgeHtml = '';
+        const escRider = escapeHtml(assignedRiderName);
         if (isDelivered) {
-            const label = (assignedRiderName && assignedRiderName !== 'Rider' && assignedRiderName !== 'Alex' && assignedRiderName !== 'Unassigned' && assignedRiderName !== 'Campus Express') ? `✓ ${assignedRiderName}` : '✓ Delivered';
+            const label = (assignedRiderName && assignedRiderName !== 'Rider' && assignedRiderName !== 'Alex' && assignedRiderName !== 'Unassigned' && assignedRiderName !== 'Campus Express') ? `✓ ${escRider}` : '✓ Delivered';
             dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-300">${label}</span>`;
         } else if (isCancelled) {
             dispatchBadgeHtml = '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500">✕ Closed</span>';
         } else if (isUnassigned) {
             dispatchBadgeHtml = '<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">⚡ Unassigned</span>';
         } else if (isOfferedToMe) {
-            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-purple-100 text-purple-900 border border-purple-300 animate-pulse" title="From ${da.transfer.from_name}">🔄 Offered to You</span>`;
+            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-purple-100 text-purple-900 border border-purple-300 animate-pulse" title="From ${escapeHtml(da.transfer.from_name || '')}">🔄 Offered to You</span>`;
         } else if (isPendingTransfer) {
-            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">⏳ Transfer Pending (${da.transfer.to_name})</span>`;
+            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">⏳ Transfer Pending (${escapeHtml(da.transfer.to_name || '')})</span>`;
         } else if (isAssignedToMe) {
-            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-100 text-[#1a73e8] border border-blue-300">🛵 You (${assignedRiderName !== 'Rider' ? assignedRiderName : 'Assigned'})</span>`;
+            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-100 text-[#1a73e8] border border-blue-300">🛵 You (${assignedRiderName !== 'Rider' ? escRider : 'Assigned'})</span>`;
         } else {
-            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">👤 ${assignedRiderName}</span>`;
+            dispatchBadgeHtml = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">👤 ${escRider}</span>`;
         }
 
         // Action / Dispatch buttons column
@@ -4226,16 +4227,22 @@ async function openOrderDrawer(orderId) {
         if (items.length === 0) {
             itemsList.innerHTML = '<p class="text-xs text-[#5c5f60] p-3 text-center">Campus order items recorded</p>';
         } else {
+            const safeItemImg = (u) => {
+                const s = String(u || '').trim();
+                return /^(https?:\/\/|\/[^/]|data:image\/(?:png|jpeg|jpg|webp);base64,)/i.test(s)
+                    ? escapeHtml(s)
+                    : 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60';
+            };
             itemsList.innerHTML = items.map(item => `
                 <div class="flex justify-between items-center p-2 rounded-lg border border-[#DADCE0] bg-[#f7fafd]">
                     <div class="flex items-center gap-2">
-                        <img src="${item.image_url || item.products?.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'}" class="w-8 h-8 rounded object-cover bg-white shrink-0" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
+                        <img src="${safeItemImg(item.image_url || item.products?.image_url)}" class="w-8 h-8 rounded object-cover bg-white shrink-0" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
                         <div>
-                            <p class="font-semibold text-xs text-[#181c1f]">${item.name || item.products?.name || 'Item'}</p>
-                            <p class="text-[10px] text-[#5c5f60]">Qty: ${item.quantity} × ₹${item.unit_price || item.price || 0}</p>
+                            <p class="font-semibold text-xs text-[#181c1f]">${escapeHtml(item.name || item.products?.name || 'Item')}</p>
+                            <p class="text-[10px] text-[#5c5f60]">Qty: ${Number(item.quantity) || 1} × ₹${Number(item.unit_price || item.price) || 0}</p>
                         </div>
                     </div>
-                    <span class="font-bold text-xs text-[#137333]">₹${(item.quantity || 1) * (item.unit_price || item.price || 0)}</span>
+                    <span class="font-bold text-xs text-[#137333]">₹${(Number(item.quantity) || 1) * (Number(item.unit_price || item.price) || 0)}</span>
                 </div>
             `).join('');
         }
@@ -6609,27 +6616,7 @@ async function initSupabaseRealtime() {
             });
         });
 
-        // Postgres changes for direct database updates
-        adminSupabaseChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, (payload) => {
-            try {
-                if (payload.eventType === 'UPDATE' && payload.new) {
-                    const row = payload.new;
-                    handleAdminRealtimePacket({
-                        type: 'ORDER_STATUS_UPDATE',
-                        orderId: row.id,
-                        status: row.status,
-                        rider_name: row.rider_name || 'Alex'
-                    });
-                } else if (payload.eventType === 'INSERT' && payload.new) {
-                    handleAdminRealtimePacket({
-                        type: 'NEW_ORDER',
-                        order: payload.new
-                    });
-                }
-            } catch (e) {
-                console.warn('[Admin Supabase PG Changes Note]:', e);
-            }
-        });
+        // Authenticated order hydration happens exclusively via Broadcast wakeups + /api/orders/admin/all (zero anon postgres_changes)
 
         adminSupabaseChannel.subscribe((status) => {
             console.log(`[Admin Supabase Realtime] Status: ${status}`);
@@ -6694,29 +6681,44 @@ function handleRealtimeOrderClaimed(data) {
     }
 }
 
-function handleRealtimeTransferRequested(data) {
-    const o = ordersCache.find(x => x.id === data.orderId);
-    if (o) {
+async function handleRealtimeTransferRequested(data) {
+    if (!data || !data.orderId) return;
+    let payload = { ...data };
+    if (!payload.fromName && adminToken) {
+        try {
+            const detRes = await fetchWithTimeout(`/api/orders/admin/detail/${encodeURIComponent(data.orderId)}`, { headers: getAuthHeaders() }, 5000);
+            if (detRes.ok) {
+                const det = await detRes.json();
+                const tr = det?.order?.delivery_assignment?.transfer;
+                if (tr) {
+                    payload = { ...payload, fromId: tr.from_id, fromName: tr.from_name, toId: tr.to_id, toName: tr.to_name, reason: tr.reason };
+                }
+            }
+        } catch (e) { }
+    }
+    const o = ordersCache.find(x => x.id === payload.orderId);
+    if (o && payload.fromName) {
         if (!o.delivery_assignment) o.delivery_assignment = {};
         o.delivery_assignment.transfer = {
-            from_id: data.fromId,
-            from_name: data.fromName,
-            to_id: data.toId,
-            to_name: data.toName,
-            reason: data.reason,
+            from_id: payload.fromId,
+            from_name: payload.fromName,
+            to_id: payload.toId,
+            to_name: payload.toName,
+            reason: payload.reason,
             status: 'PENDING'
         };
     }
-    if (data.toId === currentAdminProfile?.id) {
-        showIncomingTransferAlert(data);
+    if (payload.toId === currentAdminProfile?.id && payload.fromName) {
+        showIncomingTransferAlert(payload);
     }
     filterOrders();
-    if (currentDrawerOrderId === data.orderId) openOrderDrawer(data.orderId);
+    if (currentDrawerOrderId === payload.orderId) openOrderDrawer(payload.orderId);
 }
 
 function handleRealtimeTransferResolved(data) {
+    if (!data || !data.orderId) return;
     const o = ordersCache.find(x => x.id === data.orderId);
-    if (o) {
+    if (o && data.toName) {
         if (data.accepted) {
             o.rider_name = data.toName;
             o.delivery_assignment = {
@@ -6733,10 +6735,13 @@ function handleRealtimeTransferResolved(data) {
         }
     }
     const shortId = (data.orderId || '').replace('order_', '').slice(0, 8).toUpperCase();
-    showToast(`Order #${shortId} transfer ${data.accepted ? 'accepted by ' + data.toName : 'declined'}`, data.accepted ? 'success' : 'warning');
+    const msg = data.toName
+        ? `Order #${shortId} transfer ${data.accepted ? 'accepted by ' + data.toName : 'declined'}`
+        : `Order #${shortId} transfer status updated`;
+    showToast(msg, data.accepted ? 'success' : 'warning');
     filterOrders();
     if (currentDrawerOrderId === data.orderId) openOrderDrawer(data.orderId);
-    if (data.accepted) {
+    if (data.accepted || !data.toName) {
         syncOrdersLive();
     }
     if (activeView === 'delivery' || activeView === 'earnings') {
@@ -6749,6 +6754,8 @@ function handleRealtimeOrderEdited(data) {
     const idx = ordersCache.findIndex(o => o.id === data.orderId);
     if (idx >= 0 && data.order) {
         ordersCache[idx] = { ...ordersCache[idx], ...data.order };
+    } else if (!data.order && typeof syncOrdersLive === 'function') {
+        syncOrdersLive();
     }
     if (currentDrawerOrderId === data.orderId) {
         viewOrderDetails(currentDrawerOrderId);
@@ -6841,7 +6848,9 @@ function handleAdminRealtimePacket(data) {
             showToast(`Store availability updated for ${updatedHostel}: ${data.availability.lock_status || (data.availability.is_locked ? 'LOCKED' : 'AVAILABLE')}`, 'info');
         }
     } else if (data.type === 'USER_BLOCKED') {
-        showToast(`User ${data.userId} blocked (${data.reason})`, 'warning');
+        if (data.userId) {
+            showToast(`User ${data.userId} blocked (${data.reason || 'policy'})`, 'warning');
+        }
         if (activeView === 'customers') loadCustomers();
         if (activeView === 'blacklist') loadBlacklistData();
     } else if (data.type === 'ADVERTISEMENTS_UPDATED') {
@@ -7609,16 +7618,34 @@ function togglePasswordVisibility() {
     }
 }
 
+let pendingMfaChallengeToken = null;
+
+function resetAdminLoginMfaStep() {
+    pendingMfaChallengeToken = null;
+    const mfaGroup = document.getElementById('mfa-code-group');
+    const mfaInput = document.getElementById('login-mfa-code');
+    if (mfaGroup) mfaGroup.classList.add('hidden');
+    if (mfaInput) mfaInput.value = '';
+    const errBox = document.getElementById('login-error');
+    if (errBox) errBox.classList.add('hidden');
+}
+
 async function handleAdminLogin(e) {
     if (e) e.preventDefault();
     const email = (document.getElementById('login-email')?.value || '').trim();
     const password = document.getElementById('login-password')?.value || '';
+    const mfaCode = (document.getElementById('login-mfa-code')?.value || '').trim();
     const rememberMe = document.getElementById('remember-me')?.checked || false;
     const errorBox = document.getElementById('login-error');
     const errorText = document.getElementById('login-error-text');
     const submitBtn = document.getElementById('btn-login-submit');
 
-    if (!email || !password) {
+    if (pendingMfaChallengeToken && !mfaCode) {
+        if (errorText) errorText.textContent = 'Please enter your 6-digit Authenticator 2FA code.';
+        if (errorBox) errorBox.classList.remove('hidden');
+        return;
+    }
+    if (!pendingMfaChallengeToken && (!email || !password)) {
         if (errorText) errorText.textContent = 'Please enter both administrator email and password.';
         if (errorBox) errorBox.classList.remove('hidden');
         return;
@@ -7633,10 +7660,14 @@ async function handleAdminLogin(e) {
     }
 
     try {
-        const res = await fetch('/api/auth/admin-login', {
+        const endpoint = pendingMfaChallengeToken ? '/api/auth/admin-login/mfa' : '/api/auth/admin-login';
+        const reqBody = pendingMfaChallengeToken
+            ? { mfa_token: pendingMfaChallengeToken, code: mfaCode }
+            : { email, password };
+        const res = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, password })
+            body: JSON.stringify(reqBody)
         });
         let data;
         try {
@@ -7645,7 +7676,18 @@ async function handleAdminLogin(e) {
             data = { success: false, error: 'Server error (' + res.status + '). Please try again.' };
         }
 
+        if (data.success && data.mfa_required && data.mfa_token) {
+            pendingMfaChallengeToken = data.mfa_token;
+            const mfaGroup = document.getElementById('mfa-code-group');
+            const mfaInput = document.getElementById('login-mfa-code');
+            if (mfaGroup) mfaGroup.classList.remove('hidden');
+            if (errorBox) errorBox.classList.add('hidden');
+            if (mfaInput) { mfaInput.value = ''; mfaInput.focus(); }
+            return;
+        }
+
         if (data.success && data.token) {
+            resetAdminLoginMfaStep();
             adminToken = data.token;
             localStorage.setItem('lpuquick_admin_token', adminToken);
             sessionStorage.setItem('lpuquick_admin_token', adminToken);
@@ -7670,6 +7712,9 @@ async function handleAdminLogin(e) {
             syncAdminNotificationsFromServer().catch(() => {});
             checkAutoOpenOrderFromUrl();
         } else {
+            if (data.code === 'MFA_TOKEN_EXPIRED') {
+                resetAdminLoginMfaStep();
+            }
             if (errorText) errorText.textContent = data.error || 'Invalid admin credentials';
             if (errorBox) errorBox.classList.remove('hidden');
         }
@@ -7687,8 +7732,122 @@ async function handleAdminLogin(e) {
     }
 }
 
+async function openMfaSettingsModal() {
+    const modal = document.getElementById('modal-admin-mfa');
+    const banner = document.getElementById('mfa-status-banner');
+    const setupSec = document.getElementById('mfa-setup-section');
+    const disableSec = document.getElementById('mfa-disable-section');
+    const qrPanel = document.getElementById('mfa-qr-panel');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    if (qrPanel) qrPanel.classList.add('hidden');
+    if (banner) banner.textContent = 'Checking 2FA status...';
+    try {
+        const res = await fetchWithTimeout('/api/auth/admin-mfa/status', { headers: getAuthHeaders() });
+        const data = await res.json();
+        if (data.success && data.enabled) {
+            if (banner) {
+                banner.className = 'p-3 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-900 font-bold';
+                banner.textContent = `Two-Factor Authentication is ACTIVE (${data.recovery_remaining || 0} backup codes remaining).`;
+            }
+            if (setupSec) setupSec.classList.add('hidden');
+            if (disableSec) disableSec.classList.remove('hidden');
+        } else {
+            if (banner) {
+                banner.className = 'p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 font-bold';
+                banner.textContent = 'Two-Factor Authentication is currently OFF. Enable 2FA to protect your account.';
+            }
+            if (setupSec) setupSec.classList.remove('hidden');
+            if (disableSec) disableSec.classList.add('hidden');
+        }
+    } catch (err) {
+        if (banner) banner.textContent = 'Could not load 2FA status: ' + err.message;
+    }
+}
+
+function closeMfaSettingsModal() {
+    document.getElementById('modal-admin-mfa')?.classList.add('hidden');
+}
+
+async function startAdminMfaSetup() {
+    try {
+        const res = await fetchWithTimeout('/api/auth/admin-mfa/setup', {
+            method: 'POST',
+            headers: getAuthHeaders()
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'Failed to generate 2FA secret.', 'error');
+            return;
+        }
+        const img = document.getElementById('mfa-qr-img');
+        const secretEl = document.getElementById('mfa-manual-secret');
+        const recBox = document.getElementById('mfa-recovery-box');
+        const recList = document.getElementById('mfa-recovery-list');
+        if (img) img.src = data.qr_data_url || '';
+        if (secretEl) secretEl.textContent = data.secret || '';
+        if (recBox && recList && Array.isArray(data.recovery_codes)) {
+            recList.innerHTML = data.recovery_codes.map(c => `<span>${escapeHtml(c)}</span>`).join('');
+            recBox.classList.remove('hidden');
+        }
+        document.getElementById('mfa-qr-panel')?.classList.remove('hidden');
+    } catch (err) {
+        showToast('Error starting 2FA setup: ' + err.message, 'error');
+    }
+}
+
+async function confirmEnableAdminMfa() {
+    const code = (document.getElementById('mfa-confirm-code')?.value || '').trim();
+    if (!code) { showToast('Enter the 6-digit code from your authenticator app.', 'warning'); return; }
+    try {
+        const res = await fetchWithTimeout('/api/auth/admin-mfa/enable', {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ code })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'Invalid verification code.', 'error');
+            return;
+        }
+        showToast('Two-Factor Authentication enabled!', 'success');
+        openMfaSettingsModal();
+    } catch (err) {
+        showToast('Failed to activate 2FA: ' + err.message, 'error');
+    }
+}
+
+async function disableAdminMfa() {
+    const password = document.getElementById('mfa-disable-password')?.value || '';
+    const code = (document.getElementById('mfa-disable-code')?.value || '').trim();
+    if (!password || !code) { showToast('Enter both password and 2FA code.', 'warning'); return; }
+    try {
+        const res = await fetchWithTimeout('/api/auth/admin-mfa/disable', {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ password, code })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'Failed to disable 2FA.', 'error');
+            return;
+        }
+        showToast('Two-Factor Authentication disabled.', 'info');
+        openMfaSettingsModal();
+    } catch (err) {
+        showToast('Failed to disable 2FA: ' + err.message, 'error');
+    }
+}
+
 
 function logoutAdmin() {
+    const currentTok = adminToken || localStorage.getItem('lpuquick_admin_token') || sessionStorage.getItem('lpuquick_admin_token');
+    if (currentTok) {
+        fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${currentTok}`, 'x-admin-token': currentTok }
+        }).catch(() => { });
+    }
     localStorage.removeItem('lpuquick_admin_token');
     sessionStorage.removeItem('lpuquick_admin_token');
     localStorage.removeItem('lpuquick_admin_profile');
@@ -7703,6 +7862,7 @@ function logoutAdmin() {
     if (realtimeWs) {
         try { realtimeWs.close(); } catch (e) { }
     }
+    resetAdminLoginMfaStep();
     showLoginModal();
 }
 

@@ -223,11 +223,18 @@ function auditMiddleware(req, res, next) {
     // 2. All admin route hits (/api/admin/*, /api/products/admin/*, /api/orders/admin/*)
     // 3. Explicit page-view beacons
     const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-    const isAdminRoute = originalUrl.includes('/admin') || originalUrl.includes('/ad-new');
+    const isSensitivePiiRead = method === 'GET' && (
+        originalUrl.includes('/api/orders/admin/') ||
+        originalUrl.includes('/api/admin/users') ||
+        originalUrl.includes('/api/admin/customers') ||
+        originalUrl.includes('/api/admin/backup/export') ||
+        originalUrl.includes('/api/admin/financial/data') ||
+        originalUrl.includes('/api/admin/audit-logs')
+    );
     const isPageView = originalUrl.includes('/audit/page-view');
 
-    // Only audit state-changing mutations and explicit page-view beacons (skip read-only GET polling to keep DB lean & fast)
-    if (!isMutation && !isPageView) {
+    // Audit state-changing mutations, explicit page-view beacons, and sensitive PII/export reads
+    if (!isMutation && !isPageView && !isSensitivePiiRead) {
         return next();
     }
 
@@ -242,12 +249,17 @@ function auditMiddleware(req, res, next) {
         const duration = Date.now() - startTime;
         const statusCode = res.statusCode;
 
-        // Determine administrator identity
-        const adminId = req.admin?.id || (req.body && req.body.email) || 'anonymous';
+        // Only attribute verified req.admin identity (never trust unverified req.body.email as adminId)
+        const adminId = req.admin?.id || 'anonymous';
         const adminName = req.admin?.name || null;
-        const adminEmail = req.admin?.email || (req.body && req.body.email) || null;
+        const adminEmail = req.admin?.email || null;
 
         const details = inferActionDetails(req, method, originalUrl, statusCode, duration);
+        const isDenied = statusCode === 401 || statusCode === 403;
+        const action = isDenied
+            ? `AUTH_DENIED_${details.action}`
+            : (isSensitivePiiRead ? `READ_${originalUrl.split('?')[0].replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').toUpperCase()}` : details.action);
+        const reason = isDenied ? `[DENIED ${statusCode}] ${details.reason}` : details.reason;
 
         const metadata = {
             ip: clientIp,
@@ -257,6 +269,7 @@ function auditMiddleware(req, res, next) {
             duration_ms: duration,
             admin_name: adminName,
             admin_email: adminEmail,
+            attempted_email: (!req.admin && req.body && req.body.email) ? String(req.body.email).trim().toLowerCase() : undefined,
             target_hostel: details.targetHostel || req.body?.hostel_id || req.query?.hostel_id || undefined,
             user_agent: req.headers['user-agent'] || '',
             query: sanitizedQuery && Object.keys(sanitizedQuery).length > 0 ? sanitizedQuery : undefined,
@@ -266,8 +279,8 @@ function auditMiddleware(req, res, next) {
         supabaseDb.audit.logAction({
             adminId,
             targetUserId: req.params?.id || req.body?.userId || req.body?.id || null,
-            action: details.action,
-            reason: details.reason,
+            action,
+            reason,
             metadata
         }).catch(err => {
             console.warn('[Audit Logger Warning]:', err.message);

@@ -6,7 +6,7 @@ const { broadcastOrderPlaced, broadcastInventoryUpdate } = require('../realtime'
 const cache = require('../cache');
 const checkoutSettingsService = require('../services/checkoutSettingsService');
 const orderModeService = require('../services/orderModeService');
-const { resolveRequestActor, isOwnerMatch } = require('../services/customerAuth');
+const { resolveRequestActor, isOwnerMatch, setGuestSessionCookie } = require('../services/customerAuth');
 
 // In-Process Concurrency Mutex for Checkout Idempotency & Duplicate Order Prevention
 const checkoutLocks = new Map();
@@ -158,9 +158,35 @@ async function handlePlaceOrder(req, res) {
             }
         }
 
-        // Seamless Student Account Bridge: If guest or unassigned, auto-resolve user by 10-digit phone
-        if (!userId || userId === 'null' || userId === 'undefined' || userId.startsWith('guest_') || userId === 'anonymous') {
-            userId = `user_phone_${checkPhone}`;
+        // Secure Student Account Binding: Never allow unauthenticated callers to impersonate an existing registered customer's phone account.
+        if (!actor.isCustomer && !actor.isAdmin) {
+            if (typeof supabaseDb?.users?.getByIdentifier === 'function') {
+                try {
+                    const existingPhoneOwner = await supabaseDb.users.getByIdentifier(checkPhone);
+                    const hasProtectedAccount = Boolean(
+                        existingPhoneOwner && (
+                            existingPhoneOwner.role === 'admin' ||
+                            existingPhoneOwner.role === 'owner' ||
+                            !String(existingPhoneOwner.id || '').startsWith('user_phone_') ||
+                            (existingPhoneOwner.password_hash && !['none', ''].includes(existingPhoneOwner.password_hash))
+                        )
+                    );
+                    if (hasProtectedAccount) {
+                        return res.status(401).json({
+                            success: false,
+                            code: 'AUTH_REQUIRED',
+                            error: 'This mobile number is linked to a registered account. Please sign in to place your order.'
+                        });
+                    }
+                } catch (e) { }
+            }
+            const cleanGuest = (actor.guestId && /^guest_[a-zA-Z0-9_-]{4,64}$/.test(actor.guestId))
+                ? actor.guestId
+                : `guest_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
+            userId = cleanGuest;
+            setGuestSessionCookie(res, req, cleanGuest);
+        } else if (!userId || userId === 'null' || userId === 'undefined' || userId.startsWith('guest_') || userId === 'anonymous') {
+            userId = actor.isCustomer ? actor.userId : `guest_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
         }
 
         // Multi-Hostel Candidate Resolution for Availability Guard
@@ -170,13 +196,17 @@ async function handlePlaceOrder(req, res) {
 
         // 1 & 2. HIGH-PERFORMANCE CONCURRENT STORE AVAILABILITY & BLACKLIST VERIFICATION
         try {
-            const [storeStatus, blacklistCheck] = await Promise.all([
+            const [storeStatus, blacklistCheck, phoneBlacklistCheck] = await Promise.all([
                 supabaseDb.availability.getStatus(candidateHostel).catch(() => null),
-                supabaseDb.blacklist.isUserBlacklisted(userId).catch(() => null)
+                supabaseDb.blacklist.isUserBlacklisted(userId).catch(() => null),
+                (checkPhone && userId !== `user_phone_${checkPhone}`)
+                    ? supabaseDb.blacklist.isUserBlacklisted(`user_phone_${checkPhone}`).catch(() => null)
+                    : Promise.resolve(null)
             ]);
+            const effectiveBlacklist = (blacklistCheck && blacklistCheck.isBlacklisted) ? blacklistCheck : phoneBlacklistCheck;
 
-            if (blacklistCheck && blacklistCheck.isBlacklisted) {
-                const reason = blacklistCheck.reason || 'Fake Orders';
+            if (effectiveBlacklist && effectiveBlacklist.isBlacklisted) {
+                const reason = effectiveBlacklist.reason || 'Fake Orders';
                 return res.status(403).json({
                     success: false,
                     error: 'ACCOUNT_BLOCKED',

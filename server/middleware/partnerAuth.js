@@ -2,21 +2,26 @@ const crypto = require('crypto');
 const partnerService = require('../services/partnerService');
 
 function getPartnerSigningSecret() {
-    const candidate = String(
-        process.env.PARTNER_SESSION_SECRET ||
-        process.env.JWT_SECRET ||
-        process.env.SUPABASE_SERVICE_ROLE_KEY ||
-        ''
-    ).trim();
-    return candidate.length >= 16 ? candidate : '';
+    const dedicated = String(process.env.PARTNER_SESSION_SECRET || '').trim();
+    if (dedicated.length >= 16) return dedicated;
+
+    const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+    if (jwtSecret.length >= 16) {
+        return crypto.createHmac('sha256', jwtSecret).update('lpuquick:partner-session-v2').digest('hex');
+    }
+    return '';
 }
 
 function getPartnerCandidateSecrets() {
-    return Array.from(new Set([
-        process.env.PARTNER_SESSION_SECRET,
-        process.env.JWT_SECRET,
-        process.env.SUPABASE_SERVICE_ROLE_KEY
-    ].map(s => String(s || '').trim()).filter(s => s.length >= 16)));
+    const secrets = new Set();
+    const dedicated = String(process.env.PARTNER_SESSION_SECRET || '').trim();
+    if (dedicated.length >= 16) secrets.add(dedicated);
+
+    const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+    if (jwtSecret.length >= 16) {
+        secrets.add(crypto.createHmac('sha256', jwtSecret).update('lpuquick:partner-session-v2').digest('hex'));
+    }
+    return Array.from(secrets);
 }
 
 /**

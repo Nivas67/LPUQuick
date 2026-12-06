@@ -1,7 +1,9 @@
 const crypto = require('crypto');
-const { getSupabaseClient } = require('../supabase');
+const _supabaseMod = require('../supabase');
+const getSupabaseClient = (...args) => _supabaseMod.getSupabaseClient(...args);
 const { verifyAdminToken } = require('../middleware/adminAuth');
 const supabaseDb = require('../db/supabaseDb');
+const tokenRevocationService = require('./tokenRevocationService');
 
 const CUSTOMER_COOKIE_NAME = 'lpuquick_customer_session';
 const GUEST_COOKIE_NAME = 'lpuquick_guest_session';
@@ -9,16 +11,18 @@ const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 
 /**
  * Resolve customer session HMAC signing secret lazily from runtime environment.
- * Never falls back to hardcoded strings.
+ * Strictly isolated from SUPABASE_SERVICE_ROLE_KEY; uses dedicated CUSTOMER_SESSION_SECRET
+ * or a domain-separated HMAC subkey derived from JWT_SECRET.
  */
 function getCustomerSigningSecret() {
-    const secret = String(
-        process.env.CUSTOMER_SESSION_SECRET ||
-        process.env.JWT_SECRET ||
-        process.env.SUPABASE_SERVICE_ROLE_KEY ||
-        ''
-    ).trim();
-    return secret.length >= 16 ? secret : '';
+    const dedicated = String(process.env.CUSTOMER_SESSION_SECRET || '').trim();
+    if (dedicated.length >= 16) return dedicated;
+
+    const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+    if (jwtSecret.length >= 16) {
+        return crypto.createHmac('sha256', jwtSecret).update('lpuquick:customer-session-v2').digest('hex');
+    }
+    return '';
 }
 
 function appendSetCookie(res, cookieStr) {
@@ -66,6 +70,7 @@ function issueCustomerSessionToken(user) {
         role: String(user.role || 'student').trim(),
         email: String(user.email || '').trim().toLowerCase(),
         phone: String(user.phone || '').replace(/\D/g, '').slice(-10),
+        jti: crypto.randomBytes(16).toString('hex'),
         iat: nowSec,
         exp: nowSec + SESSION_TTL_SECONDS
     };
@@ -227,6 +232,16 @@ async function resolveRequestActor(req) {
     for (const candidate of [rawAuthHeader, rawAdminHeader, rawAdminCookie].filter(Boolean)) {
         const adminPayload = verifyAdminToken(candidate);
         if (adminPayload) {
+            if (adminPayload.jti && await tokenRevocationService.isTokenRevoked(adminPayload.jti)) {
+                return {
+                    isAdmin: false,
+                    isCustomer: false,
+                    userId: null,
+                    guestId: null,
+                    role: 'guest',
+                    authMethod: 'admin_revoked'
+                };
+            }
             const { KNOWN_STAFF_FALLBACKS, staffUserCache, resolveAdminRoles } = require('../middleware/adminAuth');
             let adminUser = null;
             let dbLookupSucceeded = false;
@@ -238,9 +253,11 @@ async function resolveRequestActor(req) {
             }
             if (!adminUser && !dbLookupSucceeded) {
                 const cached = staffUserCache?.get(adminPayload.sub);
-                if (cached && (Date.now() - (cached.cachedAt || 0) < 30 * 60 * 1000)) {
+                const hasLiveDb = Boolean(getSupabaseClient());
+                const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+                if (cached && (Date.now() - (cached.cachedAt || 0) < 2 * 60 * 1000)) {
                     adminUser = cached.user;
-                } else if (KNOWN_STAFF_FALLBACKS?.[adminPayload.sub]) {
+                } else if (!isProd && !hasLiveDb && KNOWN_STAFF_FALLBACKS?.[adminPayload.sub]) {
                     adminUser = { ...KNOWN_STAFF_FALLBACKS[adminPayload.sub] };
                 }
             }
@@ -299,6 +316,9 @@ async function resolveRequestActor(req) {
     for (const candidate of [rawCustCookie, rawCustHeader, rawAuthHeader].filter(Boolean)) {
         const custPayload = verifyCustomerToken(candidate);
         if (custPayload) {
+            if (custPayload.jti && await tokenRevocationService.isTokenRevoked(custPayload.jti)) {
+                continue;
+            }
             try {
                 const dbUser = await supabaseDb.users.getById(custPayload.sub);
                 if (dbUser && dbUser.account_status && dbUser.account_status !== 'ACTIVE') {

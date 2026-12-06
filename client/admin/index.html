@@ -3405,7 +3405,13 @@
                         <p class="text-xs text-[#5c5f60]">Assign multi-level operational roles: Store Managers,
                             Inventory Managers, Delivery Riders, and Owners.</p>
                     </div>
-                    <div class="flex items-center gap-2">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <button onclick="openMfaSettingsModal()"
+                            class="px-3 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all active:scale-95"
+                            title="Configure Two-Factor Authentication (Authenticator App)">
+                            <span class="material-symbols-outlined text-base text-emerald-600">verified_user</span>
+                            <span>2FA Security</span>
+                        </button>
                         <button onclick="terminateAllAdminSessions()"
                             class="px-3 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all active:scale-95"
                             title="Force terminate all active administrator sessions across all devices">
@@ -8197,6 +8203,17 @@
                         </div>
                     </div>
 
+                    <!-- Two-Factor Authentication Challenge (Shown when 2FA is active) -->
+                    <div id="mfa-code-group" class="hidden space-y-2 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                        <div class="flex items-center justify-between">
+                            <label class="block font-bold text-emerald-900" for="login-mfa-code">Authenticator 2FA Code</label>
+                            <button type="button" onclick="resetAdminLoginMfaStep()" class="text-[11px] font-semibold text-emerald-700 hover:underline">Back</button>
+                        </div>
+                        <input id="login-mfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter 6-digit code or backup code"
+                            class="block w-full px-3.5 py-2.5 border border-emerald-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 text-xs font-mono tracking-widest text-[#181c1f]" />
+                        <p class="text-[11px] text-emerald-800">Enter the 6-digit code from Google/Microsoft Authenticator or a recovery code.</p>
+                    </div>
+
                     <!-- Error Alert Box -->
                     <div id="login-error"
                         class="hidden p-3 rounded-xl bg-[#ffdad6] text-[#ba1a1a] text-xs font-semibold flex items-center gap-2">
@@ -9769,6 +9786,66 @@
                 </div>
                 <div class="flex items-center gap-1.5 flex-wrap" id="modal-fod-actions-bar">
                     <!-- Dynamic transition buttons -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ================= ADMIN 2FA (TOTP) SECURITY MODAL ================= -->
+    <div id="modal-admin-mfa"
+        class="hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-[#DADCE0] overflow-hidden">
+            <div class="flex items-center justify-between px-5 py-4 border-b border-[#DADCE0] bg-[#f8fafc]">
+                <div class="flex items-center gap-2">
+                    <span class="material-symbols-outlined text-emerald-600">verified_user</span>
+                    <h3 class="text-base font-bold text-[#181c1f]">Two-Factor Authentication (2FA)</h3>
+                </div>
+                <button type="button" onclick="closeMfaSettingsModal()" class="text-[#5c5f60] hover:text-[#181c1f] p-1">
+                    <span class="material-symbols-outlined">close</span>
+                </button>
+            </div>
+            <div class="p-5 space-y-4 text-xs text-[#3c4043]">
+                <div id="mfa-status-banner" class="p-3 rounded-xl border border-[#DADCE0] bg-[#f8fafc] font-semibold">
+                    Checking 2FA status...
+                </div>
+
+                <div id="mfa-setup-section" class="space-y-3">
+                    <button type="button" onclick="startAdminMfaSetup()" id="btn-mfa-start-setup"
+                        class="w-full py-2.5 px-4 rounded-xl bg-[#1a73e8] hover:bg-[#1557b0] text-white font-bold">
+                        Generate Authenticator QR Code
+                    </button>
+                    <div id="mfa-qr-panel" class="hidden space-y-3 pt-2 border-t border-[#DADCE0]">
+                        <p class="font-semibold text-[#181c1f]">1. Scan this QR code in Google/Microsoft Authenticator:</p>
+                        <div class="flex justify-center">
+                            <img id="mfa-qr-img" src="" alt="2FA QR Code" class="w-40 h-40 rounded-xl border border-[#DADCE0] p-1 bg-white" />
+                        </div>
+                        <p class="text-[11px] text-[#5c5f60] break-all">Manual Key: <code id="mfa-manual-secret" class="font-mono font-bold text-[#181c1f]"></code></p>
+                        <div id="mfa-recovery-box" class="hidden p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                            <p class="font-bold text-amber-900 mb-1">Save these backup recovery codes safely (shown once):</p>
+                            <div id="mfa-recovery-list" class="font-mono text-[11px] text-amber-900 grid grid-cols-2 gap-1"></div>
+                        </div>
+                        <p class="font-semibold text-[#181c1f]">2. Enter the 6-digit code to activate:</p>
+                        <div class="flex gap-2">
+                            <input id="mfa-confirm-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456"
+                                class="flex-1 px-3 py-2 border border-[#DADCE0] rounded-xl font-mono text-sm tracking-widest" />
+                            <button type="button" onclick="confirmEnableAdminMfa()"
+                                class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+                                Activate 2FA
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="mfa-disable-section" class="hidden space-y-3 pt-2 border-t border-[#DADCE0]">
+                    <p class="text-[11px] text-[#5c5f60]">Enter your admin password and active 6-digit 2FA code to turn off 2FA.</p>
+                    <input id="mfa-disable-password" type="password" placeholder="Current password"
+                        class="block w-full px-3 py-2 border border-[#DADCE0] rounded-xl text-xs" />
+                    <input id="mfa-disable-code" type="text" inputmode="numeric" placeholder="6-digit code or backup code"
+                        class="block w-full px-3 py-2 border border-[#DADCE0] rounded-xl font-mono text-xs" />
+                    <button type="button" onclick="disableAdminMfa()"
+                        class="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold">
+                        Disable 2FA
+                    </button>
                 </div>
             </div>
         </div>

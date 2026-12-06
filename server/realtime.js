@@ -1,7 +1,25 @@
 const WebSocket = require('ws');
+const crypto = require('crypto');
 const supabaseDb = require('./db/supabaseDb');
 const { getSupabaseClient } = require('./supabase');
 const { resolveRequestActor, isOwnerMatch } = require('./services/customerAuth');
+
+function hashUserId(uid) {
+    if (!uid) return null;
+    return crypto.createHash('sha256').update(String(uid).trim()).digest('hex');
+}
+
+function stripPublicOrderPii(obj) {
+    if (!obj || typeof obj !== 'object') return {};
+    const {
+        customer_name, customer_phone, customer_email, phone, email,
+        delivery_address, address, items, total, subtotal,
+        payment_method, payment_status, refund_amount,
+        riderPhone, adminPhone, adminId, fromId, toId, fromName, toName, reason, notes,
+        user_id, userId, ...safe
+    } = obj;
+    return safe;
+}
 
 function parseWsCookies(cookieHeader) {
     const cookies = {};
@@ -32,7 +50,7 @@ function canWsAdminAccessHostel(admin, hostelId) {
             if (Array.isArray(meta.roles)) roles = [...roles, ...meta.roles];
             if (meta.assigned_hostel_id) assigned.push(meta.assigned_hostel_id);
             if (Array.isArray(meta.assigned_hostels)) assigned.push(...meta.assigned_hostels);
-        } catch (e) {}
+        } catch (e) { }
     }
     if (roles.includes('owner')) return true;
     if (typeof admin.canAccessHostel === 'function') {
@@ -124,10 +142,10 @@ function broadcastToSupabase(event, payload) {
         if (ch) {
             if (typeof ch.httpSend === 'function') {
                 ch.httpSend(event, payload).catch(() => {
-                    return ch.send({ type: 'broadcast', event, payload }).catch(() => {});
+                    return ch.send({ type: 'broadcast', event, payload }).catch(() => { });
                 });
             } else {
-                ch.send({ type: 'broadcast', event, payload }).catch(() => {});
+                ch.send({ type: 'broadcast', event, payload }).catch(() => { });
             }
         }
     } catch (e) {
@@ -245,7 +263,7 @@ function setupRealtime(server) {
                     if (msg.type === 'PING') {
                         ws.send(JSON.stringify({ type: 'PONG', timestamp: new Date().toISOString() }));
                     }
-                } catch (e) {}
+                } catch (e) { }
             });
 
             ws.on('close', () => {
@@ -306,7 +324,7 @@ function setupRealtime(server) {
                             ws.userId = msg.userId;
                         }
                     }
-                } catch (e) {}
+                } catch (e) { }
             });
 
             ws.on('close', () => {
@@ -329,7 +347,7 @@ function setupRealtime(server) {
             let order = null;
 
             if (targetOrderId) {
-                try { order = await supabaseDb.orders.getOrderById(targetOrderId); } catch (e) {}
+                try { order = await supabaseDb.orders.getOrderById(targetOrderId); } catch (e) { }
             }
 
             if (!targetOrderId || !order) {
@@ -376,7 +394,7 @@ function setupRealtime(server) {
                 try {
                     const parsed = JSON.parse(riderDisplayName);
                     riderDisplayName = parsed.name || parsed.assigned_to_name || 'Alex';
-                } catch(e) {}
+                } catch (e) { }
             }
             ws.send(JSON.stringify({
                 type: 'INITIAL_STATE',
@@ -410,7 +428,7 @@ function setupRealtime(server) {
                     return ws.terminate();
                 }
                 ws.isAlive = false;
-                try { ws.ping(); } catch(e) {}
+                try { ws.ping(); } catch (e) { }
             });
         };
 
@@ -474,7 +492,7 @@ async function notifyAdminNewOrder(orderData) {
                     customerEmail = user.email || customerEmail;
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     // If still missing or generic, derive from email or phone
@@ -517,16 +535,28 @@ async function notifyAdminNewOrder(orderData) {
         },
         timestamp: new Date().toISOString()
     };
+    const publicSupabaseSummary = {
+        type: 'NEW_ORDER',
+        order: {
+            id: orderData.id,
+            user_hash: hashUserId(orderData.user_id),
+            hostel_id: resolvedHostel,
+            status: orderData.status || 'Order Placed',
+            created_at: orderData.created_at || new Date().toISOString()
+        },
+        timestamp: nonPiiSummary.timestamp
+    };
 
     broadcastAdminScoped(resolvedHostel, fullAdminPayload);
     broadcastClientUserScoped(orderData.user_id, JSON.stringify(nonPiiSummary));
-    try { broadcastToSupabase('NEW_ORDER', nonPiiSummary); } catch(e) {}
+    try { broadcastToSupabase('NEW_ORDER', publicSupabaseSummary); } catch(e) {}
 }
 
 // Broadcast status update to tracking clients, admin sockets, AND client sockets
 function broadcastStatusUpdate(orderId, newStatus, riderName = 'Alex', extraMeta = {}) {
     const now = new Date();
     const hostelId = extraMeta.hostel_id || extraMeta.hostel || 'BH-13';
+    const safeExtraMeta = stripPublicOrderPii(extraMeta);
 
     // Payload for student tracking clients
     const trackingPayload = JSON.stringify({
@@ -539,7 +569,7 @@ function broadcastStatusUpdate(orderId, newStatus, riderName = 'Alex', extraMeta
         step: getStepNumber(newStatus),
         message: getStatusMessage(newStatus, riderName, hostelId),
         timestamp: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-        ...extraMeta
+        ...safeExtraMeta
     });
 
     const trackingClients = orderTrackingSockets.get(orderId);
@@ -552,6 +582,7 @@ function broadcastStatusUpdate(orderId, newStatus, riderName = 'Alex', extraMeta
         type: 'ORDER_STATUS_UPDATE',
         orderId: orderId,
         order_id: orderId,
+        hostel_id: hostelId,
         status: newStatus,
         rider_name: riderName,
         riderName: riderName,
@@ -561,9 +592,23 @@ function broadcastStatusUpdate(orderId, newStatus, riderName = 'Alex', extraMeta
         ...extraMeta
     });
 
-    chunkedBroadcast(adminSockets, adminPayload);
+    const publicStatusPayload = {
+        type: 'ORDER_STATUS_UPDATE',
+        orderId: orderId,
+        order_id: orderId,
+        hostel_id: hostelId,
+        status: newStatus,
+        rider_name: riderName,
+        riderName: riderName,
+        step: getStepNumber(newStatus),
+        message: getStatusMessage(newStatus, riderName, hostelId),
+        timestamp: now.toISOString(),
+        ...safeExtraMeta
+    };
+
+    broadcastAdminScoped(hostelId, adminPayload);
     chunkedBroadcast(clientSockets, trackingPayload);
-    try { broadcastToSupabase('ORDER_STATUS_UPDATE', JSON.parse(adminPayload)); } catch(e) {}
+    try { broadcastToSupabase('ORDER_STATUS_UPDATE', publicStatusPayload); } catch(e) {}
 }
 
 // Broadcast product/inventory update to all admin sockets AND client sockets
@@ -580,7 +625,7 @@ function broadcastInventoryUpdate(productId, stockLeft, inStock, hostelId = null
 
     chunkedBroadcast(adminSockets, payload);
     chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('INVENTORY_UPDATE', JSON.parse(payload)); } catch(e) {}
+    try { broadcastToSupabase('INVENTORY_UPDATE', JSON.parse(payload)); } catch (e) { }
 }
 
 // Broadcast general catalog modification (name, price, mrp, addition, deletion)
@@ -622,7 +667,7 @@ function broadcastCatalogUpdate(productId, hostelId = null, action = 'update', p
 
     chunkedBroadcast(adminSockets, payload);
     chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('CATALOG_UPDATE', JSON.parse(payload)); } catch(e) {}
+    try { broadcastToSupabase('CATALOG_UPDATE', JSON.parse(payload)); } catch (e) { }
 }
 
 function getStepNumber(status) {
@@ -660,118 +705,177 @@ function broadcastClientLockUpdate(lockState, allHostelLocks = null) {
 
     chunkedBroadcast(clientSockets, payload);
     chunkedBroadcast(adminSockets, payload);
-    try { broadcastToSupabase('CLIENT_LOCK_UPDATE', JSON.parse(payload)); } catch(e) {}
+    try { broadcastToSupabase('CLIENT_LOCK_UPDATE', JSON.parse(payload)); } catch (e) { }
 }
 
-// Broadcast user block signal
+// Broadcast user block signal (NEVER leak raw userId/phone or reason to public channels)
 function broadcastUserBlocked(userId, reason = 'Fake Orders') {
-    const payload = JSON.stringify({
+    const ts = new Date().toISOString();
+    const fullPayload = JSON.stringify({
         type: 'USER_BLOCKED',
         userId,
         reason,
-        timestamp: new Date().toISOString()
+        timestamp: ts
     });
+    const publicPing = {
+        type: 'USER_BLOCKED',
+        user_hash: hashUserId(userId),
+        timestamp: ts
+    };
 
-    chunkedBroadcast(clientSockets, payload);
-    chunkedBroadcast(adminSockets, payload);
-    try { broadcastToSupabase('USER_BLOCKED', JSON.parse(payload)); } catch(e) {}
+    broadcastClientUserScoped(userId, fullPayload);
+    chunkedBroadcast(adminSockets, fullPayload);
+    try { broadcastToSupabase('USER_BLOCKED', publicPing); } catch(e) {}
 }
 
 function broadcastUserUnblocked(userId) {
-    const payload = JSON.stringify({
+    const ts = new Date().toISOString();
+    const fullPayload = JSON.stringify({
         type: 'USER_UNBLOCKED',
         userId,
-        timestamp: new Date().toISOString()
+        timestamp: ts
     });
+    const publicPing = {
+        type: 'USER_UNBLOCKED',
+        user_hash: hashUserId(userId),
+        timestamp: ts
+    };
 
-    chunkedBroadcast(clientSockets, payload);
-    chunkedBroadcast(adminSockets, payload);
-    try { broadcastToSupabase('USER_UNBLOCKED', JSON.parse(payload)); } catch(e) {}
+    broadcastClientUserScoped(userId, fullPayload);
+    chunkedBroadcast(adminSockets, fullPayload);
+    try { broadcastToSupabase('USER_UNBLOCKED', publicPing); } catch(e) {}
 }
 
 // Broadcast when an admin claims/accepts delivery of an order
 function broadcastOrderClaimed(data) {
-    const payload = JSON.stringify({
+    const ts = new Date().toISOString();
+    const hostelId = data.hostel_id || data.hostel || null;
+    const riderPhone = data.adminPhone || data.riderPhone || data.phone || '';
+    const adminPayloadObj = {
         type: 'ORDER_CLAIMED',
         orderId: data.orderId,
         order_id: data.orderId,
+        hostel_id: hostelId,
         adminId: data.adminId,
         adminName: data.adminName,
         rider_name: data.adminName,
         riderName: data.adminName,
-        riderPhone: data.adminPhone || data.riderPhone || data.phone || '7671836211',
-        adminPhone: data.adminPhone || data.riderPhone || data.phone || '7671836211',
-        claimedAt: data.claimedAt || new Date().toISOString(),
-        timestamp: new Date().toISOString()
-    });
+        ...(riderPhone ? { riderPhone, adminPhone: riderPhone } : {}),
+        claimedAt: data.claimedAt || ts,
+        timestamp: ts
+    };
+    const adminPayload = JSON.stringify(adminPayloadObj);
+    const publicClaimSummary = {
+        type: 'ORDER_CLAIMED',
+        orderId: data.orderId,
+        order_id: data.orderId,
+        hostel_id: hostelId,
+        rider_name: data.adminName,
+        riderName: data.adminName,
+        claimedAt: data.claimedAt || ts,
+        timestamp: ts
+    };
+    const publicPayload = JSON.stringify(publicClaimSummary);
 
-    // Broadcast to admin dashboards
-    chunkedBroadcast(adminSockets, payload);
-
-    // Broadcast to student storefront clients (live order status bar)
-    chunkedBroadcast(clientSockets, payload);
-
-    // Broadcast to dedicated order tracking sockets (student tracking page)
+    // Broadcast full details ONLY to hostel-scoped admin dashboards & authorized order tracking sockets
+    broadcastAdminScoped(hostelId, adminPayload);
+    if (data.userId) {
+        broadcastClientUserScoped(data.userId, adminPayload);
+    }
     const trackingClients = orderTrackingSockets.get(data.orderId);
     if (trackingClients) {
-        chunkedBroadcast(trackingClients, payload);
+        chunkedBroadcast(trackingClients, adminPayload);
     }
-    try { broadcastToSupabase('ORDER_CLAIMED', JSON.parse(payload)); } catch(e) {}
+
+    // Storefront public sockets & Supabase broadcast strictly exclude staff IDs and personal phones
+    chunkedBroadcast(clientSockets, publicPayload);
+    try { broadcastToSupabase('ORDER_CLAIMED', publicClaimSummary); } catch(e) {}
 }
 
 // Broadcast when a delivery runner initiates an order transfer request
 function broadcastTransferRequested(data) {
-    const payload = JSON.stringify({
+    const ts = new Date().toISOString();
+    const hostelId = data.hostel_id || null;
+    const fullPayload = JSON.stringify({
         type: 'TRANSFER_REQUESTED',
         orderId: data.orderId,
+        hostel_id: hostelId,
         fromId: data.fromId,
         fromName: data.fromName,
         toId: data.toId,
         toName: data.toName,
         reason: data.reason,
-        timestamp: new Date().toISOString()
+        timestamp: ts
     });
-    chunkedBroadcast(adminSockets, payload);
-    try { broadcastToSupabase('TRANSFER_REQUESTED', JSON.parse(payload)); } catch(e) {}
+    const publicNotice = {
+        type: 'TRANSFER_REQUESTED',
+        orderId: data.orderId,
+        hostel_id: hostelId,
+        toId: data.toId,
+        timestamp: ts
+    };
+    broadcastAdminScoped(hostelId, fullPayload);
+    try { broadcastToSupabase('TRANSFER_REQUESTED', publicNotice); } catch(e) {}
 }
 
 // Broadcast when a transfer is accepted or declined
 function broadcastTransferResolved(data) {
-    const payload = JSON.stringify({
+    const ts = new Date().toISOString();
+    const hostelId = data.hostel_id || null;
+    const fullPayload = JSON.stringify({
         type: 'TRANSFER_RESOLVED',
         orderId: data.orderId,
+        hostel_id: hostelId,
         toId: data.toId,
         toName: data.toName,
         accepted: data.accepted,
-        timestamp: new Date().toISOString()
+        timestamp: ts
     });
-    chunkedBroadcast(adminSockets, payload);
-    try { broadcastToSupabase('TRANSFER_RESOLVED', JSON.parse(payload)); } catch(e) {}
+    const publicNotice = {
+        type: 'TRANSFER_RESOLVED',
+        orderId: data.orderId,
+        hostel_id: hostelId,
+        accepted: Boolean(data.accepted),
+        timestamp: ts
+    };
+    broadcastAdminScoped(hostelId, fullPayload);
+    try { broadcastToSupabase('TRANSFER_RESOLVED', publicNotice); } catch(e) {}
 }
 
-// Broadcast when an order is modified (e.g. unavailable item removed or quantity reduced)
+// Broadcast when an order is modified (NEVER expose order PII over public /ws/client or global Supabase Broadcast)
 function broadcastOrderEdited(orderId, updatedOrder, editData) {
     const now = new Date();
-    const payload = JSON.stringify({
+    const ts = now.toISOString();
+    const orderHostel = updatedOrder?.hostel_id || supabaseDb.orders.extractHostel(updatedOrder?.delivery_address) || 'BH-13';
+    const fullPayload = JSON.stringify({
         type: 'ORDER_EDITED',
         orderId,
         order_id: orderId,
+        hostel_id: orderHostel,
         order: updatedOrder,
         edit: editData,
         message: `Order updated: ${editData?.reason || 'Unavailable items adjusted'}`,
-        timestamp: now.toISOString()
+        timestamp: ts
     });
+    const nonPiiNotice = {
+        type: 'ORDER_EDITED',
+        orderId,
+        order_id: orderId,
+        hostel_id: orderHostel,
+        timestamp: ts
+    };
 
-    // Send to admin dashboard
-    chunkedBroadcast(adminSockets, payload);
+    // Full payload sent strictly to hostel-scoped admin dashboards, authorized tracking sockets, and authenticated order owner
+    broadcastAdminScoped(orderHostel, fullPayload);
 
-    // Send to student tracking sockets
     const trackingClients = orderTrackingSockets.get(orderId);
     if (trackingClients) {
-        chunkedBroadcast(trackingClients, payload);
+        chunkedBroadcast(trackingClients, fullPayload);
     }
-    chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('ORDER_EDITED', JSON.parse(payload)); } catch(e) {}
+    if (updatedOrder?.user_id) {
+        broadcastClientUserScoped(updatedOrder.user_id, fullPayload);
+    }
+    try { broadcastToSupabase('ORDER_EDITED', nonPiiNotice); } catch(e) {}
 }
 
 // Broadcast promotional advertisements & carousel updates to all admins & clients
@@ -787,7 +891,7 @@ function broadcastAdvertisementsUpdate(posters, settings) {
     chunkedBroadcast(adminSockets, payload);
     // Broadcast to connected client storefronts
     chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('ADVERTISEMENTS_UPDATED', JSON.parse(payload)); } catch(e) {}
+    try { broadcastToSupabase('ADVERTISEMENTS_UPDATED', JSON.parse(payload)); } catch (e) { }
 }
 
 // Broadcast when a delivery runner updates their duty availability (Active / Offline)
@@ -802,7 +906,7 @@ function broadcastDutyStatusChanged(data) {
     });
     chunkedBroadcast(adminSockets, payload);
     chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('DUTY_STATUS_CHANGED', JSON.parse(payload)); } catch(e) {}
+    try { broadcastToSupabase('DUTY_STATUS_CHANGED', JSON.parse(payload)); } catch (e) { }
 }
 
 // Broadcast when an admin toggles a hostel storefront active or off
@@ -814,7 +918,7 @@ function broadcastHostelStatusChanged(hostel) {
     });
     chunkedBroadcast(adminSockets, payload);
     chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase('HOSTEL_STATUS_CHANGED', JSON.parse(payload)); } catch(e) {}
+    try { broadcastToSupabase('HOSTEL_STATUS_CHANGED', JSON.parse(payload)); } catch (e) { }
 }
 
 // Broadcast when an order is permanently deleted by owner
@@ -835,7 +939,7 @@ function broadcastOrderDeleted(orderId) {
         chunkedBroadcast(trackingSet, payload);
         orderTrackingSockets.delete(orderId);
     }
-    try { broadcastToSupabase('ORDER_DELETED', JSON.parse(payload)); } catch(e) {}
+    try { broadcastToSupabase('ORDER_DELETED', JSON.parse(payload)); } catch (e) { }
 }
 
 
@@ -853,17 +957,19 @@ function broadcastFoodOrder(data) {
         type: 'food_order_placed',
         order: {
             id: rawOrder.id,
-            user_id: rawOrder.user_id,
             hostel_id: orderHostel,
             status: rawOrder.status,
             food_status: rawOrder.food_status
         },
-        target_cook_id: data.target_cook_id,
         timestamp: new Date().toISOString()
     };
+    const userScopedNotice = {
+        ...publicNonPii,
+        order: { ...publicNonPii.order, user_id: rawOrder.user_id }
+    };
     broadcastAdminScoped(orderHostel, adminPayload);
-    broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(publicNonPii));
-    try { broadcastToSupabase('FOOD_ORDER_PLACED', publicNonPii); } catch(e) {}
+    broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(userScopedNotice));
+    try { broadcastToSupabase('FOOD_ORDER_PLACED', publicNonPii); } catch (e) { }
 }
 
 function broadcastFoodStatus(data) {
@@ -882,34 +988,41 @@ function broadcastFoodStatus(data) {
         type: 'food_order_status_update',
         orderId: data.orderId,
         status: data.status,
-        updatedBy: data.updatedBy,
-        reason: data.reason,
         order: rawOrder.id ? {
             id: rawOrder.id,
-            user_id: rawOrder.user_id,
             hostel_id: orderHostel,
             status: rawOrder.status,
             food_status: rawOrder.food_status
         } : null,
         timestamp: new Date().toISOString()
     };
+    const userScopedNotice = {
+        ...publicNonPii,
+        order: publicNonPii.order ? { ...publicNonPii.order, user_id: rawOrder.user_id } : null
+    };
     broadcastAdminScoped(orderHostel, adminPayload);
     if (rawOrder.user_id) {
-        broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(publicNonPii));
+        broadcastClientUserScoped(rawOrder.user_id, JSON.stringify(userScopedNotice));
     }
-    try { broadcastToSupabase('FOOD_STATUS_UPDATE', publicNonPii); } catch(e) {}
+    try { broadcastToSupabase('FOOD_STATUS_UPDATE', publicNonPii); } catch (e) { }
 }
 
-// Generic broadcast helper (for partner portal & admin events)
+// Generic broadcast helper (strips sensitive fields on public Supabase / client broadcasts)
 function broadcast(event, data = {}) {
-    const payload = JSON.stringify({
+    const ts = new Date().toISOString();
+    const adminPayload = JSON.stringify({
         type: event,
         ...data,
-        timestamp: new Date().toISOString()
+        timestamp: ts
     });
-    chunkedBroadcast(adminSockets, payload);
-    chunkedBroadcast(clientSockets, payload);
-    try { broadcastToSupabase(event, JSON.parse(payload)); } catch(e) {}
+    const safePublicObj = {
+        type: event,
+        ...stripPublicOrderPii(data),
+        timestamp: ts
+    };
+    chunkedBroadcast(adminSockets, adminPayload);
+    chunkedBroadcast(clientSockets, JSON.stringify(safePublicObj));
+    try { broadcastToSupabase(event, safePublicObj); } catch(e) {}
 }
 
 module.exports = {

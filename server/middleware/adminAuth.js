@@ -1,26 +1,35 @@
 const crypto = require('crypto');
 const supabaseDb = require('../db/supabaseDb');
+const tokenRevocationService = require('../services/tokenRevocationService');
+
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 /**
- * Resolve HMAC signing secret lazily so serverless env bindings work seamlessly.
- * Fails closed without any hardcoded secret fallback.
+ * Resolve HMAC signing secret lazily from runtime environment.
+ * Strictly isolated from SUPABASE_SERVICE_ROLE_KEY; uses dedicated ADMIN_SESSION_SECRET
+ * or a domain-separated HMAC subkey derived from JWT_SECRET.
  */
 function getAdminSigningSecret() {
-    const candidate = String(
-        process.env.ADMIN_SESSION_SECRET ||
-        process.env.JWT_SECRET ||
-        process.env.SUPABASE_SERVICE_ROLE_KEY ||
-        ''
-    ).trim();
-    return candidate.length >= 16 ? candidate : '';
+    const dedicated = String(process.env.ADMIN_SESSION_SECRET || '').trim();
+    if (dedicated.length >= 16) return dedicated;
+
+    const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+    if (jwtSecret.length >= 16) {
+        return crypto.createHmac('sha256', jwtSecret).update('lpuquick:admin-session-v2').digest('hex');
+    }
+    return '';
 }
 
 function getAdminCandidateSecrets() {
-    return Array.from(new Set([
-        process.env.ADMIN_SESSION_SECRET,
-        process.env.JWT_SECRET,
-        process.env.SUPABASE_SERVICE_ROLE_KEY
-    ].map(s => String(s || '').trim()).filter(s => s.length >= 16)));
+    const secrets = new Set();
+    const dedicated = String(process.env.ADMIN_SESSION_SECRET || '').trim();
+    if (dedicated.length >= 16) secrets.add(dedicated);
+
+    const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+    if (jwtSecret.length >= 16) {
+        secrets.add(crypto.createHmac('sha256', jwtSecret).update('lpuquick:admin-session-v2').digest('hex'));
+    }
+    return Array.from(secrets);
 }
 
 /**
@@ -93,11 +102,13 @@ function generateAdminToken(adminId, role = 'admin') {
     }
 
     const header = { alg: 'HS256', typ: 'JWT' };
+    const now = Date.now();
     const payload = {
         sub: adminId,
         role: role,
-        iat: Date.now(),
-        exp: Date.now() + (30 * 24 * 60 * 60 * 1000) // 30-day persistent admin session
+        jti: crypto.randomBytes(16).toString('hex'),
+        iat: now,
+        exp: now + ADMIN_SESSION_TTL_MS // 12-hour scoped admin session
     };
 
     const encodedHeader = Buffer.from(JSON.stringify(header)).toString('base64url');
@@ -358,13 +369,21 @@ async function requireAdmin(req, res, next) {
         await syncSessionRevocationEpoch();
     }
 
-    // 2. Cryptographic signature & expiration verification
+    // 2. Cryptographic signature, expiration & per-token revocation verification
     const verified = verifyAdminToken(rawToken);
     if (!verified) {
         return res.status(401).json({
             success: false,
             code: 'INVALID_TOKEN',
             error: 'Invalid or expired administrator token. Access denied.'
+        });
+    }
+
+    if (verified.jti && await tokenRevocationService.isTokenRevoked(verified.jti)) {
+        return res.status(401).json({
+            success: false,
+            code: 'SESSION_REVOKED',
+            error: 'This administrator session has been signed out. Please sign in again.'
         });
     }
 

@@ -85,10 +85,15 @@ async function runTests() {
         const checkInvalid = verifyPassword('WrongPassword!', hashed);
         assert(checkInvalid.isValid === false, 'Bcrypt rejects incorrect password');
 
-        // Test transparent legacy upgrade
+        // Legacy hash_ plaintext prefix must be rejected by default; salted PBKDF2 legacy hashes verify and flag upgrade
         const legacyStored = 'hash_LegacyPass999';
         const legacyCheck = verifyPassword('LegacyPass999', legacyStored);
-        assert(legacyCheck.isValid === true && legacyCheck.needsUpgrade === true, 'Legacy hash detected and flags for upgrade');
+        assert(legacyCheck.isValid === false && legacyCheck.legacyRejected === true, 'Legacy hash_ plaintext prefix must be rejected by default');
+        const crypto = require('crypto');
+        const pbkdfSalt = 'salt1234567890ab';
+        const pbkdfStored = `pbkdf2$${pbkdfSalt}$${crypto.pbkdf2Sync('LegacyPbkdf!9', pbkdfSalt, 100000, 64, 'sha512').toString('hex')}`;
+        const pbkdfCheck = verifyPassword('LegacyPbkdf!9', pbkdfStored);
+        assert(pbkdfCheck.isValid === true && pbkdfCheck.needsUpgrade === true, 'Salted PBKDF2 legacy hash verified and flags for Bcrypt upgrade');
     } catch (err) {
         assert(false, 'Password Hashing', err.message);
     }

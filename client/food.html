@@ -577,7 +577,7 @@
 
             if (!supabaseRtChannel && window.supabase?.createClient) {
                 try {
-                    const cfgRes = await fetch('/api/config');
+                    const cfgRes = await fetch('/api/realtime/config');
                     const cfg = cfgRes.ok ? await cfgRes.json() : {};
                     if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
                         supabaseRtClient = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);

@@ -22,7 +22,7 @@ function isPlatformOwnerToken(tokenString) {
         const entry = staffUserCache.get(verified.sub);
         user = entry?.user || entry || null;
     }
-    if (!user && KNOWN_STAFF_FALLBACKS) {
+    if (!user && process.env.NODE_ENV !== 'production' && !process.env.VERCEL && KNOWN_STAFF_FALLBACKS) {
         user = KNOWN_STAFF_FALLBACKS[verified.sub];
     }
     if (user && (user.role === 'owner' || user.is_owner || user.id === 'nivas_naidu_ad' || user.email === 'nivasnaiduad@lpu-quick.com')) return true;
@@ -144,7 +144,7 @@ async function resolveAdminContextForProducts(req) {
             } else if (parsed.assigned_hostel_id && !assignedHostels.includes(parsed.assigned_hostel_id)) {
                 assignedHostels.push(parsed.assigned_hostel_id);
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     if (user.assigned_hostel_id && !assignedHostels.includes(user.assigned_hostel_id)) {
@@ -156,7 +156,7 @@ async function resolveAdminContextForProducts(req) {
             const hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
             const managed = (hostels || []).filter(h => h.manager_user_id === user.id).map(h => h.id);
             if (managed.length > 0) assignedHostels = managed;
-        } catch (e) {}
+        } catch (e) { }
     }
 
     const normalizedList = Array.from(new Set(assignedHostels.map(h => normalizeHostelCode(h)).filter(Boolean)));
@@ -661,7 +661,7 @@ router.get('/', async (req, res) => {
             let allInventories = {};
             try {
                 allInventories = await supabaseDb.inventory.getAllHostelInventories(forceFresh);
-            } catch (e) {}
+            } catch (e) { }
 
             rawList = rawList.map(p => {
                 if (!p || !p.deleted || p.is_campus_baseline) return p;
@@ -683,7 +683,7 @@ router.get('/', async (req, res) => {
                             const sibs = hostelGroupService.getSiblingHostels(ah).map(s => normalizeHostelCode(s).toUpperCase().replace(/[^A-Z0-9]/g, ''));
                             return prodNorms.some(pn => sibs.includes(pn));
                         });
-                    } catch (e) {}
+                    } catch (e) { }
                 }
 
                 if (!matchedHostel) return p;
@@ -1080,6 +1080,30 @@ router.put('/admin/update/:id', requireAdmin, async (req, res) => {
 
         invalidateAllProductCaches();
         const fresh = await supabaseDb.products.getById(id, targetHostel, true);
+
+        const priceChanged = (
+            (catalogUpdates.price !== undefined && Number(catalogUpdates.price) !== Number(existing.price)) ||
+            (catalogUpdates.mrp !== undefined && Number(catalogUpdates.mrp) !== Number(existing.mrp)) ||
+            (catalogUpdates.cost_price !== undefined && Number(catalogUpdates.cost_price) !== Number(existing.cost_price))
+        );
+        if (priceChanged && supabaseDb.audit && typeof supabaseDb.audit.logAction === 'function') {
+            req._auditLogged = true;
+            supabaseDb.audit.logAction({
+                adminId: req.admin?.id || 'admin',
+                targetUserId: id,
+                action: 'PRODUCT_PRICE_UPDATED',
+                reason: `Updated pricing for "${fresh?.name || existing.name}" (₹${existing.price} -> ₹${fresh?.price ?? catalogUpdates.price ?? existing.price})`,
+                metadata: {
+                    product_id: id,
+                    target_hostel: targetHostel,
+                    old_price: Number(existing.price),
+                    new_price: Number(fresh?.price ?? catalogUpdates.price ?? existing.price),
+                    old_mrp: Number(existing.mrp),
+                    new_mrp: Number(fresh?.mrp ?? catalogUpdates.mrp ?? existing.mrp),
+                    admin_email: req.admin?.email || null
+                }
+            }).catch(() => {});
+        }
 
         if (targetStock !== undefined) {
             const bHostels = (updateData.sync_assigned_hostels && Array.isArray(parsedUpdateHostels) && parsedUpdateHostels.length > 0)

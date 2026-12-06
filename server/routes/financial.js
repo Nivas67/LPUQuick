@@ -8,13 +8,19 @@ const supabaseDb = require('../db/supabaseDb');
 const { verifyPassword } = require('../services/securityService');
 
 function getFinancialSecret() {
-    const candidate = String(
-        process.env.ADMIN_SESSION_SECRET ||
-        process.env.JWT_SECRET ||
-        process.env.SUPABASE_SERVICE_ROLE_KEY ||
-        ''
-    ).trim();
-    return candidate.length >= 16 ? candidate : '';
+    const fin = String(process.env.FINANCIAL_SESSION_SECRET || '').trim();
+    if (fin.length >= 16) return fin;
+
+    const adm = String(process.env.ADMIN_SESSION_SECRET || '').trim();
+    if (adm.length >= 16) {
+        return crypto.createHmac('sha256', adm).update('lpuquick:financial-session-v2').digest('hex');
+    }
+
+    const jwtSecret = String(process.env.JWT_SECRET || '').trim();
+    if (jwtSecret.length >= 16) {
+        return crypto.createHmac('sha256', jwtSecret).update('lpuquick:financial-session-v2').digest('hex');
+    }
+    return '';
 }
 const SESSION_DURATION_MS = 15 * 60 * 1000; // 15 minutes auto-lock timeout
 const MAX_FAILED_ATTEMPTS = 5;
@@ -273,7 +279,7 @@ function verifyFinancialToken(token) {
                                 : await supabaseDb.users.getByIdentifier(req.admin?.email || '');
                             if (ownerUser) {
                                 const passCheck = verifyPassword(admin_password, ownerUser.password_hash);
-                                if (passCheck.isValid || (process.env.ADMIN_PASSWORD && admin_password === process.env.ADMIN_PASSWORD)) {
+                                if (passCheck.isValid) {
                                     isCurrentValid = true;
                                 }
                             }

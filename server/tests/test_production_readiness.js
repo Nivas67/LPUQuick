@@ -466,7 +466,7 @@ async function runTests() {
             body: JSON.stringify({ email: 'alice.fixture@lpu.in', password: 'StrongPassword#2026' })
         });
         assert.strictEqual(signinAliceRes.status, 200);
-        const aliceSessionCookie = parseSetCookie(signinAliceRes.headers.getSetCookie(), 'lpuquick_customer_session').pair;
+        let aliceSessionCookie = parseSetCookie(signinAliceRes.headers.getSetCookie(), 'lpuquick_customer_session').pair;
 
         const anonSessionRes = await fetch(`${baseUrl}/api/auth/session`);
         const anonSessionData = await anonSessionRes.json();
@@ -486,6 +486,22 @@ async function runTests() {
         assert.strictEqual(logoutRes.status, 200);
         const clearedCookie = parseSetCookie(logoutRes.headers.getSetCookie(), 'lpuquick_customer_session');
         assert.ok(clearedCookie && (clearedCookie.raw.includes('Max-Age=0') || clearedCookie.raw.includes('Expires=')), 'Logout must expire cookie');
+
+        // Replaying the revoked session cookie MUST fail server-side after logout
+        const revokedSessionRes = await fetch(`${baseUrl}/api/auth/session`, {
+            headers: { Cookie: aliceSessionCookie }
+        });
+        const revokedSessionData = await revokedSessionRes.json();
+        assert.strictEqual(revokedSessionData.authenticated, false, 'Logged-out customer cookie must be rejected server-side');
+
+        // Re-sign Alice in cleanly for the active cart/checkout tests below
+        const reSigninAliceRes = await fetch(`${baseUrl}/api/auth/signin`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
+            body: JSON.stringify({ email: 'alice.fixture@lpu.in', password: 'StrongPassword#2026' })
+        });
+        assert.strictEqual(reSigninAliceRes.status, 200);
+        aliceSessionCookie = parseSetCookie(reSigninAliceRes.headers.getSetCookie(), 'lpuquick_customer_session').pair;
 
         // Signup Bob for cross-tenant ownership checks
         const signupBobRes = await fetch(`${baseUrl}/api/auth/signup`, {

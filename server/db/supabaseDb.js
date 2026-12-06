@@ -3403,12 +3403,18 @@ const supabaseDb = {
                 await supabase.from('order_items').update({ quantity: upd.quantity }).eq('id', upd.id);
             }
 
-            // 4. Recalculate totals
+            // 4. Recalculate totals while proportionally preserving any original checkout discount
             const newSubtotal = remainingOrderItems.reduce((acc, it) => acc + (it.quantity * it.unit_price), 0);
             const deliveryFee = Number(order.delivery_fee) || 0;
             const platformFee = Number(order.platform_fee) || 0;
             const tax = Number(order.tax) || 0;
-            const newTotal = newSubtotal + deliveryFee + platformFee + tax;
+            const origSubtotal = Number(order.subtotal) || 0;
+            const origTotal = Number(order.total) || 0;
+            const origDiscount = Math.max(0, (origSubtotal + deliveryFee + platformFee + tax) - origTotal);
+            const proportionalDiscount = (origSubtotal > 0 && origDiscount > 0)
+                ? Math.min(newSubtotal, Math.round(origDiscount * (newSubtotal / origSubtotal)))
+                : 0;
+            const newTotal = Math.max(0, (newSubtotal - proportionalDiscount) + deliveryFee + platformFee + tax);
 
             // 5. Structure audit trail into order metadata
             let currentMeta = {};

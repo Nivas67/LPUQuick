@@ -2,9 +2,10 @@ const express = require('express');
 const router = express.Router();
 const { getSupabaseClient } = require('../supabase');
 const requireAdmin = require('../middleware/adminAuth');
+const { requireRole } = require('../middleware/adminAuth');
 
 // GET /api/admin/sync/status
-router.get('/status', requireAdmin, async (req, res) => {
+router.get('/status', requireAdmin, requireRole('owner'), async (req, res) => {
     try {
         const supabase = getSupabaseClient();
         let reachable = false;
@@ -45,7 +46,7 @@ router.get('/status', requireAdmin, async (req, res) => {
 });
 
 // POST /api/admin/sync/trigger
-router.post('/trigger', requireAdmin, async (req, res) => {
+router.post('/trigger', requireAdmin, requireRole('owner'), async (req, res) => {
     res.json({
         success: true,
         message: 'Primary PostgreSQL database is active and authoritative. Zero sync lag.'
@@ -53,12 +54,12 @@ router.post('/trigger', requireAdmin, async (req, res) => {
 });
 
 // GET /api/admin/sync/conflicts
-router.get('/conflicts', requireAdmin, (req, res) => {
+router.get('/conflicts', requireAdmin, requireRole('owner'), (req, res) => {
     res.json({ success: true, count: 0, conflicts: [] });
 });
 
 // GET /api/admin/sync/backups
-router.get('/backups', requireAdmin, (req, res) => {
+router.get('/backups', requireAdmin, requireRole('owner'), (req, res) => {
     res.json({
         success: true,
         provider: 'Supabase Managed Backups',

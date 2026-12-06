@@ -56,8 +56,8 @@ router.post('/login', async (req, res) => {
             });
         }
 
-        // Verify password (verifyPassword returns { isValid, needsUpgrade })
-        const passwordCheck = verifyPassword(password, partner.password_hash);
+        // Verify password strictly using Bcrypt / PBKDF2
+        const passwordCheck = verifyPassword(password, partner.password_hash, { allowLegacyPlaintext: false });
         if (!passwordCheck || passwordCheck.isValid !== true) {
             await recordFailedLoginPersistent(`partner:${cleanEmail}`, clientIp);
             return res.status(401).json({

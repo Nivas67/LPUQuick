@@ -6,6 +6,7 @@ const supabaseDb = require('../db/supabaseDb');
 const _supabaseMod = require('../supabase');
 const getSupabaseClient = (...args) => _supabaseMod.getSupabaseClient(...args);
 const { generateAdminToken, verifyAdminToken, resolveAdminRoles, staffUserCache, KNOWN_STAFF_FALLBACKS } = require('../middleware/adminAuth');
+const requireAdmin = require('../middleware/adminAuth');
 const {
     checkLoginRateLimit,
     recordFailedLogin,
@@ -19,11 +20,15 @@ const {
 const ipBlockService = require('../services/ipBlockService');
 const {
     issueCustomerSessionToken,
+    verifyCustomerToken,
     setCustomerSessionCookie,
     clearCustomerSessionCookie,
     resolveRequestActor,
     isOwnerMatch
 } = require('../services/customerAuth');
+const tokenRevocationService = require('../services/tokenRevocationService');
+const totpService = require('../services/totpService');
+const QRCode = require('qrcode');
 
 function buildCustomerUserPayload(user, { isBlocked = false, blockReason = null, blockedAt = null, picture = '' } = {}) {
     return {
@@ -153,8 +158,8 @@ router.post('/signin', async (req, res) => {
             return res.status(401).json({ error: 'Invalid email or password. Please check and try again.' });
         }
 
-        // Verify password using secure constant-time / bcrypt check
-        const verifyRes = verifyPassword(password, user.password_hash);
+        // Verify password strictly using Bcrypt / salted PBKDF2 (legacy hash_ and plaintext disabled post-incident)
+        const verifyRes = verifyPassword(password, user.password_hash, { allowLegacyPlaintext: false });
         if (!verifyRes.isValid) {
             await recordFailedLoginPersistent(trimmedEmail, clientIp);
             return res.status(401).json({ error: 'Invalid email or password. Please check and try again.' });
@@ -548,8 +553,40 @@ router.get('/session', async (req, res) => {
     }
 });
 
-// POST /api/auth/logout (Clears HttpOnly customer, admin, partner, and sandbox session cookies)
-router.post('/logout', (req, res) => {
+// POST /api/auth/logout (Revokes active admin/customer JWT JTI server-side and clears cookies)
+router.post('/logout', async (req, res) => {
+    try {
+        const candidates = [
+            req.headers['authorization'],
+            req.headers['x-admin-token'],
+            req.headers['x-admin-key'],
+            req.headers['x-customer-token'],
+            req.cookies?.lpuquick_admin_token,
+            req.cookies?.lpuquick_customer_session
+        ].filter(Boolean);
+
+        for (const rawTok of candidates) {
+            const adm = verifyAdminToken(String(rawTok));
+            if (adm && adm.jti) {
+                await tokenRevocationService.revokeToken({
+                    jti: adm.jti,
+                    userId: adm.sub,
+                    tokenType: 'admin',
+                    expMs: adm.exp
+                });
+            }
+            const cust = verifyCustomerToken(String(rawTok));
+            if (cust && cust.jti) {
+                await tokenRevocationService.revokeToken({
+                    jti: cust.jti,
+                    userId: cust.sub,
+                    tokenType: 'customer',
+                    expMs: (Number(cust.exp) || 0) * 1000
+                });
+            }
+        }
+    } catch (e) { }
+
     clearCustomerSessionCookie(res, req);
     try {
         const secure = process.env.NODE_ENV === 'production' || req.secure;
@@ -636,9 +673,116 @@ router.post('/update-address', async (req, res) => {
     }
 });
 
-// POST /api/auth/admin-login (Secure administrator authentication)
+function parseUserDobMeta(user) {
+    if (!user?.dob || typeof user.dob !== 'string' || !user.dob.startsWith('{')) return {};
+    try { return JSON.parse(user.dob); } catch { return {}; }
+}
+
+async function resolveAdminHostelScope(user, isOwner) {
+    let assignedHostelId = null;
+    let assignedHostels = [];
+    if (!isOwner) {
+        let explicitHostels = [];
+        const parsedDob = parseUserDobMeta(user);
+        if (parsedDob.assigned_hostel_id) assignedHostelId = String(parsedDob.assigned_hostel_id).trim().toUpperCase();
+        if (Array.isArray(parsedDob.assigned_hostels)) {
+            explicitHostels = parsedDob.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
+        }
+
+        if (!assignedHostelId && explicitHostels.length > 0) {
+            assignedHostelId = explicitHostels[0];
+        }
+
+        let validHostels = [];
+        if (explicitHostels.length > 0) {
+            validHostels = Array.from(new Set([
+                ...(assignedHostelId ? [assignedHostelId] : []),
+                ...explicitHostels
+            ]));
+            if (!assignedHostelId) assignedHostelId = validHostels[0];
+        } else if (assignedHostelId) {
+            validHostels = [assignedHostelId];
+        } else {
+            try {
+                const hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
+                const managed = (hostels || []).filter(h => h.manager_user_id === user.id).map(h => h.id.toUpperCase());
+                if (managed.length > 0) {
+                    assignedHostelId = managed[0];
+                    validHostels = managed;
+                }
+            } catch (hErr) { }
+        }
+        assignedHostels = validHostels;
+    }
+    return { assignedHostelId, assignedHostels };
+}
+
+async function finalizeAdminLoginResponse(req, res, user, roles, isOwner, extraAuditMeta = {}) {
+    const { assignedHostelId, assignedHostels } = await resolveAdminHostelScope(user, isOwner);
+
+    try {
+        if (supabaseDb.staff && typeof supabaseDb.staff.recordAdminLogin === 'function') {
+            supabaseDb.staff.recordAdminLogin(user.id).catch(() => { });
+        }
+    } catch (rErr) { }
+
+    let token;
+    try {
+        token = generateAdminToken(user.id, 'admin');
+    } catch (secretErr) {
+        return res.status(503).json({
+            success: false,
+            code: 'AUTH_NOT_CONFIGURED',
+            error: 'Administrator session signing secret is not configured.'
+        });
+    }
+
+    try {
+        res.cookie('lpuquick_admin_token', token, {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === 'production' || req.secure,
+            sameSite: 'strict',
+            maxAge: 12 * 60 * 60 * 1000
+        });
+    } catch (cErr) { }
+
+    try {
+        if (supabaseDb.audit && typeof supabaseDb.audit.logAction === 'function') {
+            await supabaseDb.audit.logAction({
+                adminId: user.id,
+                action: extraAuditMeta.action || 'ADMIN_LOGIN',
+                metadata: {
+                    email: user.email,
+                    roles,
+                    assigned_hostel_id: assignedHostelId,
+                    assigned_hostels: assignedHostels,
+                    ...extraAuditMeta,
+                    timestamp: new Date().toISOString()
+                }
+            });
+        }
+    } catch (auditErr) { }
+
+    return res.json({
+        success: true,
+        token,
+        admin: {
+            id: user.id,
+            name: user.name || 'Administrator',
+            email: user.email,
+            role: 'admin',
+            roles,
+            is_owner: isOwner,
+            assigned_hostel_id: assignedHostelId,
+            assigned_hostels: assignedHostels
+        }
+    });
+}
+
+// POST /api/auth/admin-login (Secure administrator authentication — strictly enforces Bcrypt/PBKDF2 & optional TOTP MFA)
 router.post('/admin-login', async (req, res) => {
     const { email, password } = req.body;
+    const suppliedMfaCode = req.body?.mfa_code || req.body?.totp || '';
 
     if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
         return res.status(400).json({ error: 'Administrator email and password are required' });
@@ -659,7 +803,6 @@ router.post('/admin-login', async (req, res) => {
     }
 
     try {
-        // Look up user in database with isolated error guard
         let user = null;
         try {
             user = await supabaseDb.users.getByIdentifier(trimmedEmail);
@@ -667,13 +810,9 @@ router.post('/admin-login', async (req, res) => {
             console.warn('[Admin Login User Lookup Notice]:', dbErr.message);
         }
 
-        // Generic error message: Avoid revealing whether email or password is incorrect
         if (!user || (user.role !== 'admin' && user.role !== 'owner')) {
             const failRes = await recordFailedLoginPersistent(trimmedEmail, clientIp);
             console.warn(`[SECURITY AUDIT] ADMIN_LOGIN_FAILED: User not found or not admin | email: ${trimmedEmail} | ip: ${clientIp} | attempt: ${failRes.attempts}`);
-            if (failRes.attempts >= 3) {
-                console.warn(`[SECURITY AUDIT] SUSPICIOUS_LOGIN_ALERT: ${failRes.attempts} failed login attempts for admin target ${trimmedEmail} from IP ${clientIp}`);
-            }
             return res.status(401).json({
                 success: false,
                 code: 'INVALID_CREDENTIALS',
@@ -681,18 +820,11 @@ router.post('/admin-login', async (req, res) => {
             });
         }
 
-        // Verify password FIRST before checking account_status to prevent disabled account enumeration
-        const verifyRes = verifyPassword(password, user.password_hash);
-        const isOwnerAccount = user.role === 'owner' || user.id === 'nivas_naidu_ad';
-        const isEnvMatch = isOwnerAccount && process.env.ADMIN_PASSWORD && password === process.env.ADMIN_PASSWORD;
-        const isPasswordCorrect = verifyRes.isValid || isEnvMatch;
-
-        if (!isPasswordCorrect) {
+        // Strict verification: ONLY Bcrypt/PBKDF2 permitted for admin portal (no plaintext env backdoor or legacy hash_ fallback)
+        const verifyRes = verifyPassword(password, user.password_hash, { allowLegacyPlaintext: false });
+        if (!verifyRes.isValid) {
             const failRes = await recordFailedLoginPersistent(trimmedEmail, clientIp);
-            console.warn(`[SECURITY AUDIT] ADMIN_LOGIN_FAILED: Incorrect password | email: ${trimmedEmail} | ip: ${clientIp} | attempt: ${failRes.attempts}`);
-            if (failRes.attempts >= 3) {
-                console.warn(`[SECURITY AUDIT] SUSPICIOUS_LOGIN_ALERT: ${failRes.attempts} failed login attempts for admin target ${trimmedEmail} from IP ${clientIp}`);
-            }
+            console.warn(`[SECURITY AUDIT] ADMIN_LOGIN_FAILED: Incorrect or legacy rejected password | email: ${trimmedEmail} | ip: ${clientIp} | attempt: ${failRes.attempts}`);
             return res.status(401).json({
                 success: false,
                 code: 'INVALID_CREDENTIALS',
@@ -708,18 +840,14 @@ router.post('/admin-login', async (req, res) => {
             });
         }
 
-        // Success: Clear failed attempts
         await recordSuccessfulLoginPersistent(trimmedEmail, clientIp);
 
-        // Seamless auto-upgrade of legacy admin password hash to Bcrypt
         if (verifyRes.needsUpgrade) {
             try {
                 const supabase = getSupabaseClient();
                 if (supabase) {
                     const newHash = hashPassword(password);
-                    supabase.from('users').update({ password_hash: newHash }).eq('id', user.id).then(() => {
-                        console.log(`[SECURITY] Auto-upgraded password hash to Bcrypt for admin ${user.email}`);
-                    });
+                    supabase.from('users').update({ password_hash: newHash }).eq('id', user.id).then(() => { });
                 }
             } catch (upErr) { }
         }
@@ -727,107 +855,227 @@ router.post('/admin-login', async (req, res) => {
         const roles = resolveAdminRoles(user);
         const isOwner = roles.includes('owner');
 
-        // Multi-Hostel: Resolve store manager / delivery personnel assigned hostel
-        let assignedHostelId = null;
-        let assignedHostels = [];
-        if (!isOwner) {
-            let explicitHostels = [];
-            if (user.dob && typeof user.dob === 'string' && user.dob.startsWith('{')) {
-                try {
-                    const parsedDob = JSON.parse(user.dob);
-                    if (parsedDob.assigned_hostel_id) assignedHostelId = String(parsedDob.assigned_hostel_id).trim().toUpperCase();
-                    if (Array.isArray(parsedDob.assigned_hostels)) {
-                        explicitHostels = parsedDob.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
-                    }
-                } catch (e) { }
+        // Enforce TOTP MFA challenge when enrolled on this administrator account
+        const dobMeta = parseUserDobMeta(user);
+        if (dobMeta.mfa_enabled && dobMeta.mfa_secret_enc) {
+            const plainSecret = totpService.decryptMfaSecret(dobMeta.mfa_secret_enc);
+            if (!plainSecret) {
+                return res.status(503).json({ success: false, code: 'MFA_UNAVAILABLE', error: '2FA configuration error. Contact platform owner.' });
             }
-
-            if (!assignedHostelId && explicitHostels.length > 0) {
-                assignedHostelId = explicitHostels[0];
-            }
-
-            // Strictly scope store manager to their assigned hostel(s)
-            let validHostels = [];
-            if (explicitHostels.length > 0) {
-                validHostels = Array.from(new Set([
-                    ...(assignedHostelId ? [assignedHostelId] : []),
-                    ...explicitHostels
-                ]));
-                if (!assignedHostelId) {
-                    assignedHostelId = validHostels[0];
-                }
-            } else if (assignedHostelId) {
-                validHostels = [assignedHostelId];
-            } else {
-                try {
-                    const hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
-                    const managed = (hostels || []).filter(h => h.manager_user_id === user.id).map(h => h.id.toUpperCase());
-                    if (managed.length > 0) {
-                        assignedHostelId = managed[0];
-                        validHostels = managed;
-                    }
-                } catch (hErr) { }
-            }
-            assignedHostels = validHostels;
-        }
-
-        // Record admin login in background
-        try {
-            if (supabaseDb.staff && typeof supabaseDb.staff.recordAdminLogin === 'function') {
-                supabaseDb.staff.recordAdminLogin(user.id).catch(() => { });
-            }
-        } catch (rErr) { }
-
-        // Generate cryptographically signed HMAC admin session token
-        let token;
-        try {
-            token = generateAdminToken(user.id, 'admin');
-        } catch (secretErr) {
-            return res.status(503).json({
-                success: false,
-                code: 'AUTH_NOT_CONFIGURED',
-                error: 'Administrator session signing secret is not configured.'
-            });
-        }
-
-        // Set HttpOnly, Secure, SameSite=Strict cookie for enhanced session protection (Req 10)
-        try {
-            res.cookie('lpuquick_admin_token', token, {
-                httpOnly: true,
-                secure: process.env.NODE_ENV === 'production' || req.secure,
-                sameSite: 'strict',
-                maxAge: 7 * 24 * 60 * 60 * 1000
-            });
-        } catch (cErr) { }
-
-        // Audit log administrator login
-        try {
-            if (supabaseDb.audit && typeof supabaseDb.audit.logAction === 'function') {
-                await supabaseDb.audit.logAction({
-                    adminId: user.id,
-                    action: 'ADMIN_LOGIN',
-                    metadata: { email: user.email, roles, assigned_hostel_id: assignedHostelId, assigned_hostels: assignedHostels, timestamp: new Date().toISOString() }
+            if (!suppliedMfaCode) {
+                const mfaToken = totpService.issueMfaChallengeToken(user.id);
+                return res.json({
+                    success: true,
+                    mfa_required: true,
+                    mfa_token: mfaToken,
+                    admin_name: user.name || 'Administrator',
+                    message: 'Enter the 6-digit code from your Authenticator app.'
                 });
             }
-        } catch (auditErr) { }
-
-        res.json({
-            success: true,
-            token,
-            admin: {
-                id: user.id,
-                name: user.name || 'Administrator',
-                email: user.email,
-                role: 'admin',
-                roles,
-                is_owner: isOwner,
-                assigned_hostel_id: assignedHostelId,
-                assigned_hostels: assignedHostels
+            const validTotp = totpService.verifyTotpCode(plainSecret, suppliedMfaCode, 1);
+            if (!validTotp) {
+                await recordFailedLoginPersistent(`mfa:${user.id}`, clientIp);
+                return res.status(401).json({
+                    success: false,
+                    code: 'INVALID_MFA_CODE',
+                    error: 'Invalid 2FA verification code.'
+                });
             }
-        });
+        }
+
+        return finalizeAdminLoginResponse(req, res, user, roles, isOwner);
     } catch (err) {
         console.error('[Admin Login Route Error]:', err);
         res.status(500).json({ success: false, error: 'An error occurred during admin login. Please try again.' });
+    }
+});
+
+// POST /api/auth/admin-login/mfa (Complete 2FA challenge using TOTP or single-use recovery code)
+router.post('/admin-login/mfa', async (req, res) => {
+    const { mfa_token, code } = req.body || {};
+    if (!mfa_token || !code) {
+        return res.status(400).json({ success: false, error: 'MFA challenge token and verification code are required.' });
+    }
+
+    const challenge = totpService.verifyMfaChallengeToken(mfa_token);
+    if (!challenge || !challenge.sub) {
+        return res.status(401).json({ success: false, code: 'MFA_TOKEN_EXPIRED', error: '2FA session expired. Please sign in again.' });
+    }
+
+    const clientIp = (typeof ipBlockService?.extractClientIp === 'function' ? ipBlockService.extractClientIp(req) : null) || req.ip || '127.0.0.1';
+    const rateKey = `mfa:${challenge.sub}`;
+    const rateCheck = await checkLoginRateLimitPersistent(rateKey, clientIp);
+    if (rateCheck.locked) {
+        return res.status(429).json({
+            success: false,
+            code: 'MFA_RATE_LIMITED',
+            error: rateCheck.error,
+            retry_after: rateCheck.remainingSeconds
+        });
+    }
+
+    try {
+        const user = await supabaseDb.users.getUserById(challenge.sub);
+        if (!user || (user.role !== 'admin' && user.role !== 'owner') || user.account_status === 'DISABLED' || user.account_status === 'BLOCKED') {
+            return res.status(401).json({ success: false, code: 'INVALID_SESSION', error: 'Administrator account unavailable.' });
+        }
+
+        const dobMeta = parseUserDobMeta(user);
+        const secret = dobMeta.mfa_enabled && dobMeta.mfa_secret_enc ? totpService.decryptMfaSecret(dobMeta.mfa_secret_enc) : null;
+        if (!secret) {
+            return res.status(400).json({ success: false, error: '2FA is not active on this account.' });
+        }
+
+        let verified = totpService.verifyTotpCode(secret, code, 1);
+        let usedRecoveryIndex = -1;
+        if (!verified && Array.isArray(dobMeta.mfa_recovery_hashes)) {
+            const submittedHash = totpService.hashRecoveryCode(code);
+            usedRecoveryIndex = dobMeta.mfa_recovery_hashes.findIndex(h => h === submittedHash);
+            if (usedRecoveryIndex >= 0) verified = true;
+        }
+
+        if (!verified) {
+            await recordFailedLoginPersistent(rateKey, clientIp);
+            return res.status(401).json({ success: false, code: 'INVALID_MFA_CODE', error: 'Invalid 2FA verification code.' });
+        }
+
+        await recordSuccessfulLoginPersistent(rateKey, clientIp);
+
+        if (usedRecoveryIndex >= 0) {
+            dobMeta.mfa_recovery_hashes.splice(usedRecoveryIndex, 1);
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                await supabase.from('users').update({ dob: JSON.stringify(dobMeta) }).eq('id', user.id);
+            }
+        }
+
+        const roles = resolveAdminRoles(user);
+        return finalizeAdminLoginResponse(req, res, user, roles, roles.includes('owner'), { action: 'ADMIN_MFA_LOGIN', recovery_used: usedRecoveryIndex >= 0 });
+    } catch (err) {
+        return res.status(500).json({ success: false, error: 'Failed to verify 2FA code.' });
+    }
+});
+
+// GET /api/auth/admin-mfa/status
+router.get('/admin-mfa/status', requireAdmin, async (req, res) => {
+    try {
+        const user = await supabaseDb.users.getUserById(req.admin.id);
+        const meta = parseUserDobMeta(user);
+        res.json({
+            success: true,
+            enabled: Boolean(meta.mfa_enabled && meta.mfa_secret_enc),
+            recovery_remaining: Array.isArray(meta.mfa_recovery_hashes) ? meta.mfa_recovery_hashes.length : 0
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, error: 'Failed to load 2FA status.' });
+    }
+});
+
+// POST /api/auth/admin-mfa/setup (Generates pending TOTP secret + QR + backup codes)
+router.post('/admin-mfa/setup', requireAdmin, async (req, res) => {
+    try {
+        const supabase = getSupabaseClient();
+        if (!supabase) return res.status(503).json({ success: false, error: 'Database unavailable.' });
+        const user = await supabaseDb.users.getUserById(req.admin.id);
+        if (!user) return res.status(404).json({ success: false, error: 'Admin user not found.' });
+
+        const secret = totpService.generateTotpSecret();
+        const { rawCodes, hashes } = totpService.generateRecoveryCodes(6);
+        const meta = parseUserDobMeta(user);
+        meta.mfa_pending_secret_enc = totpService.encryptMfaSecret(secret);
+        meta.mfa_pending_recovery_hashes = hashes;
+        await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', user.id);
+
+        const otpauthUri = totpService.buildOtpAuthUri({ secret, email: user.email });
+        const qrDataUrl = await QRCode.toDataURL(otpauthUri);
+
+        res.json({
+            success: true,
+            secret,
+            otpauth_uri: otpauthUri,
+            qr_data_url: qrDataUrl,
+            recovery_codes: rawCodes
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, error: 'Failed to initialize 2FA setup.' });
+    }
+});
+
+// POST /api/auth/admin-mfa/enable (Verifies authenticator TOTP code and activates 2FA)
+router.post('/admin-mfa/enable', requireAdmin, async (req, res) => {
+    try {
+        const { code } = req.body || {};
+        const supabase = getSupabaseClient();
+        if (!supabase) return res.status(503).json({ success: false, error: 'Database unavailable.' });
+        const user = await supabaseDb.users.getUserById(req.admin.id);
+        const meta = parseUserDobMeta(user);
+        const pendingSecret = meta.mfa_pending_secret_enc ? totpService.decryptMfaSecret(meta.mfa_pending_secret_enc) : null;
+        if (!pendingSecret) {
+            return res.status(400).json({ success: false, error: 'Please generate a 2FA QR secret first.' });
+        }
+        if (!totpService.verifyTotpCode(pendingSecret, code, 1)) {
+            return res.status(400).json({ success: false, error: 'Invalid 6-digit authenticator code. Please check your clock and retry.' });
+        }
+
+        meta.mfa_enabled = true;
+        meta.mfa_secret_enc = meta.mfa_pending_secret_enc;
+        meta.mfa_recovery_hashes = Array.isArray(meta.mfa_pending_recovery_hashes) ? meta.mfa_pending_recovery_hashes : [];
+        delete meta.mfa_pending_secret_enc;
+        delete meta.mfa_pending_recovery_hashes;
+        await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', user.id);
+
+        if (supabaseDb.audit?.logAction) {
+            await supabaseDb.audit.logAction({
+                adminId: user.id,
+                action: 'ADMIN_MFA_ENABLED',
+                metadata: { email: user.email, timestamp: new Date().toISOString() }
+            }).catch(() => {});
+        }
+        res.json({ success: true, enabled: true, message: 'Two-factor authentication is now enabled on your account.' });
+    } catch (err) {
+        res.status(500).json({ success: false, error: 'Failed to enable 2FA.' });
+    }
+});
+
+// POST /api/auth/admin-mfa/disable (Requires current password + active TOTP/recovery code)
+router.post('/admin-mfa/disable', requireAdmin, async (req, res) => {
+    try {
+        const { password, code } = req.body || {};
+        const supabase = getSupabaseClient();
+        if (!supabase) return res.status(503).json({ success: false, error: 'Database unavailable.' });
+        const user = await supabaseDb.users.getUserById(req.admin.id);
+        if (!user) return res.status(404).json({ success: false, error: 'Admin user not found.' });
+
+        const passRes = verifyPassword(password, user.password_hash, { allowLegacyPlaintext: false });
+        if (!passRes.isValid) {
+            return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+        }
+
+        const meta = parseUserDobMeta(user);
+        const secret = meta.mfa_secret_enc ? totpService.decryptMfaSecret(meta.mfa_secret_enc) : null;
+        const okTotp = secret && totpService.verifyTotpCode(secret, code, 1);
+        const okRec = !okTotp && Array.isArray(meta.mfa_recovery_hashes) && meta.mfa_recovery_hashes.includes(totpService.hashRecoveryCode(code));
+        if (!okTotp && !okRec) {
+            return res.status(401).json({ success: false, error: 'Valid 2FA code or recovery code is required to disable 2FA.' });
+        }
+
+        delete meta.mfa_enabled;
+        delete meta.mfa_secret_enc;
+        delete meta.mfa_recovery_hashes;
+        delete meta.mfa_pending_secret_enc;
+        delete meta.mfa_pending_recovery_hashes;
+        await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', user.id);
+
+        if (supabaseDb.audit?.logAction) {
+            await supabaseDb.audit.logAction({
+                adminId: user.id,
+                action: 'ADMIN_MFA_DISABLED',
+                metadata: { email: user.email, timestamp: new Date().toISOString() }
+            }).catch(() => {});
+        }
+        res.json({ success: true, enabled: false, message: 'Two-factor authentication disabled.' });
+    } catch (err) {
+        res.status(500).json({ success: false, error: 'Failed to disable 2FA.' });
     }
 });
 

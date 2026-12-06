@@ -217,12 +217,13 @@ function hashPassword(password) {
     return bcrypt.hashSync(password, BCRYPT_ROUNDS);
 }
 
-function verifyPassword(password, storedHash) {
+function verifyPassword(password, storedHash, options = {}) {
+    const allowLegacyPlaintext = Boolean(options && options.allowLegacyPlaintext === true);
     if (!password || !storedHash || typeof storedHash !== 'string') {
         return { isValid: false, needsUpgrade: false };
     }
 
-    if (storedHash === 'google_oauth') {
+    if (storedHash === 'google_oauth' || storedHash === 'GOOGLE_OAUTH_USER_NO_PASS' || storedHash === 'supabase_auth') {
         return { isValid: false, needsUpgrade: false, isGoogleAuth: true };
     }
 
@@ -236,7 +237,7 @@ function verifyPassword(password, storedHash) {
         }
     }
 
-    // 2. PBKDF2 Legacy Hash
+    // 2. PBKDF2 Legacy Hash (cryptographically salted & stretched; auto-upgrades to Bcrypt)
     if (storedHash.startsWith('pbkdf2$')) {
         const parts = storedHash.split('$');
         if (parts.length === 3) {
@@ -252,7 +253,11 @@ function verifyPassword(password, storedHash) {
         }
     }
 
-    // 3. Legacy hash_<password> prefix or plain text fallback
+    // 3. Deprecated hash_<password> / plaintext fallback: rejected by default post-incident hardening
+    if (!allowLegacyPlaintext) {
+        return { isValid: false, needsUpgrade: false, legacyRejected: true };
+    }
+
     let matches = false;
     if (storedHash.startsWith('hash_')) {
         const expected = `hash_${password}`;

@@ -3362,6 +3362,20 @@ let clientSupabaseClient = null;
 let clientSupabaseChannel = null;
 const recentClientProcessedPackets = new Map();
 
+async function matchesCurrentRealtimeUser(dataUserId, dataUserHash) {
+    const myUid = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
+    if (!myUid) return false;
+    if (dataUserId && dataUserId === myUid) return true;
+    if (dataUserHash && typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+        try {
+            const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(myUid).trim()));
+            const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+            return hex === dataUserHash;
+        } catch (e) { }
+    }
+    return false;
+}
+
 function dispatchClientRealtimeEvent(data) {
     if (!data || !data.type) return;
 
@@ -3396,12 +3410,14 @@ function dispatchClientRealtimeEvent(data) {
     }
     // 3. New Order Confirmation
     else if (data.type === 'NEW_ORDER' && data.order) {
-        if (window.CURRENT_USER_ID && data.order.user_id === window.CURRENT_USER_ID) {
-            checkAndConnectGlobalOrderTracking();
-            if (window.location.hash.includes('orders') && typeof window.renderPage === 'function') {
-                window.renderPage();
+        matchesCurrentRealtimeUser(data.order.user_id, data.order.user_hash).then((matched) => {
+            if (matched) {
+                checkAndConnectGlobalOrderTracking();
+                if (window.location.hash.includes('orders') && typeof window.renderPage === 'function') {
+                    window.renderPage();
+                }
             }
-        }
+        });
     }
     // Live Order Deletion Handler
     else if (data.type === 'ORDER_DELETED') {
@@ -3442,27 +3458,39 @@ function dispatchClientRealtimeEvent(data) {
     }
     // 5. Account Blocked Real-Time Notification
     else if (data.type === 'USER_BLOCKED') {
-        const myUid = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
-        if (data.userId && (data.userId === myUid || data.userId === window.CURRENT_USER_ID)) {
-            if (window.api?.clearUserStatusCache) window.api.clearUserStatusCache(myUid || data.userId);
+        matchesCurrentRealtimeUser(data.userId, data.user_hash).then(async (matched) => {
+            if (!matched) return;
+            const myUid = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
+            let reason = data.reason || 'Fake Orders';
+            if (!data.reason && myUid) {
+                try {
+                    const res = await fetch(`/api/auth/check-status/${encodeURIComponent(myUid)}`);
+                    if (res.ok) {
+                        const st = await res.json();
+                        if (st && st.reason) reason = st.reason;
+                    }
+                } catch (e) { }
+            }
+            if (window.api?.clearUserStatusCache) window.api.clearUserStatusCache(myUid);
             window.__isUserBlocked = true;
-            window.__userBlockReason = data.reason || 'Fake Orders';
+            window.__userBlockReason = reason;
             if (typeof updateBlockedUI === 'function') updateBlockedUI(true, window.__userBlockReason);
             window.location.hash = '#/blocked';
-            alert(`⚠️ Account Suspended:\n\nYou are blocked due to ${(data.reason || 'fake orders').toLowerCase()}.\n\nPlease contact Central Campus Operations Hub.`);
-        }
+            alert(`⚠️ Account Suspended:\n\nYou are blocked due to ${String(reason).toLowerCase()}.\n\nPlease contact Central Campus Operations Hub.`);
+        });
     }
     // 6. Account Unblocked Real-Time Notification
     else if (data.type === 'USER_UNBLOCKED') {
-        const myUid = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
-        if (data.userId && (data.userId === myUid || data.userId === window.CURRENT_USER_ID)) {
-            if (window.api?.clearUserStatusCache) window.api.clearUserStatusCache(myUid || data.userId);
+        matchesCurrentRealtimeUser(data.userId, data.user_hash).then((matched) => {
+            if (!matched) return;
+            const myUid = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
+            if (window.api?.clearUserStatusCache) window.api.clearUserStatusCache(myUid);
             window.__isUserBlocked = false;
             window.__userBlockReason = null;
             if (typeof updateBlockedUI === 'function') updateBlockedUI(false);
             window.location.hash = '#/';
             showClientToast('🎉 Your account access has been restored!', 'success', 'bolt');
-        }
+        });
     }
     // 7. Live Promotional Banner Carousel Updates from Admin
     else if (data.type === 'ADVERTISEMENTS_UPDATED') {
@@ -3483,16 +3511,19 @@ function dispatchClientRealtimeEvent(data) {
     }
     // 8. Live Delivery Person Assignment (Order Claimed by Delivery Boy)
     else if (data.type === 'ORDER_CLAIMED') {
-        const riderName = data.adminName || data.rider_name || data.riderName || 'Delivery Rider';
-        const riderPhone = data.adminPhone || data.riderPhone || '7671836211';
         const claimedOrderId = data.orderId || data.order_id;
-        console.log(`[Realtime Delivery Sync] Order ${claimedOrderId} claimed by ${riderName} (${riderPhone})`);
+        if (window.CURRENT_ACTIVE_ORDER_ID && claimedOrderId && claimedOrderId !== window.CURRENT_ACTIVE_ORDER_ID) {
+            return;
+        }
+        const riderName = data.adminName || data.rider_name || data.riderName || 'Delivery Rider';
+        const riderPhone = data.adminPhone || data.riderPhone || '';
+        console.log(`[Realtime Delivery Sync] Order ${claimedOrderId} claimed by ${riderName}`);
 
         // Update rider name display on active tracking card
         const riderNameDisplay = document.getElementById('rider-name-display');
         if (riderNameDisplay) riderNameDisplay.textContent = riderName;
         const riderAvatar = document.getElementById('rider-avatar');
-        if (riderAvatar) riderAvatar.textContent = riderName[0].toUpperCase();
+        if (riderAvatar && riderName) riderAvatar.textContent = riderName[0].toUpperCase();
         const riderCallBtn = document.getElementById('rider-call-btn');
         if (riderCallBtn && riderPhone) riderCallBtn.href = `tel:${riderPhone}`;
 
