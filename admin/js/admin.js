@@ -494,6 +494,18 @@ function isPlatformOwner(profile = currentAdminProfile) {
     );
 }
 
+function normHostelToken(h) {
+    return String(h || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function canonicalAdminHostel(h) {
+    if (!h) return '';
+    const str = String(h).trim().toUpperCase();
+    if (str === 'ALL') return 'ALL';
+    const m = str.match(/^(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i) || str.match(/(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i);
+    return m ? `${m[1].toUpperCase()}-${m[2]}` : str;
+}
+
 function applyAdminRolePermissions(profile) {
     if (!profile) return 'dashboard';
     currentAdminProfile = profile;
@@ -584,7 +596,8 @@ function applyAdminRolePermissions(profile) {
             btn.classList.remove('hidden');
         } else {
             const allowed = req.split(',').map(s => s.trim());
-            const hasAccess = allowed.some(r => roles.includes(r));
+            const canGroceryPerm = (view === 'products' || view === 'inventory') && Boolean(profile.permissions && profile.permissions.can_manage_grocery_inventory);
+            const hasAccess = allowed.some(r => roles.includes(r)) || canGroceryPerm;
             btn.classList.toggle('hidden', !hasAccess);
         }
     });
@@ -2480,9 +2493,9 @@ async function adjustStock(productId, delta) {
     const newStock = Math.max(0, prevStock + Number(delta));
 
     const hostelId = (typeof getActiveAdminHostelFilter === 'function')
-        ? (getActiveAdminHostelFilter('inventory') || getActiveAdminHostelFilter('products'))
+        ? getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products')
         : null;
-    const targetHostel = (hostelId && hostelId !== 'ALL') ? hostelId : ((p && (p.hostel_id || p.origin_hostel)) || 'BH-13');
+    const targetHostel = (hostelId && hostelId !== 'ALL') ? canonicalAdminHostel(hostelId) : ((p && (p.hostel_id || p.origin_hostel)) || 'BH-13');
 
     await executeStockMutation({
         productId,
@@ -4947,16 +4960,16 @@ function toggleFoodProductHostelGroup(mode) {
 window.toggleFoodProductHostelGroup = toggleFoodProductHostelGroup;
 
 function populateFoodHostelsCheckboxes(selectedHostels = [], allowedHostels = null, isOwner = true) {
-    const cleanSelected = new Set((selectedHostels || []).map(h => String(h).trim().toUpperCase()));
+    const cleanSelected = new Set((selectedHostels || []).map(h => normHostelToken(h)).filter(Boolean));
     const cleanAllowed = Array.isArray(allowedHostels) && allowedHostels.length > 0
-        ? new Set(allowedHostels.map(h => String(h).trim().toUpperCase()))
+        ? new Set(allowedHostels.map(h => normHostelToken(h)).filter(Boolean))
         : null;
     document.querySelectorAll('.food-product-hostel-cb').forEach(cb => {
-        const valUpper = String(cb.value).trim().toUpperCase();
-        const permitted = isOwner || !cleanAllowed || cleanAllowed.has(valUpper);
+        const valNorm = normHostelToken(cb.value);
+        const permitted = isOwner || !cleanAllowed || cleanAllowed.has(valNorm);
         cb.disabled = !permitted;
         cb.parentElement?.classList.toggle('opacity-50', !permitted);
-        cb.checked = permitted && cleanSelected.has(valUpper);
+        cb.checked = permitted && cleanSelected.has(valNorm);
     });
 }
 
@@ -5033,7 +5046,16 @@ function openProductModal(product = null) {
         document.getElementById('modal-product-title').textContent = 'Edit Product';
         document.getElementById('form-product-id').value = product.id;
         document.getElementById('form-product-name').value = product.name;
-        document.getElementById('form-product-category').value = product.category;
+        const catSelect = document.getElementById('form-product-category');
+        if (catSelect && product.category) {
+            if (!Array.from(catSelect.options).some(o => o.value === product.category)) {
+                const extraOpt = document.createElement('option');
+                extraOpt.value = product.category;
+                extraOpt.textContent = product.category;
+                catSelect.appendChild(extraOpt);
+            }
+            catSelect.value = product.category;
+        }
         populateSubcategoriesForCategory(product.category || 'Snacks & Beverages', product.subcategory || '');
         const costInput = document.getElementById('form-product-cost');
         if (costInput) {
@@ -5103,23 +5125,27 @@ function openProductModal(product = null) {
     // Set and lock hostel selector based on product/role
     const hostelSelect = document.getElementById('form-product-hostel');
     if (hostelSelect) {
+        const myHostels = (currentAdminProfile?.assigned_hostels && currentAdminProfile.assigned_hostels.length > 0)
+            ? currentAdminProfile.assigned_hostels.map(canonicalAdminHostel)
+            : (currentAdminProfile?.assigned_hostel_id ? [canonicalAdminHostel(currentAdminProfile.assigned_hostel_id)] : []);
+        const myHostelsNorm = new Set(myHostels.map(normHostelToken).filter(Boolean));
+
         if (product) {
-            hostelSelect.value = product.hostel_id || 'BH-13';
+            hostelSelect.value = canonicalAdminHostel(product.hostel_id || 'BH-13');
         } else {
             const activeFilter = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('products') : null;
-            hostelSelect.value = (currentAdminProfile && currentAdminProfile.assigned_hostel_id)
-                || (activeFilter && activeFilter !== 'ALL' ? activeFilter : 'BH-13');
+            const preferred = (activeFilter && activeFilter !== 'ALL')
+                ? activeFilter
+                : (myHostels[0] || 'BH-13');
+            hostelSelect.value = canonicalAdminHostel(preferred);
         }
-        const myHostels = (currentAdminProfile?.assigned_hostels && currentAdminProfile.assigned_hostels.length > 0)
-            ? currentAdminProfile.assigned_hostels
-            : (currentAdminProfile?.assigned_hostel_id ? [currentAdminProfile.assigned_hostel_id] : []);
 
         if (!isOwner && myHostels.length === 1) {
             hostelSelect.value = myHostels[0];
             hostelSelect.disabled = true;
         } else if (!isOwner && myHostels.length > 1) {
             Array.from(hostelSelect.options).forEach(opt => {
-                if (opt.value && !myHostels.includes(opt.value)) {
+                if (opt.value && !myHostelsNorm.has(normHostelToken(opt.value))) {
                     opt.disabled = true;
                     opt.style.display = 'none';
                 } else {
@@ -5127,11 +5153,15 @@ function openProductModal(product = null) {
                     opt.style.display = '';
                 }
             });
-            if (!myHostels.includes(hostelSelect.value)) {
+            if (!myHostelsNorm.has(normHostelToken(hostelSelect.value))) {
                 hostelSelect.value = myHostels[0];
             }
             hostelSelect.disabled = false;
         } else {
+            Array.from(hostelSelect.options).forEach(opt => {
+                opt.disabled = false;
+                opt.style.display = '';
+            });
             hostelSelect.disabled = false;
         }
     }
@@ -5265,12 +5295,13 @@ async function handleProductSubmit(e) {
 
         const isOwner = isPlatformOwner();
         const myHostels = (currentAdminProfile?.assigned_hostels && currentAdminProfile.assigned_hostels.length > 0)
-            ? currentAdminProfile.assigned_hostels
-            : (currentAdminProfile?.assigned_hostel_id ? [currentAdminProfile.assigned_hostel_id] : []);
+            ? currentAdminProfile.assigned_hostels.map(canonicalAdminHostel)
+            : (currentAdminProfile?.assigned_hostel_id ? [canonicalAdminHostel(currentAdminProfile.assigned_hostel_id)] : []);
+        const myHostelsNorm = new Set(myHostels.map(normHostelToken).filter(Boolean));
         const hostelSelect = document.getElementById('form-product-hostel');
-        const hostelVal = (hostelSelect?.value && (!currentAdminProfile || isOwner || myHostels.includes(hostelSelect.value)))
-            ? hostelSelect.value
-            : (currentAdminProfile?.assigned_hostel_id || 'BH-13');
+        const hostelVal = (hostelSelect?.value && (!currentAdminProfile || isOwner || myHostelsNorm.has(normHostelToken(hostelSelect.value))))
+            ? canonicalAdminHostel(hostelSelect.value)
+            : (myHostels[0] || 'BH-13');
 
         const currentName = document.getElementById('form-product-name').value.trim();
         const currentCategory = document.getElementById('form-product-category').value;
@@ -5299,8 +5330,8 @@ async function handleProductSubmit(e) {
 
         const effectiveStock = availMode === 'out_of_stock' ? 0 : stockVal;
         const effectiveInStock = availMode === 'out_of_stock' ? false : (effectiveStock > 0);
-        const primaryHostelVal = (checkedFoodHostels.length > 0 && (isOwner || myHostels.includes(checkedFoodHostels[0])))
-            ? checkedFoodHostels[0]
+        const primaryHostelVal = (checkedFoodHostels.length > 0 && (isOwner || myHostelsNorm.has(normHostelToken(checkedFoodHostels[0]))))
+            ? canonicalAdminHostel(checkedFoodHostels[0])
             : hostelVal;
 
         let payload;
@@ -8571,8 +8602,8 @@ let activeAdminHostelFilter = {
 function getActiveAdminHostelFilter(view = 'products') {
     const isOwner = isPlatformOwner(currentAdminProfile);
     const assignedHostels = (currentAdminProfile?.assigned_hostels && currentAdminProfile.assigned_hostels.length > 0)
-        ? currentAdminProfile.assigned_hostels
-        : (currentAdminProfile?.assigned_hostel_id ? [currentAdminProfile.assigned_hostel_id] : []);
+        ? currentAdminProfile.assigned_hostels.map(canonicalAdminHostel)
+        : (currentAdminProfile?.assigned_hostel_id ? [canonicalAdminHostel(currentAdminProfile.assigned_hostel_id)] : []);
 
     if (!isOwner && assignedHostels.length === 1) {
         return assignedHostels[0];
@@ -8581,9 +8612,11 @@ function getActiveAdminHostelFilter(view = 'products') {
     const val = activeAdminHostelFilter[view] || 'ALL';
     if (val && val !== 'ALL') {
         if (!isOwner && assignedHostels.length > 1) {
-            return assignedHostels.includes(val) ? val : 'ALL';
+            const valNorm = normHostelToken(val);
+            const matched = assignedHostels.find(h => normHostelToken(h) === valNorm);
+            return matched || 'ALL';
         }
-        return val;
+        return canonicalAdminHostel(val);
     }
     return 'ALL';
 }

@@ -522,7 +522,7 @@ router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook'
                 ? foodOrderService.normalizeHostelId(req.query.hostel_id)
                 : null;
 
-                let targetHostel = reqHostel || (isOwner ? 'BH-13' : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || null));
+                let targetHostel = reqHostel || (isOwner ? 'ALL' : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || null));
                 if (!isOwner && (!targetHostel || !req.admin.canAccessHostel || !req.admin.canAccessHostel(targetHostel))) {
                     return res.status(403).json({
                         success: false,

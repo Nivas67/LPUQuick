@@ -58,10 +58,110 @@ function isOwnerAdminUser(adminUser) {
         (
             adminUser.is_owner ||
             adminUser.id === 'nivas_naidu_ad' ||
+            adminUser.sub === 'nivas_naidu_ad' ||
             adminUser.role === 'owner' ||
             (Array.isArray(adminUser.roles) && adminUser.roles.includes('owner'))
         )
     );
+}
+
+function extractAdminTokenFromReq(req) {
+    const h = req?.headers?.['x-admin-token'] || req?.headers?.['authorization'] || req?.headers?.['x-admin-key'] || '';
+    let tok = typeof h === 'string' ? h.trim() : '';
+    if (!tok && req?.cookies?.lpuquick_admin_token) {
+        tok = String(req.cookies.lpuquick_admin_token).trim();
+    } else if (!tok && req?.headers?.cookie) {
+        for (const part of String(req.headers.cookie).split(';')) {
+            const idx = part.indexOf('=');
+            if (idx === -1) continue;
+            if (part.slice(0, idx).trim() === 'lpuquick_admin_token') {
+                tok = decodeURIComponent(part.slice(idx + 1).trim());
+                break;
+            }
+        }
+    }
+    if (tok.startsWith('Bearer ')) tok = tok.slice(7).trim();
+    return tok;
+}
+
+async function resolveAdminContextForProducts(req) {
+    const cleanToken = extractAdminTokenFromReq(req);
+    if (!cleanToken) return null;
+    const verified = verifyAdminToken(cleanToken);
+    if (!verified || !verified.sub) return null;
+
+    let user = null;
+    let dbLookupSucceeded = false;
+    try {
+        user = await supabaseDb.users.getUserById(verified.sub);
+        dbLookupSucceeded = true;
+        if (user && (user.role === 'admin' || user.role === 'owner')) {
+            if (staffUserCache) staffUserCache.set(user.id, { user, cachedAt: Date.now() });
+        } else if (staffUserCache) {
+            staffUserCache.delete(verified.sub);
+        }
+    } catch (e) {
+        dbLookupSucceeded = false;
+    }
+
+    if (!user && !dbLookupSucceeded) {
+        const cached = staffUserCache && staffUserCache.get(verified.sub);
+        const { getSupabaseClient: getSb } = require('../supabase');
+        const hasLiveDb = Boolean(getSb());
+        const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+        if (cached && (Date.now() - (cached.cachedAt || 0) < 2 * 60 * 1000)) {
+            user = cached.user;
+        } else if (!isProd && !hasLiveDb && KNOWN_STAFF_FALLBACKS && KNOWN_STAFF_FALLBACKS[verified.sub]) {
+            user = { ...KNOWN_STAFF_FALLBACKS[verified.sub] };
+        }
+    }
+
+    if (!user || (user.account_status && user.account_status !== 'ACTIVE') || (user.role !== 'admin' && user.role !== 'owner')) {
+        return null;
+    }
+
+    const roles = resolveAdminRoles ? resolveAdminRoles(user) : [user.role || 'admin'];
+    const isOwner = Boolean(
+        user.is_owner ||
+        roles.includes('owner') ||
+        user.role === 'owner' ||
+        user.id === 'nivas_naidu_ad'
+    );
+
+    if (isOwner) {
+        return { user: { ...user, roles, is_owner: true }, sub: user.id, isOwner: true, assignedHostels: [], normSet: new Set() };
+    }
+
+    let assignedHostels = (user.assigned_hostels && Array.isArray(user.assigned_hostels) && user.assigned_hostels.length > 0)
+        ? [...user.assigned_hostels]
+        : (user.assigned_hostel_id ? [user.assigned_hostel_id] : []);
+
+    if (user.dob && typeof user.dob === 'string' && user.dob.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(user.dob);
+            if (Array.isArray(parsed.assigned_hostels) && parsed.assigned_hostels.length > 0) {
+                assignedHostels = [...parsed.assigned_hostels];
+            } else if (parsed.assigned_hostel_id && !assignedHostels.includes(parsed.assigned_hostel_id)) {
+                assignedHostels.push(parsed.assigned_hostel_id);
+            }
+        } catch (e) {}
+    }
+
+    if (user.assigned_hostel_id && !assignedHostels.includes(user.assigned_hostel_id)) {
+        assignedHostels.unshift(user.assigned_hostel_id);
+    }
+
+    if (assignedHostels.length === 0 && supabaseDb.hostels && typeof supabaseDb.hostels.getAll === 'function') {
+        try {
+            const hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
+            const managed = (hostels || []).filter(h => h.manager_user_id === user.id).map(h => h.id);
+            if (managed.length > 0) assignedHostels = managed;
+        } catch (e) {}
+    }
+
+    const normalizedList = Array.from(new Set(assignedHostels.map(h => normalizeHostelCode(h)).filter(Boolean)));
+    const normSet = new Set(normalizedList.map(h => h.toUpperCase().replace(/[^A-Z0-9]/g, '')));
+    return { user: { ...user, roles, is_owner: false, assigned_hostels: normalizedList }, sub: user.id, isOwner: false, assignedHostels: normalizedList, normSet };
 }
 
 async function resolveAssignedHostelsForAdmin(verifiedAdmin) {
@@ -362,15 +462,13 @@ router.get('/:id', async (req, res) => {
         const hostelId = req.query.hostel_id || req.query.hostel;
         const cleanHostel = (hostelId && hostelId !== 'all' && hostelId !== 'ALL') ? normalizeHostelCode(hostelId) : null;
 
-        const authHeader = req.headers['x-admin-token'] || req.headers.authorization || '';
-        const adminTokenStr = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
-        const verifiedAdmin = adminTokenStr ? verifyAdminToken(adminTokenStr) : null;
-        const isOwner = isPlatformOwnerToken(authHeader) || isOwnerAdminUser(verifiedAdmin);
-        const isAdmin = Boolean(verifiedAdmin) || isAdminToken(authHeader);
+        const adminCtx = await resolveAdminContextForProducts(req);
+        const isOwner = Boolean(adminCtx && adminCtx.isOwner);
+        const isAdmin = Boolean(adminCtx);
 
         // Enforce hostel read isolation for authenticated non-owner admins
-        if (verifiedAdmin && !isOwner) {
-            const { normSet } = await resolveAssignedHostelsForAdmin(verifiedAdmin);
+        if (adminCtx && !isOwner) {
+            const { normSet } = adminCtx;
             if (cleanHostel) {
                 const normReq = cleanHostel.toUpperCase().replace(/[^A-Z0-9]/g, '');
                 if (!normSet.has(normReq)) {
@@ -409,16 +507,20 @@ router.get('/:id', async (req, res) => {
             return res.status(404).json({ error: 'Product not found' });
         }
 
-        if (verifiedAdmin && !isOwner && !details.is_campus_baseline) {
-            const { normSet } = await resolveAssignedHostelsForAdmin(verifiedAdmin);
+        if (adminCtx && !isOwner && !details.is_campus_baseline) {
+            const { normSet } = adminCtx;
             const originNorm = normalizeHostelCode(details.origin_hostel || 'BH-13').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const assignedProdNorms = Array.isArray(details.assigned_hostels)
+                ? details.assigned_hostels.map(h => normalizeHostelCode(h).toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                : [];
+            const matchesAssignedArr = assignedProdNorms.some(ah => normSet.has(ah));
             const checkHostel = cleanHostel || Array.from(normSet)[0] || '';
             let isSibling = false;
             try {
                 const hostelGroupService = require('../services/hostelGroupService');
                 isSibling = checkHostel ? hostelGroupService.getSiblingHostels(checkHostel).some(s => normalizeHostelCode(s).replace(/[^A-Z0-9]/g, '') === originNorm) : false;
             } catch (e) {}
-            if (!normSet.has(originNorm) && !isSibling) {
+            if (!normSet.has(originNorm) && !matchesAssignedArr && !isSibling) {
                 return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: This product belongs to another hostel store.' });
             }
         }
@@ -446,23 +548,20 @@ router.get('/:id', async (req, res) => {
 // Do not serve static fallback catalog data; live catalog must come strictly from original Supabase DB
 router.get('/', async (req, res) => {
     try {
-        const adminToken = req.headers['x-admin-token'] || (req.headers.authorization && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.slice(7) : null);
-        const verifiedAdmin = adminToken ? verifyAdminToken(adminToken) : null;
-        const isAdmin = Boolean(verifiedAdmin);
+        const adminCtx = await resolveAdminContextForProducts(req);
+        const isAdmin = Boolean(adminCtx);
+        const isOwnerAdmin = Boolean(adminCtx && adminCtx.isOwner);
 
         let hostelId = req.query.hostel_id || req.query.hostel || '';
         let isNonOwnerAdmin = false;
         let nonOwnerNormSet = null;
         let nonOwnerAssignedList = [];
-        
-        const isOwnerAdmin = isOwnerAdminUser(verifiedAdmin);
 
-        // If an authenticated admin has assigned hostel(s) (Store Manager / Staff), strictly scope to their assigned hostel(s)
-        if (verifiedAdmin && !isOwnerAdmin) {
+        // If an authenticated non-owner admin has assigned hostel(s) (Store Manager / Inventory Staff), strictly scope to their assigned hostel(s)
+        if (adminCtx && !isOwnerAdmin) {
             isNonOwnerAdmin = true;
-            const resolved = await resolveAssignedHostelsForAdmin(verifiedAdmin);
-            nonOwnerAssignedList = resolved.assignedHostels;
-            nonOwnerNormSet = resolved.normSet;
+            nonOwnerAssignedList = adminCtx.assignedHostels;
+            nonOwnerNormSet = adminCtx.normSet;
 
             const reqHostel = (req.query.hostel_id || req.query.hostel || '').trim().toUpperCase();
             if (reqHostel && reqHostel !== 'ALL' && reqHostel !== 'all') {
@@ -473,8 +572,7 @@ router.get('/', async (req, res) => {
                 }
                 hostelId = normHostel;
             } else if (nonOwnerAssignedList.length >= 1) {
-                // Scope baseline stock strictly to the manager's primary assigned hostel rather than leaking BH-13 stock
-                hostelId = reqHostel === 'ALL' && nonOwnerAssignedList.length > 1
+                hostelId = (reqHostel === 'ALL' && nonOwnerAssignedList.length > 1)
                     ? 'ALL'
                     : nonOwnerAssignedList[0];
             } else {
@@ -502,7 +600,7 @@ router.get('/', async (req, res) => {
             : hostelId;
 
         const cacheKey = isNonOwnerAdmin
-            ? `products:list:user_${verifiedAdmin.sub}:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`
+            ? `products:list:user_${adminCtx.sub}:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`
             : `products:list:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`;
 
         if (forceFresh) {
@@ -543,13 +641,64 @@ router.get('/', async (req, res) => {
             });
         }
 
-        const rawList = payload.products;
-        
+        let rawList = payload.products;
+
+        // Multi-hostel assigned manager viewing "All My Assigned Hostels" (ALL):
+        // Restore custom/hostel-specific products created in their OTHER assigned hostels (beyond primary nonOwnerAssignedList[0])
+        if (isNonOwnerAdmin && hostelId === 'ALL' && nonOwnerAssignedList.length > 1 && supabaseDb.inventory && typeof supabaseDb.inventory.getAllHostelInventories === 'function') {
+            let allInventories = {};
+            try {
+                allInventories = await supabaseDb.inventory.getAllHostelInventories(forceFresh);
+            } catch (e) {}
+
+            rawList = rawList.map(p => {
+                if (!p || !p.deleted || p.is_campus_baseline) return p;
+
+                const prodAssigned = Array.isArray(p.assigned_hostels) && p.assigned_hostels.length > 0
+                    ? p.assigned_hostels.map(h => normalizeHostelCode(h))
+                    : [normalizeHostelCode(p.origin_hostel || p.hostel_id || 'BH-13')];
+                const prodNorms = prodAssigned.map(h => h.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+
+                let matchedHostel = nonOwnerAssignedList.find(ah => {
+                    const ahNorm = ah.toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    return prodNorms.includes(ahNorm);
+                });
+
+                if (!matchedHostel) {
+                    try {
+                        const hostelGroupService = require('../services/hostelGroupService');
+                        matchedHostel = nonOwnerAssignedList.find(ah => {
+                            const sibs = hostelGroupService.getSiblingHostels(ah).map(s => normalizeHostelCode(s).toUpperCase().replace(/[^A-Z0-9]/g, ''));
+                            return prodNorms.some(pn => sibs.includes(pn));
+                        });
+                    } catch (e) {}
+                }
+
+                if (!matchedHostel) return p;
+
+                const normMatched = supabaseDb.inventory._normalizeHostelId(matchedHostel);
+                const hInv = allInventories[normMatched] || allInventories[matchedHostel] || {};
+                const override = hInv[p.id];
+                if (override && override.deleted) {
+                    return p;
+                }
+                const restoredStock = override !== undefined ? Math.max(0, Number(override.stock_left) || 0) : 0;
+                const restoredInStock = override !== undefined ? Boolean(override.in_stock && restoredStock > 0) : false;
+                return {
+                    ...p,
+                    deleted: false,
+                    hostel_id: matchedHostel,
+                    stock_left: restoredStock,
+                    in_stock: restoredInStock,
+                    stock_updated_at: override?.updated_at || null
+                };
+            });
+        }
+
         // Security: Verified Admins (Owner & Store Managers) can view cost to estimate profits.
         // Public storefront customers MUST NOT see admin cost or profit margins
-        const authHeader = req.headers['x-admin-token'] || req.headers.authorization || '';
-        const isOwner = isOwnerAdmin || isPlatformOwnerToken(authHeader);
-        const canViewCost = isOwner || isAdmin || isAdminToken(authHeader);
+        const isOwner = isOwnerAdmin;
+        const canViewCost = isOwner || isAdmin;
 
         // Filter out deleted items for hostel stores and store managers
         let sanitizedList = rawList;
@@ -565,6 +714,9 @@ router.get('/', async (req, res) => {
                 if (!nonOwnerNormSet.has(viewHostelNorm)) return false;
                 if (p.is_campus_baseline) return true;
                 if (nonOwnerNormSet.has(originNorm)) return true;
+                if (Array.isArray(p.assigned_hostels) && p.assigned_hostels.some(ah => nonOwnerNormSet.has(normalizeHostelCode(ah).toUpperCase().replace(/[^A-Z0-9]/g, '')))) {
+                    return true;
+                }
                 try {
                     const hostelGroupService = require('../services/hostelGroupService');
                     const sibs = hostelGroupService.getSiblingHostels(viewHostelNorm);

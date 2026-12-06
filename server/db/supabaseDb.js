@@ -614,7 +614,7 @@ const supabaseDb = {
                     }
                     return (data || []).map(p => {
                         const prod = this._formatProduct(p);
-                        const targetHostel = this._extractProductHostel(p);
+                        const targetHostel = prod.hostel_id || this._extractProductHostel(p);
                         const normTarget = supabaseDb.inventory._normalizeHostelId(targetHostel);
                         const hInv = allInventories[normTarget] || allInventories[targetHostel] || {};
                         const override = hInv[prod.id];

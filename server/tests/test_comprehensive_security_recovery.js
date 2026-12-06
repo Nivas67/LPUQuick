@@ -80,6 +80,16 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         dob: JSON.stringify({ roles: ['store_manager'], assigned_hostel_id: 'BH-13', assigned_hostels: ['BH-13'] }),
         account_status: 'ACTIVE'
     };
+    const mgrGhMulti = {
+        id: 'mgr_gh_multi',
+        name: 'GH Multi Manager',
+        email: 'mgr.ghmulti@lpu-quick.com',
+        phone: '9999000005',
+        password_hash: securityService.hashPassword('MgrGhMulti!2026'),
+        role: 'admin',
+        dob: JSON.stringify({ roles: ['store_manager', 'inventory_manager'], assigned_hostel_id: 'GH-1', assigned_hostels: ['GH-1', 'GH 11'] }),
+        account_status: 'ACTIVE'
+    };
     const cookBh13 = {
         id: 'cook_bh13',
         name: 'BH13 Cook',
@@ -121,7 +131,7 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         account_status: 'ACTIVE'
     };
 
-    const userMap = new Map([ownerUser, mgrBh13, cookBh13, riderBh13, custA, custB].map(u => [u.id, u]));
+    const userMap = new Map([ownerUser, mgrBh13, mgrGhMulti, cookBh13, riderBh13, custA, custB].map(u => [u.id, u]));
 
     const ordersStore = new Map([
         ['order_bh13_1', {
@@ -177,14 +187,34 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         ['prod_tea', {
             id: 'prod_tea', name: 'Hot Masala Tea', category: "Quick's Instant Food",
             subcategory: 'Hot Beverages', price: 20, cost_price: 8, mrp: 25,
-            in_stock: true, stock_left: 50, hostel_id: 'BH-13', assigned_hostels: ['BH-13', 'GH-1']
+            in_stock: true, stock_left: 50, hostel_id: 'BH-13', origin_hostel: 'BH-13', is_campus_baseline: true
         }],
         ['prod_chips', {
             id: 'prod_chips', name: 'Classic Chips', category: 'Snacks & Beverages',
             subcategory: 'Chips', price: 25, cost_price: 15, mrp: 30,
-            in_stock: true, stock_left: 30, hostel_id: 'BH-13', assigned_hostels: ['BH-13', 'GH-1']
+            in_stock: true, stock_left: 30, hostel_id: 'BH-13', origin_hostel: 'BH-13', is_campus_baseline: true
+        }],
+        ['prod_gh1_custom', {
+            id: 'prod_gh1_custom', name: 'GH1 Special Coffee', category: 'Snacks & Beverages',
+            subcategory: 'Coffee', price: 35, cost_price: 20, mrp: 40,
+            in_stock: true, stock_left: 12, hostel_id: 'GH-1', origin_hostel: 'GH-1', is_campus_baseline: false
+        }],
+        ['prod_gh11_custom', {
+            id: 'prod_gh11_custom', name: 'GH11 Almond Milk', category: 'Snacks & Beverages',
+            subcategory: 'Drinks', price: 45, cost_price: 25, mrp: 50,
+            in_stock: true, stock_left: 8, hostel_id: 'GH-11', origin_hostel: 'GH-11', is_campus_baseline: false
+        }],
+        ['prod_bh5_custom', {
+            id: 'prod_bh5_custom', name: 'BH5 Private Snack', category: 'Snacks & Beverages',
+            subcategory: 'Snacks', price: 30, cost_price: 18, mrp: 35,
+            in_stock: true, stock_left: 6, hostel_id: 'BH-5', origin_hostel: 'BH-5', is_campus_baseline: false
         }]
     ]);
+    const hostelStockStore = {
+        'GH-11': { prod_gh11_custom: { stock_left: 8, in_stock: true, deleted: false } },
+        'GH-1': { prod_gh1_custom: { stock_left: 12, in_stock: true, deleted: false } },
+        'BH-5': { prod_bh5_custom: { stock_left: 6, in_stock: true, deleted: false } }
+    };
 
     const cartStore = new Map([
         ['guest_victim_123', [{ cart_id: 'c1', user_id: 'guest_victim_123', product_id: 'prod_chips', quantity: 2, products: productsStore.get('prod_chips') }]]
@@ -210,7 +240,9 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         getProductsAll: supabaseDb.products.getAll,
         getProductById: supabaseDb.products.getById,
         getProductsByIds: supabaseDb.products.getByIds,
+        createProduct: supabaseDb.products.create,
         setProductStock: supabaseDb.inventory.setProductStock,
+        getAllHostelInventories: supabaseDb.inventory.getAllHostelInventories,
         getCart: supabaseDb.cart.getCart,
         setCartQuantity: supabaseDb.cart.setQuantity,
         clearCart: supabaseDb.cart.clearCart,
@@ -234,7 +266,7 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         return null;
     };
     supabaseDb.users.getAllCustomersWithMetrics = async () => [custA, custB].map(c => ({ ...c, order_count: 1, total_spent: c.id === custA.id ? 170 : 200 }));
-    supabaseDb.staff.getAllStaff = async () => [ownerUser, mgrBh13, cookBh13, riderBh13];
+    supabaseDb.staff.getAllStaff = async () => [ownerUser, mgrBh13, mgrGhMulti, cookBh13, riderBh13];
     supabaseDb.hostels.getAll = async () => [
         { id: 'BH-13', name: 'Boys Hostel 13', status: 'ACTIVE', manager_user_id: mgrBh13.id, blocks: ['Block A'] },
         { id: 'GH-1', name: 'Girls Hostel 1', status: 'ACTIVE', manager_user_id: 'mgr_other', blocks: ['Block B'] }
@@ -251,10 +283,31 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
     supabaseDb.orders.cancelOrder = async (id, reason) => { const o = ordersStore.get(id); if (o) { o.status = 'Cancelled'; o.cancel_reason = reason; } return { message: 'Order cancelled', order: o }; };
     supabaseDb.orders.updateOrderStatus = async (id, st) => { const o = ordersStore.get(id); if (o) o.status = st; return o; };
     supabaseDb.orders.updateDeliveryAddress = async (id, addr) => { const o = ordersStore.get(id); if (o) o.delivery_address = addr; return o; };
-    supabaseDb.products.getAll = async () => Array.from(productsStore.values());
+    supabaseDb.products.getAll = async ({ hostel_id } = {}) => {
+        const cleanH = (hostel_id && hostel_id !== 'ALL' && hostel_id !== 'all') ? String(hostel_id).toUpperCase().replace(/[^A-Z0-9]/g, '') : null;
+        return Array.from(productsStore.values()).map(p => {
+            if (!cleanH) return { ...p, deleted: false };
+            const origNorm = String(p.origin_hostel || p.hostel_id || 'BH-13').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (p.is_campus_baseline || origNorm === cleanH) {
+                return { ...p, hostel_id, deleted: false };
+            }
+            return { ...p, hostel_id, deleted: true };
+        });
+    };
     supabaseDb.products.getById = async (id) => productsStore.get(id) || null;
     supabaseDb.products.getByIds = async (ids) => (ids || []).map(id => productsStore.get(id)).filter(Boolean);
-    supabaseDb.inventory.setProductStock = async (h, id, patch) => ({ hostel_id: h, product_id: id, ...patch });
+    supabaseDb.products.create = async (pdata) => {
+        const nid = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const created = { id: nid, ...pdata, origin_hostel: pdata.hostel_id, is_campus_baseline: false };
+        productsStore.set(nid, created);
+        return created;
+    };
+    supabaseDb.inventory.getAllHostelInventories = async () => hostelStockStore;
+    supabaseDb.inventory.setProductStock = async (h, id, patch) => {
+        if (!hostelStockStore[h]) hostelStockStore[h] = {};
+        hostelStockStore[h][id] = { stock_left: patch.stock_left, in_stock: patch.in_stock, deleted: Boolean(patch.deleted) };
+        return { hostel_id: h, product_id: id, ...patch };
+    };
     supabaseDb.cart.getCart = async (uid) => cartStore.get(uid) || [];
     supabaseDb.cart.setQuantity = async () => [];
     supabaseDb.cart.clearCart = async (uid) => { cartStore.delete(uid); return true; };
@@ -265,7 +318,9 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
 
     adminAuth.staffUserCache.clear();
     const ownerTok = adminAuth.generateAdminToken(ownerUser.id, 'owner');
+    const ownerRealJwtTok = adminAuth.generateAdminToken(ownerUser.id, 'admin');
     const mgrTok = adminAuth.generateAdminToken(mgrBh13.id, 'admin');
+    const mgrGhMultiTok = adminAuth.generateAdminToken(mgrGhMulti.id, 'admin');
     const cookTok = adminAuth.generateAdminToken(cookBh13.id, 'admin');
     const riderTok = adminAuth.generateAdminToken(riderBh13.id, 'admin');
     const custATok = customerAuth.issueCustomerSessionToken(custA);
@@ -562,6 +617,48 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         const delOwner = await reqJson(base, 'DELETE', '/api/orders/admin/order_bh13_1', { headers: { 'Authorization': `Bearer ${ownerTok}` } });
         assert.strictEqual(delOwner.status, 200, 'Owner can permanently delete order');
 
+        // --- Owner Multi-Hostel Products & Assigned Manager Product/Stock Controls ---
+        const ownerAllProds = await reqJson(base, 'GET', '/api/products?includeInactive=true&hostel_id=ALL', {
+            headers: { 'Authorization': `Bearer ${ownerRealJwtTok}` }
+        });
+        assert.strictEqual(ownerAllProds.status, 200, 'Owner with admin-login JWT must access /api/products?hostel_id=ALL');
+        const ownerIds = new Set((ownerAllProds.body.products || []).map(p => p.id));
+        assert.ok(ownerIds.has('prod_gh1_custom') && ownerIds.has('prod_gh11_custom') && ownerIds.has('prod_bh5_custom'), 'Owner ALL must include custom products across all hostels');
+        assert.ok('cost_price' in (ownerAllProds.body.products || [])[0], 'Owner /api/products must include cost_price');
+
+        const ownerGh1Prods = await reqJson(base, 'GET', '/api/products?includeInactive=true&hostel_id=GH-1', {
+            headers: { 'Authorization': `Bearer ${ownerRealJwtTok}` }
+        });
+        assert.strictEqual(ownerGh1Prods.status, 200, 'Owner must be able to view GH-1 products');
+        assert.ok((ownerGh1Prods.body.products || []).some(p => p.id === 'prod_gh1_custom'), 'Owner GH-1 filter must show GH-1 custom products');
+
+        const mgrAllProds = await reqJson(base, 'GET', '/api/products?includeInactive=true&hostel_id=ALL', {
+            headers: { 'Authorization': `Bearer ${mgrGhMultiTok}` }
+        });
+        assert.strictEqual(mgrAllProds.status, 200, 'Multi-hostel assigned manager must view All My Assigned Hostels');
+        const mgrAllIds = new Set((mgrAllProds.body.products || []).map(p => p.id));
+        assert.ok(mgrAllIds.has('prod_gh1_custom'), 'Multi-hostel manager must see GH-1 custom products in ALL view');
+        assert.ok(mgrAllIds.has('prod_gh11_custom'), 'Multi-hostel manager must see GH-11 custom products in ALL view');
+        assert.strictEqual(mgrAllIds.has('prod_bh5_custom'), false, 'Multi-hostel manager MUST NOT see unassigned BH-5 products');
+
+        const mgrCreateGh11 = await reqJson(base, 'POST', '/api/products/admin/create', {
+            headers: { 'Authorization': `Bearer ${mgrGhMultiTok}` },
+            body: { name: 'GH11 Mango Juice', category: 'Snacks & Beverages', price: 20, mrp: 25, stock_left: 10, hostel_id: 'GH-11' }
+        });
+        assert.strictEqual(mgrCreateGh11.status, 200, 'Assigned manager must be able to add product in assigned GH-11');
+
+        const mgrStockGh11 = await reqJson(base, 'POST', '/api/products/admin/adjust-stock', {
+            headers: { 'Authorization': `Bearer ${mgrGhMultiTok}` },
+            body: { productId: 'prod_gh11_custom', stock: 25, hostel_id: 'GH-11' }
+        });
+        assert.strictEqual(mgrStockGh11.status, 200, 'Assigned manager must be able to adjust stock in assigned GH-11');
+
+        const mgrStockUnassigned = await reqJson(base, 'POST', '/api/products/admin/adjust-stock', {
+            headers: { 'Authorization': `Bearer ${mgrGhMultiTok}` },
+            body: { productId: 'prod_bh5_custom', stock: 1, hostel_id: 'BH-5' }
+        });
+        assert.strictEqual(mgrStockUnassigned.status, 403, 'Assigned manager MUST NOT modify unassigned BH-5 stock');
+
         console.log('   [PASS] Full RBAC, hostel isolation, push SSRF & partner boundaries verified');
 
         // ============================================================
@@ -690,9 +787,11 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
         Object.assign(supabaseDb.products, {
             getAll: saved.getProductsAll,
             getById: saved.getProductById,
-            getByIds: saved.getProductsByIds
+            getByIds: saved.getProductsByIds,
+            create: saved.createProduct
         });
         supabaseDb.inventory.setProductStock = saved.setProductStock;
+        supabaseDb.inventory.getAllHostelInventories = saved.getAllHostelInventories;
         Object.assign(supabaseDb.cart, {
             getCart: saved.getCart,
             setQuantity: saved.setCartQuantity,

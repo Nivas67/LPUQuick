@@ -318,6 +318,7 @@ router.get('/verify', (req, res) => {
             email: req.admin.email,
             role: req.admin.role,
             roles: req.admin.roles || [],
+            permissions: req.admin.permissions || {},
             is_owner: req.admin.is_owner || false,
             assigned_hostel_id: req.admin.assigned_hostel_id || null,
             assigned_hostels: req.admin.assigned_hostels || [],

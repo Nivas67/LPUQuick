@@ -423,6 +423,24 @@ async function requireAdmin(req, res, next) {
             });
         }
 
+        const normalizeHostelCodeLocal = (raw) => {
+            if (!raw || raw === 'all' || raw === 'ALL') return null;
+            const str = String(raw).trim().toUpperCase();
+            const m = str.match(/^(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i) || str.match(/(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i);
+            return m ? `${m[1].toUpperCase()}-${m[2]}` : str;
+        };
+
+        let parsedPermissions = (user.permissions && typeof user.permissions === 'object') ? { ...user.permissions } : {};
+        if (user.dob && typeof user.dob === 'string' && user.dob.startsWith('{')) {
+            try {
+                const parsedDobPerm = JSON.parse(user.dob);
+                if (parsedDobPerm.permissions && typeof parsedDobPerm.permissions === 'object') {
+                    parsedPermissions = { ...parsedPermissions, ...parsedDobPerm.permissions };
+                }
+            } catch (e) { }
+        }
+        user.permissions = parsedPermissions;
+
         const roles = resolveAdminRoles(user);
         user.roles = roles;
         user.is_owner = roles.includes('owner');
@@ -435,16 +453,16 @@ async function requireAdmin(req, res, next) {
             user.assigned_groups = null;
             user.canAccessHostel = () => true;
         } else {
-            let assignedHostel = user.assigned_hostel_id ? String(user.assigned_hostel_id).trim().toUpperCase() : null;
+            let assignedHostel = user.assigned_hostel_id ? normalizeHostelCodeLocal(user.assigned_hostel_id) : null;
             let explicitHostels = Array.isArray(user.assigned_hostels)
-                ? user.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean)
+                ? user.assigned_hostels.map(h => normalizeHostelCodeLocal(h)).filter(Boolean)
                 : [];
             if (user.dob && typeof user.dob === 'string' && user.dob.startsWith('{')) {
                 try {
                     const parsedDob = JSON.parse(user.dob);
-                    if (parsedDob.assigned_hostel_id) assignedHostel = String(parsedDob.assigned_hostel_id).trim().toUpperCase();
+                    if (parsedDob.assigned_hostel_id) assignedHostel = normalizeHostelCodeLocal(parsedDob.assigned_hostel_id);
                     if (Array.isArray(parsedDob.assigned_hostels)) {
-                        explicitHostels = parsedDob.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
+                        explicitHostels = parsedDob.assigned_hostels.map(h => normalizeHostelCodeLocal(h)).filter(Boolean);
                     }
                 } catch (e) { }
             }
