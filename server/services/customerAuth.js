@@ -291,14 +291,21 @@ async function resolveRequestActor(req) {
             }
             const roles = typeof resolveAdminRoles === 'function' ? resolveAdminRoles(adminUser) : [adminUser.role || 'admin'];
             const isOwner = Boolean(adminUser.is_owner || roles.includes('owner') || adminUser.role === 'owner' || adminUser.id === 'nivas_naidu_ad');
-            let assignedHostels = [];
-            let assignedHostelId = null;
+            let assignedHostels = Array.isArray(adminUser.assigned_hostels)
+                ? adminUser.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean)
+                : [];
+            let assignedHostelId = adminUser.assigned_hostel_id ? String(adminUser.assigned_hostel_id).trim().toUpperCase() : null;
             if (adminUser.dob && typeof adminUser.dob === 'string' && adminUser.dob.startsWith('{')) {
                 try {
                     const parsedDob = JSON.parse(adminUser.dob);
-                    if (parsedDob.assigned_hostel_id) assignedHostelId = String(parsedDob.assigned_hostel_id).trim().toUpperCase();
+                    if (parsedDob.assigned_hostel_id && !assignedHostelId) {
+                        assignedHostelId = String(parsedDob.assigned_hostel_id).trim().toUpperCase();
+                    }
                     if (Array.isArray(parsedDob.assigned_hostels)) {
-                        assignedHostels = parsedDob.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
+                        for (const h of parsedDob.assigned_hostels) {
+                            const norm = String(h).trim().toUpperCase();
+                            if (norm && !assignedHostels.includes(norm)) assignedHostels.push(norm);
+                        }
                     }
                 } catch {}
             }
@@ -345,8 +352,10 @@ async function resolveRequestActor(req) {
             }
             let dbUser = null;
             let dbLookupSucceeded = false;
+            let dbQueryCompleted = false;
             try {
                 dbUser = await supabaseDb.users.getById(custPayload.sub);
+                dbQueryCompleted = true;
                 dbLookupSucceeded = Boolean(dbUser && dbUser.id);
                 if (dbUser && dbUser.account_status && dbUser.account_status !== 'ACTIVE') {
                     return {
@@ -359,11 +368,29 @@ async function resolveRequestActor(req) {
                     };
                 }
             } catch {}
+            // Reject tokens belonging to deleted users when database is active
+            if (getSupabaseClient() && dbQueryCompleted && !dbUser && !String(custPayload.sub || '').startsWith('user_phone_')) {
+                return {
+                    isAdmin: false,
+                    isCustomer: false,
+                    userId: null,
+                    guestId: verifiedGuestId,
+                    role: 'guest',
+                    authMethod: 'customer_deleted'
+                };
+            }
             if (upgradedFromLegacy) {
                 const dbRole = String(dbUser?.role || '').trim().toLowerCase();
                 if (!dbLookupSucceeded || !['student', 'customer', 'user'].includes(dbRole)) {
                     continue;
                 }
+            }
+            let phoneVerified = Boolean(custPayload.phone_verified || String(custPayload.sub || '').startsWith('user_phone_'));
+            if (dbUser?.dob && typeof dbUser.dob === 'string' && dbUser.dob.startsWith('{')) {
+                try {
+                    const parsedDob = JSON.parse(dbUser.dob);
+                    if (parsedDob.phone_verified === true) phoneVerified = true;
+                } catch {}
             }
             return {
                 isAdmin: false,
@@ -372,6 +399,7 @@ async function resolveRequestActor(req) {
                 guestId: verifiedGuestId,
                 email: dbUser?.email || custPayload.email || '',
                 phone: dbUser?.phone || custPayload.phone || '',
+                phoneVerified,
                 role: dbUser?.role || custPayload.role || 'student',
                 upgradedFromLegacy,
                 authMethod: upgradedFromLegacy ? 'customer_token_upgraded' : 'customer_cookie'
@@ -390,6 +418,7 @@ async function resolveRequestActor(req) {
                 authUid: sbActor.authUid,
                 email: sbActor.email,
                 phone: sbActor.phone,
+                phoneVerified: false,
                 role: sbActor.role,
                 authMethod: 'supabase_auth'
             };
@@ -406,15 +435,23 @@ async function resolveRequestActor(req) {
     };
 }
 
-function isOwnerMatch(actor, targetUserId, targetPhone = '') {
+function isOwnerMatch(actor, targetUserId, targetPhone = '', options = {}) {
     if (!actor || (!actor.isAdmin && !actor.isCustomer)) return false;
-    if (actor.isAdmin) return true;
+    // Never grant blanket cross-user impersonation to low-privilege staff (cook/delivery/inventory/manager);
+    // only Platform Owner may match arbitrary customer targets via explicit helper.
+    if (actor.isAdmin) {
+        if (options && options.allowPlatformOwner === false) return false;
+        return Boolean(actor.isOwner);
+    }
     if (!targetUserId) return false;
     if (actor.userId === targetUserId) return true;
-    const cleanActorPhone = String(actor.phone || '').replace(/\D/g, '').slice(-10);
-    const cleanTargetPhone = String(targetPhone || '').replace(/\D/g, '').slice(-10);
-    if (cleanActorPhone && cleanTargetPhone && cleanActorPhone === cleanTargetPhone) return true;
-    if (cleanActorPhone && targetUserId === `user_phone_${cleanActorPhone}`) return true;
+    // Match by phone ONLY when the actor's phone was verified via OTP / phone login (prevents signup/address phone claiming)
+    if (actor.phoneVerified) {
+        const cleanActorPhone = String(actor.phone || '').replace(/\D/g, '').slice(-10);
+        const cleanTargetPhone = String(targetPhone || '').replace(/\D/g, '').slice(-10);
+        if (cleanActorPhone && cleanTargetPhone && cleanActorPhone === cleanTargetPhone) return true;
+        if (cleanActorPhone && targetUserId === `user_phone_${cleanActorPhone}`) return true;
+    }
     return false;
 }
 

@@ -974,7 +974,17 @@ const supabaseDb = {
             if (updates.in_stock !== undefined) updateFields.in_stock = Boolean(updates.in_stock);
             if (updates.bestseller !== undefined) updateFields.bestseller = Boolean(updates.bestseller);
             if (updates.is_new !== undefined) updateFields.is_new = Boolean(updates.is_new);
-            if (updates.tags !== undefined) updateFields.tags = updates.tags;
+            if (updates.tags !== undefined) {
+                if (typeof updates.tags === 'string') {
+                    updateFields.tags = updates.tags
+                        .split(',')
+                        .map(t => t.trim())
+                        .filter(t => t && !/^hostel:/i.test(t) && !/^assigned_hostels:/i.test(t) && !/^stock:/i.test(t))
+                        .join(', ');
+                } else {
+                    updateFields.tags = updates.tags;
+                }
+            }
             if (updates.prep_time_minutes !== undefined && updates.prep_time_minutes !== null && updates.prep_time_minutes !== '') {
                 updateFields.prep_time_minutes = Math.max(1, parseInt(updates.prep_time_minutes, 10) || 10);
             }
@@ -1070,17 +1080,23 @@ const supabaseDb = {
 
                 if (res.error && (res.error.code === '42703' || res.error.code === '23503' || (res.error.message && (res.error.message.includes('hostel_id') || res.error.message.includes('version') || res.error.message.includes('updated_at'))))) {
                     const fallbackUpdates = { ...attemptFields };
+                    let keepVersionCheck = hasVersionColumn;
                     if (res.error.code === '23503' || (res.error.message && res.error.message.includes('hostel_id'))) {
                         delete fallbackUpdates.hostel_id;
                     }
                     if (res.error.code === '42703' || (res.error.message && (res.error.message.includes('version') || res.error.message.includes('updated_at')))) {
                         delete fallbackUpdates.version;
                         delete fallbackUpdates.updated_at;
+                        keepVersionCheck = false;
                     }
-                    res = await supabase
+                    let fallbackQuery = supabase
                         .from('products')
                         .update(fallbackUpdates)
-                        .eq('id', id)
+                        .eq('id', id);
+                    if (keepVersionCheck) {
+                        fallbackQuery = fallbackQuery.eq('version', currentVer);
+                    }
+                    res = await fallbackQuery
                         .select()
                         .maybeSingle();
                 }
@@ -1152,14 +1168,26 @@ const supabaseDb = {
             const supabase = getSupabaseClient();
             if (!supabase) throw new Error('PostgreSQL client unavailable');
 
-            // 1. Clean up cart_items referencing this product so foreign key constraint is never violated
-            try {
-                await supabase.from('cart_items').delete().eq('product_id', id);
-            } catch (cartErr) {
-                console.warn('[Cart Items Cleanup Note]:', cartErr.message);
+            // 1. Verify no historical order_items reference this product before clearing user carts
+            const { count: orderItemRefs, error: refErr } = await supabase
+                .from('order_items')
+                .select('id', { count: 'exact', head: true })
+                .eq('product_id', id);
+
+            if (refErr) {
+                throw new Error(`PostgreSQL product reference check error: ${refErr.message}`);
+            }
+            if ((orderItemRefs || 0) > 0) {
+                throw new Error('Cannot hard-delete product referenced by existing orders; deactivate stock instead.');
             }
 
-            // 2. Perform the actual delete in Supabase products table
+            // 2. Clean up cart_items referencing this product only after verifying deletion is safe
+            const { error: cartDelErr } = await supabase.from('cart_items').delete().eq('product_id', id);
+            if (cartDelErr) {
+                throw new Error(`PostgreSQL cart_items cleanup error: ${cartDelErr.message}`);
+            }
+
+            // 3. Perform the actual delete in Supabase products table
             const { data, error } = await supabase
                 .from('products')
                 .delete()
@@ -1657,6 +1685,61 @@ const supabaseDb = {
                     }
                 }
             });
+        },
+
+        async deductStockBatch(hostelId, deductions = []) {
+            if (!Array.isArray(deductions) || deductions.length === 0) return;
+            await this._mutateHostelInventory(hostelId, async (inv, normHostel) => {
+                const nowIso = new Date().toISOString();
+                for (const d of deductions) {
+                    if (!d || !d.productId) continue;
+                    const rec = inv[d.productId];
+                    if (rec === undefined || rec.deleted) {
+                        throw new Error(`"${d.name || d.productId}" is currently out of stock in ${normHostel}.`);
+                    }
+                    const curStock = Math.max(0, parseInt(rec.stock_left, 10) || 0);
+                    const qty = Math.max(1, parseInt(d.deltaQty || d.quantity, 10) || 1);
+                    if (!rec.in_stock || curStock <= 0) {
+                        throw new Error(`"${d.name || d.productId}" is currently out of stock in ${normHostel}.`);
+                    }
+                    if (qty > curStock) {
+                        throw new Error(`Only ${curStock} unit(s) of "${d.name || d.productId}" available in ${normHostel}. Please adjust quantity.`);
+                    }
+                }
+                for (const d of deductions) {
+                    if (!d || !d.productId) continue;
+                    const rec = inv[d.productId];
+                    const curStock = Math.max(0, parseInt(rec.stock_left, 10) || 0);
+                    const qty = Math.max(1, parseInt(d.deltaQty || d.quantity, 10) || 1);
+                    const nextStock = Math.max(0, curStock - qty);
+                    inv[d.productId] = {
+                        stock_left: nextStock,
+                        in_stock: nextStock > 0,
+                        deleted: false,
+                        updated_at: nowIso
+                    };
+                }
+            });
+        },
+
+        async restoreStockBatch(hostelId, restorations = []) {
+            if (!Array.isArray(restorations) || restorations.length === 0) return;
+            await this._mutateHostelInventory(hostelId, async (inv) => {
+                const nowIso = new Date().toISOString();
+                for (const r of restorations) {
+                    if (!r || !r.productId) continue;
+                    const rec = inv[r.productId];
+                    const curStock = (rec && !rec.deleted) ? Math.max(0, parseInt(rec.stock_left, 10) || 0) : 0;
+                    const qty = Math.max(0, parseInt(r.deltaQty || r.quantity, 10) || 0);
+                    const nextStock = curStock + qty;
+                    inv[r.productId] = {
+                        stock_left: nextStock,
+                        in_stock: nextStock > 0,
+                        deleted: false,
+                        updated_at: nowIso
+                    };
+                }
+            });
         }
     },
 
@@ -1690,9 +1773,9 @@ const supabaseDb = {
                 }
             }
 
-            // Asynchronously delete duplicate rows so PostgreSQL database stays perfectly clean
-            if (duplicateIdsToDelete.length > 0) {
-                supabase.from('cart_items').delete().in('id', duplicateIdsToDelete).then(() => { }).catch(err => {
+            // Asynchronously delete duplicate rows scoped to this exact user
+            if (duplicateIdsToDelete.length > 0 && userId) {
+                supabase.from('cart_items').delete().in('id', duplicateIdsToDelete).eq('user_id', userId).then(() => { }).catch(err => {
                     console.warn('[Cart Deduplication Cleanup]:', err.message);
                 });
             }
@@ -1855,29 +1938,33 @@ const supabaseDb = {
                 // Permanently remove all matching rows for this product
                 if (rows.length > 0) {
                     const idsToDelete = rows.map(r => r.id);
-                    await supabase.from('cart_items').delete().in('id', idsToDelete);
+                    const { error: delErr } = await supabase.from('cart_items').delete().in('id', idsToDelete).eq('user_id', userId);
+                    if (delErr) throw new Error(`Cart delete error: ${delErr.message}`);
                 } else {
-                    await supabase.from('cart_items').delete().eq('user_id', userId).eq('product_id', productId);
+                    const { error: delErr } = await supabase.from('cart_items').delete().eq('user_id', userId).eq('product_id', productId);
+                    if (delErr) throw new Error(`Cart delete error: ${delErr.message}`);
                 }
             } else {
                 if (rows.length > 0) {
                     // Update primary row to exact targetQty
                     const primary = rows[0];
-                    await supabase.from('cart_items').update({ quantity: targetQty }).eq('id', primary.id);
+                    const { error: updErr } = await supabase.from('cart_items').update({ quantity: targetQty }).eq('id', primary.id).eq('user_id', userId);
+                    if (updErr) throw new Error(`Cart update error: ${updErr.message}`);
                     // Remove any redundant duplicate rows
                     if (rows.length > 1) {
                         const duplicateIds = rows.slice(1).map(r => r.id);
-                        await supabase.from('cart_items').delete().in('id', duplicateIds);
+                        await supabase.from('cart_items').delete().in('id', duplicateIds).eq('user_id', userId);
                     }
                 } else {
                     // Insert single canonical row
                     const id = `cart_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-                    await supabase.from('cart_items').insert([{
+                    const { error: insErr } = await supabase.from('cart_items').insert([{
                         id,
                         user_id: userId,
                         product_id: productId,
                         quantity: targetQty
                     }]);
+                    if (insErr) throw new Error(`Cart insert error: ${insErr.message}`);
                 }
             }
 
@@ -1910,6 +1997,9 @@ const supabaseDb = {
             const supabase = getSupabaseClient();
             if (!supabase) throw new Error('PostgreSQL client unavailable');
             if (!cartId) throw new Error('cartId is required');
+            if (!userId || userId === 'guest_cart') {
+                throw new Error('userId is required to update cart item');
+            }
 
             const targetQty = Number(quantity);
 
@@ -1917,1324 +2007,1330 @@ const supabaseDb = {
                 .from('cart_items')
                 .select('user_id, product_id')
                 .eq('id', cartId)
+                .eq('user_id', userId)
                 .maybeSingle();
 
-            const effectiveUserId = (userId && userId !== 'guest_cart') ? userId : item?.user_id;
-            const productId = item?.product_id;
-
-            if (effectiveUserId && productId) {
-                return await this.setQuantity(effectiveUserId, productId, targetQty, hostelId);
+            if (!item) {
+                return await this.getCart(userId, hostelId);
             }
 
-            if (targetQty <= 0) {
-                await supabase.from('cart_items').delete().eq('id', cartId);
-            } else {
-                await supabase.from('cart_items').update({ quantity: targetQty }).eq('id', cartId);
-            }
+                const productId = item.product_id;
+                if (productId) {
+                    return await this.setQuantity(userId, productId, targetQty, hostelId);
+                }
 
-            if (effectiveUserId && effectiveUserId !== 'guest_cart') {
-                return await this.getCart(effectiveUserId, hostelId);
-            }
-            return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
-        },
+                if (targetQty <= 0) {
+                    const { error: delErr } = await supabase.from('cart_items').delete().eq('id', cartId).eq('user_id', userId);
+                    if (delErr) throw new Error(`Cart item delete error: ${delErr.message}`);
+                } else {
+                    const { error: updErr } = await supabase.from('cart_items').update({ quantity: targetQty }).eq('id', cartId).eq('user_id', userId);
+                    if (updErr) throw new Error(`Cart item update error: ${updErr.message}`);
+                }
+
+                return await this.getCart(userId, hostelId);
+            },
 
         async updateQuantity(cartId, quantity, userId, hostelId = null) {
-            return await this.updateItem(cartId, quantity, userId, hostelId);
-        },
+                return await this.updateItem(cartId, quantity, userId, hostelId);
+            },
 
         async removeItem(cartId, userId, hostelId = null) {
-            return await this.updateItem(cartId, 0, userId, hostelId);
-        },
+                return await this.updateItem(cartId, 0, userId, hostelId);
+            },
 
         async removeProduct(userId, productId) {
-            return await this.setQuantity(userId, productId, 0);
-        },
+                return await this.setQuantity(userId, productId, 0);
+            },
 
         async clearCart(userId) {
-            const supabase = getSupabaseClient();
-            if (!supabase || !userId) return;
-            await supabase.from('cart_items').delete().eq('user_id', userId);
-        },
+                const supabase = getSupabaseClient();
+                if (!supabase || !userId) return;
+                const { error } = await supabase.from('cart_items').delete().eq('user_id', userId);
+                if (error) throw new Error(`Cart clear error: ${error.message}`);
+            },
 
         async mergeCart(guestUserId, targetUserId) {
-            return await this.mergeGuestCart(guestUserId, targetUserId);
-        },
+                return await this.mergeGuestCart(guestUserId, targetUserId);
+            },
 
         async mergeGuestCart(guestUserId, targetUserId) {
-            if (!guestUserId || !targetUserId || guestUserId === targetUserId) {
-                return await this.getCart(targetUserId || guestUserId);
-            }
-            const supabase = getSupabaseClient();
-            if (!supabase) return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
-
-            const { data: guestItems } = await supabase
-                .from('cart_items')
-                .select('product_id, quantity')
-                .eq('user_id', guestUserId);
-
-            if (guestItems && guestItems.length > 0) {
-                // Group guest items by product_id first to prevent multiple inserts
-                const guestMap = new Map();
-                for (const item of guestItems) {
-                    if (!item.product_id) continue;
-                    guestMap.set(item.product_id, (guestMap.get(item.product_id) || 0) + (Number(item.quantity) || 1));
+                if (!guestUserId || !targetUserId || guestUserId === targetUserId) {
+                    return await this.getCart(targetUserId || guestUserId);
                 }
+                const supabase = getSupabaseClient();
+                if (!supabase) return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
 
-                for (const [productId, guestQty] of guestMap.entries()) {
-                    await this.addItem(targetUserId, productId, guestQty);
-                }
-                await this.clearCart(guestUserId);
-            }
+                const { data: guestItems } = await supabase
+                    .from('cart_items')
+                    .select('product_id, quantity')
+                    .eq('user_id', guestUserId);
 
-            return await this.getCart(targetUserId);
-        }
-    },
-
-    // ==========================================
-    // ORDERS
-    // ==========================================
-    orders: {
-        _restockedOrdersSet: new Set(),
-
-        markOrderRestocked(orderId) {
-            if (!orderId) return;
-            this._restockedOrdersSet.add(orderId);
-            try {
-                const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
-                let existingSnapshots = {};
-                if (fs.existsSync(snapshotsPath)) {
-                    try {
-                        existingSnapshots = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
-                    } catch (e) {
-                        existingSnapshots = {};
+                if (guestItems && guestItems.length > 0) {
+                    // Group guest items by product_id first to prevent multiple inserts
+                    const guestMap = new Map();
+                    for (const item of guestItems) {
+                        if (!item.product_id) continue;
+                        guestMap.set(item.product_id, (guestMap.get(item.product_id) || 0) + (Number(item.quantity) || 1));
                     }
-                }
-                if (!existingSnapshots[orderId]) {
-                    existingSnapshots[orderId] = { order_id: orderId, items: [] };
-                }
-                existingSnapshots[orderId].is_restocked = true;
-                existingSnapshots[orderId].restocked_at = new Date().toISOString();
-                const dir = path.dirname(snapshotsPath);
-                if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-                fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
-            } catch (err) {
-                console.warn('[Mark Restocked Note]:', err.message);
-            }
-        },
 
-        isOrderRestocked(orderId) {
-            if (!orderId) return false;
-            if (this._restockedOrdersSet.has(orderId)) return true;
-            try {
-                const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
-                if (fs.existsSync(snapshotsPath)) {
-                    const data = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
-                    if (data[orderId]?.is_restocked) {
-                        this._restockedOrdersSet.add(orderId);
-                        return true;
+                    for (const [productId, guestQty] of guestMap.entries()) {
+                        await this.addItem(targetUserId, productId, guestQty);
                     }
+                    await this.clearCart(guestUserId);
                 }
-            } catch (e) { }
-            return false;
-        },
 
-        _normalizeHostelId(hostelId) {
-            if (!hostelId || hostelId === 'all' || hostelId === 'ALL') return null;
-            const str = String(hostelId).trim().toUpperCase();
-            const match = str.match(/^(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i) || str.match(/(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i);
-            if (match) {
-                return `${match[1].toUpperCase()}-${match[2]}`;
+                return await this.getCart(targetUserId);
             }
-            return str.replace(/[^A-Z0-9]/g, '');
         },
 
-        _extractMissingColumnName(error) {
-            const msg = String(error?.message || error?.details || '');
-            if (!msg) return null;
-            const patterns = [
-                /Could not find the ['"]([a-zA-Z0-9_]+)['"] column/i,
-                /column ['"]?([a-zA-Z0-9_]+)['"]? of relation ['"]?orders['"]? does not exist/i,
-                /column orders\.([a-zA-Z0-9_]+) does not exist/i,
-                /column ['"]([a-zA-Z0-9_]+)['"] does not exist/i
-            ];
-            for (const rx of patterns) {
-                const m = msg.match(rx);
-                if (m && m[1]) return m[1];
-            }
-            return null;
-        },
+        // ==========================================
+        // ORDERS
+        // ==========================================
+        orders: {
+            _restockedOrdersSet: new Set(),
 
-        async _executeWithMissingColumnPruning(fnFactory, initialPayload, protectedCols = ['id', 'status']) {
-            const payload = { ...initialPayload };
-            const optionalOrderCols = [
-                'cook_acceptance_status', 'cook_accepted_at', 'cook_rejected_by',
-                'cook_rejection_reason', 'cook_rejected_at', 'rejected_cooks',
-                'special_instructions', 'recommendations',
-                'prep_time_minutes', 'refund_amount', 'cook_assigned_at',
-                'cooking_started_at', 'ready_at', 'completed_at', 'cancelled_at',
-                'status_history', 'cook_id', 'cook_name', 'food_status', 'is_food_order'
-            ];
-            const maxAttempts = Object.keys(payload).length + 2;
-            let lastRes = { data: null, error: null };
-
-            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            markOrderRestocked(orderId) {
+                if (!orderId) return;
+                this._restockedOrdersSet.add(orderId);
                 try {
-                    lastRes = await fnFactory(payload);
-                } catch (e) {
-                    lastRes = { data: null, error: e };
+                    const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
+                    let existingSnapshots = {};
+                    if (fs.existsSync(snapshotsPath)) {
+                        try {
+                            existingSnapshots = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
+                        } catch (e) {
+                            existingSnapshots = {};
+                        }
+                    }
+                    if (!existingSnapshots[orderId]) {
+                        existingSnapshots[orderId] = { order_id: orderId, items: [] };
+                    }
+                    existingSnapshots[orderId].is_restocked = true;
+                    existingSnapshots[orderId].restocked_at = new Date().toISOString();
+                    const dir = path.dirname(snapshotsPath);
+                    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+                    fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
+                } catch (err) {
+                    console.warn('[Mark Restocked Note]:', err.message);
                 }
-                if (!lastRes.error) return lastRes;
+            },
 
-                const err = lastRes.error;
-                const isMissingCol = Boolean(
-                    err.code === '42703' ||
-                    err.code === 'PGRST204' ||
-                    /column .* does not exist|Could not find the .* column/i.test(err.message || '')
-                );
-                if (!isMissingCol) return lastRes;
+            isOrderRestocked(orderId) {
+                if (!orderId) return false;
+                if (this._restockedOrdersSet.has(orderId)) return true;
+                try {
+                    const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
+                    if (fs.existsSync(snapshotsPath)) {
+                        const data = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
+                        if (data[orderId]?.is_restocked) {
+                            this._restockedOrdersSet.add(orderId);
+                            return true;
+                        }
+                    }
+                } catch (e) { }
+                return false;
+            },
 
-                const missingCol = this._extractMissingColumnName(err);
-                if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol) && !protectedCols.includes(missingCol)) {
-                    delete payload[missingCol];
-                    continue;
+            _normalizeHostelId(hostelId) {
+                if (!hostelId || hostelId === 'all' || hostelId === 'ALL') return null;
+                const str = String(hostelId).trim().toUpperCase();
+                const match = str.match(/^(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i) || str.match(/(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i);
+                if (match) {
+                    return `${match[1].toUpperCase()}-${match[2]}`;
                 }
-                const nextOptional = optionalOrderCols.find(c => Object.prototype.hasOwnProperty.call(payload, c) && !protectedCols.includes(c));
-                if (nextOptional) {
-                    delete payload[nextOptional];
-                    continue;
+                return str.replace(/[^A-Z0-9]/g, '');
+            },
+
+            _extractMissingColumnName(error) {
+                const msg = String(error?.message || error?.details || '');
+                if (!msg) return null;
+                const patterns = [
+                    /Could not find the ['"]([a-zA-Z0-9_]+)['"] column/i,
+                    /column ['"]?([a-zA-Z0-9_]+)['"]? of relation ['"]?orders['"]? does not exist/i,
+                    /column orders\.([a-zA-Z0-9_]+) does not exist/i,
+                    /column ['"]([a-zA-Z0-9_]+)['"] does not exist/i
+                ];
+                for (const rx of patterns) {
+                    const m = msg.match(rx);
+                    if (m && m[1]) return m[1];
+                }
+                return null;
+            },
+
+            async _executeWithMissingColumnPruning(fnFactory, initialPayload, protectedCols = ['id', 'status']) {
+                const payload = { ...initialPayload };
+                const optionalOrderCols = [
+                    'cook_acceptance_status', 'cook_accepted_at', 'cook_rejected_by',
+                    'cook_rejection_reason', 'cook_rejected_at', 'rejected_cooks',
+                    'special_instructions', 'recommendations',
+                    'prep_time_minutes', 'refund_amount', 'cook_assigned_at',
+                    'cooking_started_at', 'ready_at', 'completed_at', 'cancelled_at',
+                    'status_history', 'cook_id', 'cook_name', 'food_status', 'is_food_order'
+                ];
+                const maxAttempts = Object.keys(payload).length + 2;
+                let lastRes = { data: null, error: null };
+
+                for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                    try {
+                        lastRes = await fnFactory(payload);
+                    } catch (e) {
+                        lastRes = { data: null, error: e };
+                    }
+                    if (!lastRes.error) return lastRes;
+
+                    const err = lastRes.error;
+                    const isMissingCol = Boolean(
+                        err.code === '42703' ||
+                        err.code === 'PGRST204' ||
+                        /column .* does not exist|Could not find the .* column/i.test(err.message || '')
+                    );
+                    if (!isMissingCol) return lastRes;
+
+                    const missingCol = this._extractMissingColumnName(err);
+                    if (missingCol && Object.prototype.hasOwnProperty.call(payload, missingCol) && !protectedCols.includes(missingCol)) {
+                        delete payload[missingCol];
+                        continue;
+                    }
+                    const nextOptional = optionalOrderCols.find(c => Object.prototype.hasOwnProperty.call(payload, c) && !protectedCols.includes(c));
+                    if (nextOptional) {
+                        delete payload[nextOptional];
+                        continue;
+                    }
+                    return lastRes;
                 }
                 return lastRes;
-            }
-            return lastRes;
-        },
+            },
 
-        _extractHostelId(order) {
-            if (!order) return 'BH-13';
-            if (order.hostel_id && order.hostel_id !== 'all') {
-                const norm = this._normalizeHostelId(order.hostel_id);
-                if (norm) return norm;
-            }
-            const addr = order.delivery_address || '';
-            const match = addr.match(/\[(BH|GH)[-\s]?(\d+)\]/i) || addr.match(/(BH|GH)[-\s]?(\d+)/i);
-            if (match) {
-                return `${match[1].toUpperCase()}-${match[2]}`;
-            }
-            return 'BH-13';
-        },
-
-        _hostelInventoryLocks: new Map(),
-        _orderCancelLocks: new Map(),
-
-        async withHostelInventoryMutex(hostelId, fn) {
-            const norm = String(hostelId || 'BH-13').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-            let poolId = norm;
-            try {
-                const hostelGroupService = require('../services/hostelGroupService');
-                poolId = hostelGroupService.getSharedPoolId(norm);
-            } catch (e) { }
-            const lockKey = `inv_lock:${poolId}`;
-            const prevLock = this._hostelInventoryLocks.get(lockKey) || Promise.resolve();
-            let release;
-            const currentLock = new Promise(resolve => { release = resolve; });
-            this._hostelInventoryLocks.set(lockKey, currentLock);
-
-            await prevLock.catch(() => { });
-
-            try {
-                return await fn();
-            } finally {
-                release();
-                if (this._hostelInventoryLocks.get(lockKey) === currentLock) {
-                    this._hostelInventoryLocks.delete(lockKey);
+            _extractHostelId(order) {
+                if (!order) return 'BH-13';
+                if (order.hostel_id && order.hostel_id !== 'all') {
+                    const norm = this._normalizeHostelId(order.hostel_id);
+                    if (norm) return norm;
                 }
-            }
-        },
-
-        async withOrderCancelLock(orderId, fn) {
-            const lockKey = `cancel:${orderId}`;
-            const prevLock = this._orderCancelLocks.get(lockKey) || Promise.resolve();
-            let release;
-            const currentLock = new Promise(resolve => { release = resolve; });
-            this._orderCancelLocks.set(lockKey, currentLock);
-
-            await prevLock.catch(() => { });
-
-            try {
-                return await fn();
-            } finally {
-                release();
-                if (this._orderCancelLocks.get(lockKey) === currentLock) {
-                    this._orderCancelLocks.delete(lockKey);
+                const addr = order.delivery_address || '';
+                const match = addr.match(/\[(BH|GH)[-\s]?(\d+)\]/i) || addr.match(/(BH|GH)[-\s]?(\d+)/i);
+                if (match) {
+                    return `${match[1].toUpperCase()}-${match[2]}`;
                 }
-            }
-        },
+                return 'BH-13';
+            },
 
-        async createOrder(orderPayload, items) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('PostgreSQL client unavailable');
+            _hostelInventoryLocks: new Map(),
+            _orderCancelLocks: new Map(),
 
-            if (!items || items.length === 0) {
-                throw new Error('Cart is empty. Please add items before checking out.');
-            }
-
-            const rawHostel = orderPayload.hostel_id || orderPayload.delivery_address || 'BH-13';
-            const cleanHostel = this._normalizeHostelId(rawHostel) || 'BH-13';
-
-            // ATOMIC STOCK RESERVATION UNDER HOSTEL INVENTORY MUTEX
-            return await this.withHostelInventoryMutex(cleanHostel, async () => {
-                // 1. Authoritatively verify products & stock from PostgreSQL
-                const productIds = items.map(i => i.product_id).filter(Boolean);
-                const { data: dbProducts, error: prodFetchErr } = await supabase
-                    .from('products')
-                    .select('id, name, price, cost_price, mrp, tags, in_stock')
-                    .in('id', productIds);
-
-                if (prodFetchErr) throw new Error(`Failed to verify products: ${prodFetchErr.message}`);
-                const prodMap = new Map((dbProducts || []).map(p => [p.id, p]));
-
-                // Force fresh fetch of hostel inventory under lock
-                const hostelInv = await supabaseDb.inventory.getHostelInventory(cleanHostel, true);
-
-                const stockUpdates = [];
-                for (const item of items) {
-                    const p = prodMap.get(item.product_id);
-                    if (!p) {
-                        throw new Error(`Product "${item.name || item.product_id}" is no longer available in the campus store.`);
-                    }
-
-                    // Check hostel-isolated stock: ALL STOCK DEFAULTS TO 0 UNLESS OVERRIDDEN BY STORE MANAGER
-                    let currentStock = 0;
-                    let currentInStock = false;
-                    const override = hostelInv[p.id];
-                    if (override !== undefined && !override.deleted) {
-                        currentStock = Math.max(0, Number(override.stock_left) || 0);
-                        currentInStock = Boolean(override.in_stock && currentStock > 0);
-                    }
-
-                    const reqQty = Math.max(1, Number(item.quantity) || 1);
-
-                    if (!currentInStock || currentStock <= 0) {
-                        throw new Error(`"${p.name}" is currently out of stock in ${cleanHostel}.`);
-                    }
-                    if (reqQty > currentStock) {
-                        throw new Error(`Only ${currentStock} unit(s) of "${p.name}" available in ${cleanHostel}. Please adjust quantity.`);
-                    }
-
-                    const newStock = Math.max(0, currentStock - reqQty);
-                    const newInStock = newStock > 0;
-                    const currentTags = (p.tags || '')
-                        .split(',')
-                        .map(t => t.trim())
-                        .filter(t => t && !t.startsWith('stock:'));
-                    currentTags.push(`stock:${newStock}`);
-                    const updatedTags = currentTags.join(', ');
-
-                    stockUpdates.push({
-                        productId: p.id,
-                        name: p.name,
-                        previousStock: currentStock,
-                        originalTags: p.tags || '',
-                        newStock,
-                        newInStock,
-                        updatedTags,
-                        costPrice: Number(p.cost_price) || 0,
-                        sellingPrice: Number(p.price) || 0,
-                        mrp: Number(p.mrp || p.price) || 0,
-                        quantity: reqQty,
-                        hostel_id: cleanHostel
-                    });
-                }
-
-                // ATOMIC PRE-RESERVATION: Decrement and persist stock before order entity creation
-                await supabaseDb.inventory.batchUpdateStock(cleanHostel, stockUpdates);
-
-                const orderId = orderPayload.id || `order_${uuidv4().slice(0, 8)}`;
-                let orderAddr = (orderPayload.delivery_address || `${cleanHostel} (Block A), Room 304`).trim();
-                if (!orderAddr.toUpperCase().startsWith(`[${cleanHostel}]`)) {
-                    orderAddr = `[${cleanHostel}] ${orderAddr.replace(/^\[(BH|GH)[-\s]?\d+\]\s*/i, '')}`;
-                }
-
-                const coreOrderPayload = {
-                    id: orderId,
-                    hostel_id: cleanHostel,
-                    user_id: orderPayload.user_id,
-                    customer_name: orderPayload.customer_name || 'Student',
-                    customer_phone: orderPayload.customer_phone || '',
-                    customer_email: orderPayload.customer_email || '',
-                    status: orderPayload.status || 'Order Placed',
-                    subtotal: Number(orderPayload.subtotal) || 0,
-                    delivery_fee: Number(orderPayload.delivery_fee) || 0,
-                    platform_fee: Number(orderPayload.platform_fee) || 0,
-                    tax: Number(orderPayload.tax) || 0,
-                    total: Number(orderPayload.total) || 0,
-                    payment_method: orderPayload.payment_method || 'Pay on Delivery',
-                    payment_status: orderPayload.payment_status || 'pending',
-                    rider_name: orderPayload.rider_name || 'Alex',
-                    rider_lat: orderPayload.rider_lat || 31.2560,
-                    rider_lng: orderPayload.rider_lng || 75.7030,
-                    delivery_address: orderAddr,
-                    is_food_order: Boolean(orderPayload.is_food_order),
-                    food_status: orderPayload.is_food_order ? (orderPayload.food_status || 'Pending Cook Acceptance') : null,
-                    prep_time_minutes: orderPayload.prep_time_minutes !== undefined ? (parseInt(orderPayload.prep_time_minutes, 10) || 15) : null,
-                    special_instructions: typeof orderPayload.special_instructions === 'string' ? orderPayload.special_instructions : '',
-                    recommendations: typeof orderPayload.recommendations === 'string' ? orderPayload.recommendations : '',
-                    cook_acceptance_status: orderPayload.is_food_order ? (orderPayload.cook_acceptance_status || 'Pending Cook Acceptance') : null,
-                    refund_amount: Number(orderPayload.refund_amount) || 0
-                };
-
-                let orderData = null;
-                let formattedItems = [];
-
-                try {
-                    // 2. Insert core order record with exact column pruning if optional columns not yet migrated
-                    let orderErr = null;
-                    const res = await this._executeWithMissingColumnPruning(
-                        (candidatePayload) => supabase.from('orders').insert([candidatePayload]).select().single(),
-                        coreOrderPayload,
-                        ['id', 'user_id', 'status', 'total']
-                    );
-                    orderData = res.data;
-                    orderErr = res.error;
-
-                    if (orderErr) {
-                        if (orderErr.code === '23505') {
-                            const existing = await this.getOrderById(orderId);
-                            if (existing) return existing;
-                        }
-                        throw new Error(`PostgreSQL order creation failed: ${orderErr.message}`);
-                    }
-
-                    // 3. Insert line items
-                    formattedItems = items.map(item => {
-                        const resolvedProdId = item.product_id || item.productId || item.id || null;
-                        const matched = stockUpdates.find(s => s.productId === resolvedProdId || s.productId === item.product_id);
-                        return {
-                            id: `oi_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
-                            order_id: orderId,
-                            product_id: resolvedProdId,
-                            quantity: matched ? matched.quantity : (Number(item.quantity) || 1),
-                            unit_price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0)
-                        };
-                    });
-
-                    if (formattedItems.length > 0) {
-                        const { error: itemsErr } = await supabase
-                            .from('order_items')
-                            .insert(formattedItems);
-
-                        if (itemsErr) {
-                            throw new Error(`PostgreSQL order items creation failed: ${itemsErr.message}`);
-                        }
-                    }
-                } catch (orderInsertErr) {
-                    // ROLLBACK: Revert reserved stock if order or order_items creation failed
-                    console.error('[Order Placement Transaction Failed, rolling back reserved stock]:', orderInsertErr.message);
-                    try {
-                        await supabase.from('order_items').delete().eq('order_id', orderId);
-                        await supabase.from('orders').delete().eq('id', orderId);
-                    } catch (cleanupErr) { }
-
-                    for (const su of stockUpdates) {
-                        try {
-                            await supabaseDb.inventory.setProductStock(cleanHostel, su.productId, {
-                                stock_left: su.previousStock,
-                                in_stock: su.previousStock > 0
-                            });
-                        } catch (revertErr) { }
-                    }
-                    throw orderInsertErr;
-                }
-
-                // 3b. Record immutable financial pricing snapshot for future orders
-                const itemSnapshots = items.map(item => {
-                    const resolvedProdId = item.product_id || item.productId || item.id || null;
-                    const matched = stockUpdates.find(s => s.productId === resolvedProdId || s.productId === item.product_id);
-                    return {
-                        product_id: resolvedProdId,
-                        product_name: matched ? matched.name : (item.name || 'Campus Item'),
-                        name: matched ? matched.name : (item.name || 'Campus Item'),
-                        quantity: matched ? matched.quantity : (Number(item.quantity) || 1),
-                        admin_cost: matched ? matched.costPrice : (Number(item.cost_price) || 0),
-                        mrp: matched ? matched.mrp : (Number(item.mrp) || 0),
-                        selling_price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0),
-                        price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0),
-                        unit_price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0),
-                        image_url: item.image_url || matched?.image_url || ''
-                    };
-                });
-
-                try {
-                    this.saveOrderSnapshot(orderId, itemSnapshots, cleanHostel, orderPayload);
-                    if (
-                        (typeof orderPayload?.special_instructions === 'string' && orderPayload.special_instructions.trim() !== '') ||
-                        (typeof orderPayload?.recommendations === 'string' && orderPayload.recommendations.trim() !== '')
-                    ) {
-                        await this.saveOrderNotesCloud(orderId, {
-                            special_instructions: orderPayload.special_instructions || '',
-                            recommendations: orderPayload.recommendations || ''
-                        });
-                    }
-                } catch (snapErr) {
-                    console.warn('[Order Snapshot Save Warning]:', snapErr.message);
-                }
-
-                cache.invalidateOrders();
-                cache.invalidateProducts();
-
-                let allGroupStockUpdates = [];
+            async withHostelInventoryMutex(hostelId, fn) {
+                const norm = String(hostelId || 'BH-13').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+                let poolId = norm;
                 try {
                     const hostelGroupService = require('../services/hostelGroupService');
-                    const siblings = hostelGroupService.getSiblingHostels(cleanHostel);
-                    for (const sib of siblings) {
-                        for (const su of stockUpdates) {
-                            allGroupStockUpdates.push({ ...su, hostel_id: sib });
-                        }
-                    }
-                } catch (e) {
-                    allGroupStockUpdates = stockUpdates;
-                }
-
-                return {
-                    ...orderData,
-                    hostel_id: cleanHostel,
-                    delivery_address: orderAddr,
-                    special_instructions: orderData?.special_instructions ?? coreOrderPayload.special_instructions ?? '',
-                    recommendations: orderData?.recommendations ?? coreOrderPayload.recommendations ?? '',
-                    items: formattedItems.map(it => ({ ...it, price: it.unit_price })),
-                    stockUpdates: allGroupStockUpdates.length > 0 ? allGroupStockUpdates : stockUpdates
-                };
-            });
-        },
-
-        _memoryOrderSnapshots: null,
-
-        getAllOrderSnapshots() {
-            if (this._memoryOrderSnapshots) return this._memoryOrderSnapshots;
-            try {
-                const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
-                if (fs.existsSync(snapshotsPath)) {
-                    this._memoryOrderSnapshots = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
-                    return this._memoryOrderSnapshots;
-                }
-            } catch (e) { }
-            this._memoryOrderSnapshots = {};
-            return this._memoryOrderSnapshots;
-        },
-
-        saveOrderSnapshot(orderId, itemSnapshots, hostelId = null, extraMeta = {}) {
-            try {
-                const existingSnapshots = this.getAllOrderSnapshots();
-                existingSnapshots[orderId] = {
-                    ...(existingSnapshots[orderId] || {}),
-                    order_id: orderId,
-                    hostel_id: hostelId || (existingSnapshots[orderId]?.hostel_id) || null,
-                    created_at: existingSnapshots[orderId]?.created_at || new Date().toISOString(),
-                    order_mode: extraMeta.order_mode || existingSnapshots[orderId]?.order_mode || 'DELIVERY',
-                    takeaway_fee: extraMeta.takeaway_fee !== undefined ? extraMeta.takeaway_fee : (existingSnapshots[orderId]?.takeaway_fee || 0),
-                    pickup_store_name: extraMeta.pickup_store_name || existingSnapshots[orderId]?.pickup_store_name || null,
-                    pickup_address: extraMeta.pickup_address || existingSnapshots[orderId]?.pickup_address || null,
-                    pickup_contact: extraMeta.pickup_contact || existingSnapshots[orderId]?.pickup_contact || null,
-                    pickup_maps_url: extraMeta.pickup_maps_url || existingSnapshots[orderId]?.pickup_maps_url || null,
-                    pickup_hours: extraMeta.pickup_hours || existingSnapshots[orderId]?.pickup_hours || null,
-                    is_food_order: extraMeta.is_food_order !== undefined ? Boolean(extraMeta.is_food_order) : Boolean(existingSnapshots[orderId]?.is_food_order),
-                    special_instructions: typeof extraMeta.special_instructions === 'string'
-                        ? extraMeta.special_instructions
-                        : (existingSnapshots[orderId]?.special_instructions || ''),
-                    recommendations: typeof extraMeta.recommendations === 'string'
-                        ? extraMeta.recommendations
-                        : (existingSnapshots[orderId]?.recommendations || ''),
-                    items: itemSnapshots,
-                    stock_restored: existingSnapshots[orderId]?.stock_restored || false
-                };
-                if (!process.env.VERCEL) {
-                    try {
-                        const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
-                        const dir = path.dirname(snapshotsPath);
-                        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-                        fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
-                    } catch (fsErr) { }
-                }
-
-                // Mirror into audit_logs asynchronously
-                const supabase = getSupabaseClient();
-                if (supabase) {
-                    supabase.from('audit_logs').insert([{
-                        id: `audit_snap_${uuidv4().slice(0, 8)}`,
-                        admin_id: 'system',
-                        action: 'ORDER_FINANCIAL_SNAPSHOT',
-                        reason: orderId,
-                        metadata: { items: itemSnapshots, hostel_id: hostelId },
-                        created_at: new Date().toISOString()
-                    }]).then(() => { }).catch(() => { });
-                }
-            } catch (err) {
-                console.warn('[Save Snapshot Error]:', err.message);
-            }
-        },
-
-        getOrderSnapshot(orderId) {
-            return this.getAllOrderSnapshots()[orderId] || null;
-        },
-
-        _memoryOrderNotes: null,
-        _memoryOrderNotesSyncAt: 0,
-
-        async loadOrderNotesCloud(force = false) {
-            if (!force && this._memoryOrderNotes && (Date.now() - this._memoryOrderNotesSyncAt < 3000)) {
-                return this._memoryOrderNotes;
-            }
-            const supabase = getSupabaseClient();
-            if (!supabase) return this._memoryOrderNotes || {};
-            try {
-                const { data, error } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'order_notes_registry')
-                    .maybeSingle();
-                if (!error && data && data.message) {
-                    const parsed = JSON.parse(data.message);
-                    if (parsed && typeof parsed === 'object') {
-                        this._memoryOrderNotes = parsed;
-                        this._memoryOrderNotesSyncAt = Date.now();
-                        return this._memoryOrderNotes;
-                    }
-                }
-            } catch (e) {
-                console.warn('[Order Notes Cloud Read Note]:', e.message);
-            }
-            return this._memoryOrderNotes || {};
-        },
-
-        async saveOrderNotesCloud(orderId, notes = {}) {
-            if (!orderId) return;
-            const instr = typeof notes.special_instructions === 'string'
-                ? notes.special_instructions
-                : (typeof notes.instructions === 'string' ? notes.instructions : '');
-            const rec = typeof notes.recommendations === 'string'
-                ? notes.recommendations
-                : (typeof notes.customer_recommendations === 'string' ? notes.customer_recommendations : '');
-            if (!instr.trim() && !rec.trim()) return;
-
-            const entry = {
-                special_instructions: instr,
-                recommendations: rec,
-                updated_at: new Date().toISOString()
-            };
-            this._memoryOrderNotes = { ...(this._memoryOrderNotes || {}), [orderId]: entry };
-            this._memoryOrderNotesSyncAt = Date.now();
-
-            const supabase = getSupabaseClient();
-            if (!supabase) return;
-            try {
-                const { data: row } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'order_notes_registry')
-                    .maybeSingle();
-                let merged = {};
-                if (row && row.message) {
-                    try { merged = JSON.parse(row.message) || {}; } catch (e) { merged = {}; }
-                }
-                merged[orderId] = entry;
-                const keys = Object.keys(merged);
-                if (keys.length > 250) {
-                    keys.sort((a, b) => String(merged[a]?.updated_at || '').localeCompare(String(merged[b]?.updated_at || '')));
-                    for (const dropKey of keys.slice(0, keys.length - 250)) {
-                        delete merged[dropKey];
-                    }
-                }
-                const nowIso = new Date().toISOString();
-                if (row) {
-                    await supabase.from('app_availability').update({ message: JSON.stringify(merged), updated_at: nowIso }).eq('id', 'order_notes_registry');
-                } else {
-                    await supabase.from('app_availability').insert([{
-                        id: 'order_notes_registry',
-                        is_locked: false,
-                        lock_type: 'NONE',
-                        message: JSON.stringify(merged),
-                        updated_at: nowIso
-                    }]);
-                }
-                this._memoryOrderNotes = merged;
-                this._memoryOrderNotesSyncAt = Date.now();
-            } catch (e) {
-                console.warn('[Order Notes Cloud Save Note]:', e.message);
-            }
-        },
-
-        async deleteOrderNotesCloud(candidateIds = []) {
-            const ids = Array.isArray(candidateIds) ? candidateIds.filter(Boolean) : [candidateIds].filter(Boolean);
-            if (ids.length === 0) return;
-            if (this._memoryOrderNotes) {
-                for (const cid of ids) delete this._memoryOrderNotes[cid];
-            }
-            const supabase = getSupabaseClient();
-            if (!supabase) return;
-            try {
-                const { data: row } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'order_notes_registry')
-                    .maybeSingle();
-                if (!row || !row.message) return;
-                const parsed = JSON.parse(row.message) || {};
-                let changed = false;
-                for (const cid of ids) {
-                    if (parsed[cid] !== undefined) {
-                        delete parsed[cid];
-                        changed = true;
-                    }
-                }
-                if (changed) {
-                    await supabase.from('app_availability').update({ message: JSON.stringify(parsed), updated_at: new Date().toISOString() }).eq('id', 'order_notes_registry');
-                    this._memoryOrderNotes = parsed;
-                    this._memoryOrderNotesSyncAt = Date.now();
-                }
-            } catch (e) {
-                console.warn('[Order Notes Cloud Delete Note]:', e.message);
-            }
-        },
-
-        _restockedOrdersSet: new Set(),
-
-        isOrderRestocked(orderId) {
-            if (!orderId) return false;
-            if (this._restockedOrdersSet.has(orderId)) return true;
-            try {
-                const snapshot = this.getOrderSnapshot(orderId);
-                if (snapshot && snapshot.stock_restored === true) {
-                    this._restockedOrdersSet.add(orderId);
-                    return true;
-                }
-            } catch (e) { }
-            return false;
-        },
-
-        markOrderRestocked(orderId) {
-            if (!orderId) return;
-            this._restockedOrdersSet.add(orderId);
-            try {
-                const existingSnapshots = this.getAllOrderSnapshots();
-                if (!existingSnapshots[orderId]) {
-                    existingSnapshots[orderId] = { order_id: orderId };
-                }
-                existingSnapshots[orderId].stock_restored = true;
-                existingSnapshots[orderId].restocked_at = new Date().toISOString();
-                if (!process.env.VERCEL) {
-                    try {
-                        const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
-                        const dir = path.dirname(snapshotsPath);
-                        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-                        fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
-                    } catch (fsErr) { }
-                }
-            } catch (err) {
-                console.warn('[Mark Restocked Snapshot Warning]:', err.message);
-            }
-        },
-
-        async getOrderById(orderId) {
-            const supabase = getSupabaseClient();
-            if (!supabase) return null;
-
-            const { data: order, error: orderErr } = await supabase
-                .from('orders')
-                .select('*')
-                .eq('id', orderId)
-                .maybeSingle();
-
-            if (orderErr || !order) return null;
-
-            const { data: items } = await supabase
-                .from('order_items')
-                .select('*, products(*)')
-                .eq('order_id', orderId);
-
-            const deliveryMeta = this.parseDeliveryMeta(order.rider_name);
-            const humanRiderName = this.formatRiderDisplayName(order.rider_name, 'Alex');
-
-            const hId = this._extractHostelId(order);
-
-            // Fetch immutable order financial and items snapshot for complete historical consistency
-            const snapshot = this.getOrderSnapshot(orderId);
-            const snapItems = Array.isArray(snapshot?.items) ? snapshot.items : [];
-
-            let rawItems = (items && items.length > 0) ? items : [];
-            if (rawItems.length === 0 && snapItems.length > 0) {
-                rawItems = snapItems.map((si, idx) => ({
-                    id: `snap_${idx}_${orderId}`,
-                    order_id: orderId,
-                    product_id: si.product_id,
-                    quantity: si.quantity || 1,
-                    unit_price: si.selling_price || si.price || si.unit_price || 0,
-                    name: si.name || si.product_name || 'Campus Item',
-                    image_url: si.image_url || '',
-                    products: {
-                        name: si.name || si.product_name,
-                        image_url: si.image_url,
-                        price: si.selling_price || si.price || si.unit_price
-                    }
-                }));
-            }
-
-            const enrichedItems = rawItems.map((it, idx) => {
-                const snap = snapItems.find(s => s.product_id && it.product_id && s.product_id === it.product_id) || snapItems[idx];
-                const resolvedName = it.products?.name || snap?.name || snap?.product_name || it.name || 'Campus Item';
-                const resolvedImage = it.products?.image_url || snap?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60';
-                const resolvedPrice = Number(it.unit_price || it.products?.price || snap?.selling_price || snap?.price || snap?.unit_price || 0);
-                const resolvedQty = Number(it.quantity || snap?.quantity || 1);
-
-                return {
-                    id: it.id || `item_${idx}`,
-                    order_id: it.order_id || orderId,
-                    product_id: it.product_id || snap?.product_id || null,
-                    quantity: resolvedQty,
-                    price: resolvedPrice,
-                    unit_price: resolvedPrice,
-                    name: resolvedName,
-                    image_url: resolvedImage,
-                    products: it.products || (snap ? { name: resolvedName, image_url: resolvedImage, price: resolvedPrice } : null)
-                };
-            });
-
-            const isTakeaway = snapshot?.order_mode === 'TAKEAWAY' || /\[takeaway\]/i.test(order.delivery_address || '');
-            return {
-                ...order,
-                hostel_id: hId,
-                special_instructions: (typeof order.special_instructions === 'string' && order.special_instructions !== '') ? order.special_instructions : (snapshot?.special_instructions || ''),
-                recommendations: (typeof order.recommendations === 'string' && order.recommendations !== '') ? order.recommendations : (snapshot?.recommendations || ''),
-                rider_name: isTakeaway ? 'Store Counter (Self Pickup)' : humanRiderName,
-                delivery_assignment: deliveryMeta,
-                order_mode: isTakeaway ? 'TAKEAWAY' : 'DELIVERY',
-                takeaway_fee: snapshot?.takeaway_fee !== undefined ? snapshot.takeaway_fee : (isTakeaway ? (order.delivery_fee || 0) : 0),
-                pickup_store_name: snapshot?.pickup_store_name || null,
-                pickup_address: snapshot?.pickup_address || null,
-                pickup_contact: snapshot?.pickup_contact || null,
-                pickup_maps_url: snapshot?.pickup_maps_url || null,
-                pickup_hours: snapshot?.pickup_hours || null,
-                items: enrichedItems
-            };
-        },
-
-        async getOrdersByUser(userId) {
-            const supabase = getSupabaseClient();
-            if (!supabase) return { active: [], past: [] };
-
-            const { data: orders, error } = await supabase
-                .from('orders')
-                .select('*, order_items(*, products(*))')
-                .eq('user_id', userId)
-                .order('created_at', { ascending: false });
-
-            if (error || !orders) return { active: [], past: [] };
-
-            const active = [];
-            const past = [];
-
-            for (const o of orders) {
-                const deliveryMeta = this.parseDeliveryMeta(o.rider_name);
-                const humanRiderName = this.formatRiderDisplayName(o.rider_name, 'Alex');
-
-                const snap = this.getOrderSnapshot(o.id);
-                const snapItems = Array.isArray(snap?.items) ? snap.items : [];
-                let rawOI = (o.order_items && o.order_items.length > 0) ? o.order_items : [];
-                if (rawOI.length === 0 && snapItems.length > 0) {
-                    rawOI = snapItems.map((si, idx) => ({
-                        id: `snap_${idx}_${o.id}`,
-                        order_id: o.id,
-                        product_id: si.product_id,
-                        quantity: si.quantity || 1,
-                        unit_price: si.selling_price || si.price || si.unit_price || 0,
-                        name: si.name || si.product_name || 'Campus Item',
-                        image_url: si.image_url || '',
-                        products: {
-                            name: si.name || si.product_name,
-                            image_url: si.image_url,
-                            price: si.selling_price || si.price || si.unit_price
-                        }
-                    }));
-                }
-
-                const formattedItems = rawOI.map((it, idx) => {
-                    const snapItem = snapItems.find(s => s.product_id && it.product_id && s.product_id === it.product_id) || snapItems[idx];
-                    const resolvedName = it.products?.name || snapItem?.name || snapItem?.product_name || it.name || 'Campus Item';
-                    const resolvedImage = it.products?.image_url || snapItem?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60';
-                    const resolvedPrice = Number(it.unit_price || it.products?.price || snapItem?.selling_price || snapItem?.price || snapItem?.unit_price || 0);
-                    const resolvedQty = Number(it.quantity || snapItem?.quantity || 1);
-
-                    return {
-                        id: it.id || `item_${idx}`,
-                        order_id: it.order_id || o.id,
-                        product_id: it.product_id || snapItem?.product_id || null,
-                        quantity: resolvedQty,
-                        price: resolvedPrice,
-                        unit_price: resolvedPrice,
-                        name: resolvedName,
-                        image_url: resolvedImage,
-                        products: it.products || (snapItem ? { name: resolvedName, image_url: resolvedImage, price: resolvedPrice } : null)
-                    };
-                });
-                const itemNames = formattedItems.map(it => `${it.name} (x${it.quantity})`).join(', ');
-                const hId = this._extractHostelId(o);
-                const full = {
-                    ...o,
-                    hostel_id: hId,
-                    special_instructions: (typeof o.special_instructions === 'string' && o.special_instructions !== '') ? o.special_instructions : (snap?.special_instructions || ''),
-                    recommendations: (typeof o.recommendations === 'string' && o.recommendations !== '') ? o.recommendations : (snap?.recommendations || ''),
-                    rider_name: humanRiderName,
-                    delivery_assignment: deliveryMeta,
-                    items: formattedItems,
-                    item_names: itemNames || o.item_names || 'Campus Groceries & Essentials'
-                };
-                if (['Delivered', 'Cancelled'].includes(o.status)) {
-                    past.push(full);
-                } else {
-                    active.push(full);
-                }
-            }
-
-            return { active, past };
-        },
-
-        async getCustomerOrderHistory(customerId) {
-            const supabase = getSupabaseClient();
-            if (!supabase || !customerId) return [];
-
-            // 1. Fetch user record if exists to get associated email and phone
-            const { data: userRecord } = await supabase
-                .from('users')
-                .select('id, email, phone')
-                .eq('id', customerId)
-                .maybeSingle();
-
-            // Use parameterized single-column equality lookups merged by order ID to eliminate PostgREST .or(...) string interpolation
-            const queries = [
-                supabase.from('orders').select('*, order_items(*, products(*))').eq('user_id', String(customerId)).order('created_at', { ascending: false })
-            ];
-            if (userRecord?.email && userRecord.email.length > 3) {
-                queries.push(
-                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_email', userRecord.email).order('created_at', { ascending: false })
-                );
-            } else if (String(customerId).includes('@')) {
-                queries.push(
-                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_email', String(customerId)).order('created_at', { ascending: false })
-                );
-            }
-            if (userRecord?.phone && userRecord.phone.length >= 10) {
-                queries.push(
-                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_phone', userRecord.phone).order('created_at', { ascending: false })
-                );
-            } else if (/^\+?\d{10,13}$/.test(String(customerId).trim())) {
-                queries.push(
-                    supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_phone', String(customerId).trim()).order('created_at', { ascending: false })
-                );
-            }
-
-            const results = await Promise.all(queries);
-            const dedupOrdersMap = new Map();
-            let error = null;
-            for (const r of results) {
-                if (r.error) error = r.error;
-                if (Array.isArray(r.data)) {
-                    for (const ord of r.data) {
-                        if (ord && ord.id && !dedupOrdersMap.has(ord.id)) {
-                            dedupOrdersMap.set(ord.id, ord);
-                        }
-                    }
-                }
-            }
-            const orders = Array.from(dedupOrdersMap.values()).sort(
-                (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-            );
-
-            if ((error && orders.length === 0) || !orders) return [];
-
-            return orders.map(o => {
-                const deliveryMeta = this.parseDeliveryMeta(o.rider_name);
-                const humanRiderName = this.formatRiderDisplayName(o.rider_name, 'Alex');
-
-                const formattedItems = (o.order_items || []).map(it => ({
-                    id: it.id,
-                    order_id: it.order_id,
-                    product_id: it.product_id,
-                    quantity: Number(it.quantity) || 1,
-                    price: Number(it.unit_price || it.products?.price || 0),
-                    unit_price: Number(it.unit_price || it.products?.price || 0),
-                    name: it.products?.name || it.name || 'Campus Item',
-                    image_url: it.products?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'
-                }));
-                const itemSummary = formattedItems.map(it => `${it.name} (x${it.quantity})`).join(', ');
-                return {
-                    ...o,
-                    rider_name: humanRiderName,
-                    delivery_assignment: deliveryMeta,
-                    items: formattedItems,
-                    items_summary: itemSummary,
-                    item_count: formattedItems.reduce((acc, i) => acc + i.quantity, 0),
-                    item_names: itemSummary || 'Campus Groceries & Essentials'
-                };
-            });
-        },
-
-        async getAllOrders(filters = {}) {
-            const hostelId = typeof filters === 'string' ? filters : (filters?.hostel_id || null);
-            const supabase = getSupabaseClient();
-            if (!supabase) return [];
-
-            let query = supabase.from('orders').select('*, order_items(*, products(*))');
-            if (hostelId && hostelId !== 'all') {
-                try {
-                    query = query.eq('hostel_id', hostelId);
+                    poolId = hostelGroupService.getSharedPoolId(norm);
                 } catch (e) { }
-            }
-            query = query.order('created_at', { ascending: false });
+                const lockKey = `inv_lock:${poolId}`;
+                const prevLock = this._hostelInventoryLocks.get(lockKey) || Promise.resolve();
+                let release;
+                const currentLock = new Promise(resolve => { release = resolve; });
+                this._hostelInventoryLocks.set(lockKey, currentLock);
 
-            let { data: orders, error } = await query;
-            if (error) {
-                // If column hostel_id does not exist, query without it and filter
-                const { data: allOrders, error: fallbackErr } = await supabase.from('orders').select('*, order_items(*, products(*))').order('created_at', { ascending: false });
-                if (fallbackErr || !allOrders) return [];
-                orders = allOrders;
-            }
+                await prevLock.catch(() => { });
 
-            if (!orders) return [];
-
-            let formatted = orders.map(o => {
-                const deliveryMeta = this.parseDeliveryMeta(o.rider_name);
-                const humanRiderName = this.formatRiderDisplayName(o.rider_name, 'Unassigned');
-                const hId = this._extractHostelId(o);
-
-                const snap = this.getOrderSnapshot(o.id);
-                const snapItems = Array.isArray(snap?.items) ? snap.items : [];
-                let rawOI = (o.order_items && o.order_items.length > 0) ? o.order_items : [];
-                if (rawOI.length === 0 && snapItems.length > 0) {
-                    rawOI = snapItems.map((si, idx) => ({
-                        id: `snap_${idx}_${o.id}`,
-                        order_id: o.id,
-                        product_id: si.product_id,
-                        quantity: si.quantity || 1,
-                        unit_price: si.selling_price || si.price || si.unit_price || 0,
-                        name: si.name || si.product_name || 'Campus Item',
-                        image_url: si.image_url || '',
-                        products: {
-                            name: si.name || si.product_name,
-                            image_url: si.image_url,
-                            price: si.selling_price || si.price || si.unit_price
-                        }
-                    }));
+                try {
+                    return await fn();
+                } finally {
+                    release();
+                    if (this._hostelInventoryLocks.get(lockKey) === currentLock) {
+                        this._hostelInventoryLocks.delete(lockKey);
+                    }
                 }
+            },
 
-                const formattedItems = rawOI.map((it, idx) => {
-                    const snapItem = snapItems.find(s => s.product_id && it.product_id && s.product_id === it.product_id) || snapItems[idx];
-                    const resolvedName = it.products?.name || snapItem?.name || snapItem?.product_name || it.name || 'Campus Item';
-                    const resolvedImage = it.products?.image_url || snapItem?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60';
-                    const resolvedPrice = Number(it.unit_price || it.products?.price || snapItem?.selling_price || snapItem?.price || snapItem?.unit_price || 0);
-                    const resolvedQty = Number(it.quantity || snapItem?.quantity || 1);
+            async withOrderCancelLock(orderId, fn) {
+                const lockKey = `cancel:${orderId}`;
+                const prevLock = this._orderCancelLocks.get(lockKey) || Promise.resolve();
+                let release;
+                const currentLock = new Promise(resolve => { release = resolve; });
+                this._orderCancelLocks.set(lockKey, currentLock);
 
-                    return {
-                        id: it.id || `item_${idx}`,
-                        order_id: it.order_id || o.id,
-                        product_id: it.product_id || snapItem?.product_id || null,
-                        quantity: resolvedQty,
-                        price: resolvedPrice,
-                        unit_price: resolvedPrice,
-                        name: resolvedName,
-                        image_url: resolvedImage,
-                        products: it.products || (snapItem ? { name: resolvedName, image_url: resolvedImage, price: resolvedPrice } : null)
-                    };
-                });
-                const itemNames = formattedItems.map(it => `${it.name} (x${it.quantity})`).join(', ');
-                return {
-                    ...o,
-                    hostel_id: hId,
-                    special_instructions: (typeof o.special_instructions === 'string' && o.special_instructions !== '') ? o.special_instructions : (snap?.special_instructions || ''),
-                    recommendations: (typeof o.recommendations === 'string' && o.recommendations !== '') ? o.recommendations : (snap?.recommendations || ''),
-                    rider_name: humanRiderName,
-                    delivery_assignment: deliveryMeta,
-                    items: formattedItems,
-                    item_names: itemNames || o.item_names || 'Campus Groceries & Essentials'
-                };
-            });
+                await prevLock.catch(() => { });
 
-            if (hostelId && hostelId !== 'all') {
-                const normTarget = this._normalizeHostelId(hostelId);
-                formatted = formatted.filter(o => this._matchHostel(o.hostel_id, normTarget));
-            }
+                try {
+                    return await fn();
+                } finally {
+                    release();
+                    if (this._orderCancelLocks.get(lockKey) === currentLock) {
+                        this._orderCancelLocks.delete(lockKey);
+                    }
+                }
+            },
 
-            return formatted;
-        },
-
-        async cancelOrder(orderId, reason = 'User requested cancellation', actor = 'system') {
-            if (!orderId) throw new Error('Order ID is required');
-
-            return await this.withOrderCancelLock(orderId, async () => {
+            async createOrder(orderPayload, items) {
                 const supabase = getSupabaseClient();
                 if (!supabase) throw new Error('PostgreSQL client unavailable');
 
-                // 1. Authoritatively fetch current order
-                let order = null;
-                try {
-                    order = await this.getOrderById(orderId);
-                } catch (e) { }
-
-                if (!order) {
-                    const snap = this.getOrderSnapshot(orderId);
-                    if (snap) {
-                        order = {
-                            id: orderId,
-                            hostel_id: snap.hostel_id || 'BH-13',
-                            delivery_address: snap.delivery_address || `[${snap.hostel_id || 'BH-13'}]`,
-                            status: snap.status || 'Order Placed',
-                            items: Array.isArray(snap.items) ? snap.items : (Array.isArray(snap) ? snap : [])
-                        };
-                    }
+                if (!items || items.length === 0) {
+                    throw new Error('Cart is empty. Please add items before checking out.');
                 }
 
-                if (!order) {
-                    throw new Error('Order not found');
-                }
+                const rawHostel = orderPayload.hostel_id || orderPayload.delivery_address || 'BH-13';
+                const cleanHostel = this._normalizeHostelId(rawHostel) || 'BH-13';
 
-                const currentStatus = String(order.status || '').toLowerCase().trim();
+                // ATOMIC STOCK RESERVATION UNDER HOSTEL INVENTORY MUTEX
+                return await this.withHostelInventoryMutex(cleanHostel, async () => {
+                    // 1. Authoritatively verify products & stock from PostgreSQL
+                    const productIds = items.map(i => i.product_id).filter(Boolean);
+                    const { data: dbProducts, error: prodFetchErr } = await supabase
+                        .from('products')
+                        .select('id, name, price, cost_price, mrp, tags, in_stock')
+                        .in('id', productIds);
 
-                // Idempotent Fast Return: If already cancelled, do not double-cancel or double-restock
-                if (['cancelled', 'canceled', 'rejected'].includes(currentStatus)) {
-                    return {
-                        success: true,
-                        alreadyCancelled: true,
-                        message: 'Order is already cancelled',
-                        order
-                    };
-                }
+                    if (prodFetchErr) throw new Error(`Failed to verify products: ${prodFetchErr.message}`);
+                    const prodMap = new Map((dbProducts || []).map(p => [p.id, p]));
 
-                // Strict Disallowance: If order is Out for Delivery or Delivered, reject cancellation
-                // for regular students/customers. Platform admins have full operational authority to cancel or update any order.
-                const isAdmin = actor === 'admin' || actor === 'owner';
-                if (!isAdmin) {
-                    if (currentStatus.includes('out') || currentStatus.includes('route') || currentStatus.includes('dispatch') || currentStatus.includes('transit')) {
-                        throw new Error('Cannot cancel order: Your order is already out for delivery.');
-                    }
-                    if (currentStatus.includes('deliver')) {
-                        throw new Error('Cannot cancel order: Your order has already been delivered.');
-                    }
-                }
-
-                // 2. Conditional Atomic DB Update to prevent race conditions (supports order_ prefix normalization)
-                const cancelTargetId = order.id || orderId;
-                const altCancelId = cancelTargetId.startsWith('order_') ? cancelTargetId.replace('order_', '') : `order_${cancelTargetId}`;
-                let { data: updatedOrder, error: updateErr } = await supabase
-                    .from('orders')
-                    .update({ status: 'Cancelled' })
-                    .eq('id', cancelTargetId)
-                    .select()
-                    .maybeSingle();
-
-                if (!updatedOrder && !updateErr && altCancelId !== cancelTargetId) {
-                    const retryCancel = await supabase
-                        .from('orders')
-                        .update({ status: 'Cancelled' })
-                        .eq('id', altCancelId)
-                        .select()
-                        .maybeSingle();
-                    updatedOrder = retryCancel.data;
-                    updateErr = retryCancel.error;
-                }
-
-                if (updateErr) {
-                    throw new Error(`PostgreSQL order cancellation failed: ${updateErr.message}`);
-                }
-
-                const finalOrder = updatedOrder || { ...order, status: 'Cancelled' };
-
-                // 3. Idempotent & Isolated Stock Restoration
-                if (!this.isOrderRestocked(orderId)) {
-                    // Mark restocked synchronously immediately to block concurrent restorations
-                    this.markOrderRestocked(orderId);
-
-                    const targetHostel = this._extractHostelId(order) || order.hostel_id || 'BH-13';
-                    let items = order.items || [];
-                    if (!items.length) {
-                        const snap = this.getOrderSnapshot(orderId);
-                        if (snap && Array.isArray(snap.items)) items = snap.items;
-                        else if (Array.isArray(snap)) items = snap;
+                    // Aggregate requested quantities per productId first to prevent duplicate-line overselling
+                    const totalQtyByProduct = new Map();
+                    for (const item of items) {
+                        const pid = item.product_id;
+                        if (!pid) continue;
+                        const q = Math.max(1, Number(item.quantity) || 1);
+                        totalQtyByProduct.set(pid, (totalQtyByProduct.get(pid) || 0) + q);
                     }
 
-                    if (!items || items.length === 0) {
-                        try {
-                            const { data: dbItems } = await supabase
-                                .from('order_items')
-                                .select('product_id, quantity')
-                                .eq('order_id', orderId);
-                            if (dbItems && dbItems.length > 0) items = dbItems;
-                        } catch (e) { }
-                    }
+                    // Force fresh fetch of hostel inventory under lock
+                    const hostelInv = await supabaseDb.inventory.getHostelInventory(cleanHostel, true);
 
-                    if (items && items.length > 0) {
-                        await this.withHostelInventoryMutex(targetHostel, async () => {
-                            let broadcastInventoryUpdate;
-                            try {
-                                const rt = require('../realtime');
-                                broadcastInventoryUpdate = rt.broadcastInventoryUpdate;
-                            } catch (e) { }
+                    const stockUpdates = [];
+                    const checkedProductTotals = new Set();
+                    for (const item of items) {
+                        const p = prodMap.get(item.product_id);
+                        if (!p) {
+                            throw new Error(`Product "${item.name || item.product_id}" is no longer available in the campus store.`);
+                        }
 
-                            for (const item of items) {
-                                const pId = item.product_id || item.productId || item.id;
-                                const qty = Math.max(0, Number(item.quantity) || 0);
-                                if (pId && qty > 0) {
-                                    try {
-                                        const updated = await supabaseDb.products.adjustStock(pId, qty, targetHostel);
-                                        if (typeof broadcastInventoryUpdate === 'function') {
-                                            broadcastInventoryUpdate(pId, updated.stock_left, updated.in_stock, targetHostel);
-                                        }
-                                        console.log(`[Order Restock] Restocked +${qty} units for product ${pId} in ${targetHostel} (New stock: ${updated.stock_left})`);
-                                    } catch (pErr) {
-                                        console.warn(`[Order Restock Error] Product ${pId}:`, pErr.message);
-                                    }
-                                }
-                            }
+                        // Check hostel-isolated stock: ALL STOCK DEFAULTS TO 0 UNLESS OVERRIDDEN BY STORE MANAGER
+                        let currentStock = 0;
+                        let currentInStock = false;
+                        const override = hostelInv[p.id];
+                        if (override !== undefined && !override.deleted) {
+                            currentStock = Math.max(0, Number(override.stock_left) || 0);
+                            currentInStock = Boolean(override.in_stock && currentStock > 0);
+                        }
+
+                        const reqQty = Math.max(1, Number(item.quantity) || 1);
+                        const totalReqForProduct = totalQtyByProduct.get(p.id) || reqQty;
+
+                        if (!currentInStock || currentStock <= 0) {
+                            throw new Error(`"${p.name}" is currently out of stock in ${cleanHostel}.`);
+                        }
+                        if (totalReqForProduct > currentStock) {
+                            throw new Error(`Only ${currentStock} unit(s) of "${p.name}" available in ${cleanHostel}. Please adjust quantity.`);
+                        }
+
+                        if (checkedProductTotals.has(p.id)) {
+                            continue;
+                        }
+                        checkedProductTotals.add(p.id);
+
+                        const newStock = Math.max(0, currentStock - totalReqForProduct);
+                        const newInStock = newStock > 0;
+                        const currentTags = (p.tags || '')
+                            .split(',')
+                            .map(t => t.trim())
+                            .filter(t => t && !t.startsWith('stock:'));
+                        currentTags.push(`stock:${newStock}`);
+                        const updatedTags = currentTags.join(', ');
+
+                        stockUpdates.push({
+                            productId: p.id,
+                            name: p.name,
+                            previousStock: currentStock,
+                            originalTags: p.tags || '',
+                            deltaQty: totalReqForProduct,
+                            newStock,
+                            newInStock,
+                            updatedTags,
+                            costPrice: Number(p.cost_price) || 0,
+                            sellingPrice: Number(p.price) || 0,
+                            mrp: Number(p.mrp || p.price) || 0,
+                            quantity: totalReqForProduct,
+                            hostel_id: cleanHostel
                         });
                     }
-                }
 
-                cache.invalidateOrders();
-                cache.invalidateProducts();
+                        // ATOMIC PRE-RESERVATION: Relative CAS decrement and persist stock inside retry loop before order entity creation
+                        await supabaseDb.inventory.deductStockBatch(cleanHostel, stockUpdates);
 
+                        const orderId = orderPayload.id || `order_${uuidv4().slice(0, 8)}`;
+                        let orderAddr = (orderPayload.delivery_address || `${cleanHostel} (Block A), Room 304`).trim();
+                        if (!orderAddr.toUpperCase().startsWith(`[${cleanHostel}]`)) {
+                            orderAddr = `[${cleanHostel}] ${orderAddr.replace(/^\[(BH|GH)[-\s]?\d+\]\s*/i, '')}`;
+                        }
+
+                        const coreOrderPayload = {
+                            id: orderId,
+                            hostel_id: cleanHostel,
+                            user_id: orderPayload.user_id,
+                            customer_name: orderPayload.customer_name || 'Student',
+                            customer_phone: orderPayload.customer_phone || '',
+                            customer_email: orderPayload.customer_email || '',
+                            status: orderPayload.status || 'Order Placed',
+                            subtotal: Number(orderPayload.subtotal) || 0,
+                            delivery_fee: Number(orderPayload.delivery_fee) || 0,
+                            platform_fee: Number(orderPayload.platform_fee) || 0,
+                            tax: Number(orderPayload.tax) || 0,
+                            total: Number(orderPayload.total) || 0,
+                            payment_method: orderPayload.payment_method || 'Pay on Delivery',
+                            payment_status: orderPayload.payment_status || 'pending',
+                            rider_name: orderPayload.rider_name || 'Alex',
+                            rider_lat: orderPayload.rider_lat || 31.2560,
+                            rider_lng: orderPayload.rider_lng || 75.7030,
+                            delivery_address: orderAddr,
+                            is_food_order: Boolean(orderPayload.is_food_order),
+                            food_status: orderPayload.is_food_order ? (orderPayload.food_status || 'Pending Cook Acceptance') : null,
+                            prep_time_minutes: orderPayload.prep_time_minutes !== undefined ? (parseInt(orderPayload.prep_time_minutes, 10) || 15) : null,
+                            special_instructions: typeof orderPayload.special_instructions === 'string' ? orderPayload.special_instructions : '',
+                            recommendations: typeof orderPayload.recommendations === 'string' ? orderPayload.recommendations : '',
+                            cook_acceptance_status: orderPayload.is_food_order ? (orderPayload.cook_acceptance_status || 'Pending Cook Acceptance') : null,
+                            refund_amount: Number(orderPayload.refund_amount) || 0
+                        };
+
+                        let orderData = null;
+                        let formattedItems = [];
+
+                        try {
+                            // 2. Insert core order record with exact column pruning if optional columns not yet migrated
+                            let orderErr = null;
+                            const res = await this._executeWithMissingColumnPruning(
+                                (candidatePayload) => supabase.from('orders').insert([candidatePayload]).select().single(),
+                                coreOrderPayload,
+                                ['id', 'user_id', 'status', 'total']
+                            );
+                            orderData = res.data;
+                            orderErr = res.error;
+
+                            if (orderErr) {
+                                if (orderErr.code === '23505') {
+                                    const existing = await this.getOrderById(orderId);
+                                    if (existing) return existing;
+                                }
+                                throw new Error(`PostgreSQL order creation failed: ${orderErr.message}`);
+                            }
+
+                            // 3. Insert line items
+                            formattedItems = items.map(item => {
+                                const resolvedProdId = item.product_id || item.productId || item.id || null;
+                                const matched = stockUpdates.find(s => s.productId === resolvedProdId || s.productId === item.product_id);
+                                return {
+                                    id: `oi_${uuidv4().replace(/-/g, '').slice(0, 16)}`,
+                                    order_id: orderId,
+                                    product_id: resolvedProdId,
+                                    quantity: Math.max(1, Number(item.quantity) || 1),
+                                    unit_price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0)
+                                };
+                            });
+
+                            if (formattedItems.length > 0) {
+                                const { error: itemsErr } = await supabase
+                                    .from('order_items')
+                                    .insert(formattedItems);
+
+                                if (itemsErr) {
+                                    throw new Error(`PostgreSQL order items creation failed: ${itemsErr.message}`);
+                                }
+                            }
+                        } catch (orderInsertErr) {
+                            // ROLLBACK: Revert reserved stock atomically via CAS delta if order or order_items creation failed
+                            console.error('[Order Placement Transaction Failed, rolling back reserved stock]:', orderInsertErr.message);
+                            try {
+                                await supabase.from('order_items').delete().eq('order_id', orderId);
+                                await supabase.from('orders').delete().eq('id', orderId);
+                            } catch (cleanupErr) { }
+
+                            try {
+                                await supabaseDb.inventory.restoreStockBatch(cleanHostel, stockUpdates);
+                            } catch (revertErr) {
+                                for (const su of stockUpdates) {
+                                    try {
+                                        await supabaseDb.inventory.setProductStock(cleanHostel, su.productId, {
+                                            stock_left: su.previousStock,
+                                            in_stock: su.previousStock > 0
+                                        });
+                                    } catch (e2) { }
+                                }
+                            }
+                            throw orderInsertErr;
+                        }
+
+                        // 3b. Record immutable financial pricing snapshot for future orders
+                        const itemSnapshots = items.map(item => {
+                            const resolvedProdId = item.product_id || item.productId || item.id || null;
+                            const matched = stockUpdates.find(s => s.productId === resolvedProdId || s.productId === item.product_id);
+                            return {
+                                product_id: resolvedProdId,
+                                product_name: matched ? matched.name : (item.name || 'Campus Item'),
+                                name: matched ? matched.name : (item.name || 'Campus Item'),
+                                quantity: Math.max(1, Number(item.quantity) || 1),
+                                admin_cost: matched ? matched.costPrice : (Number(item.cost_price) || 0),
+                                mrp: matched ? matched.mrp : (Number(item.mrp) || 0),
+                                selling_price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0),
+                                price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0),
+                                unit_price: matched ? matched.sellingPrice : (Number(item.price || item.unit_price) || 0),
+                                image_url: item.image_url || matched?.image_url || ''
+                            };
+                        });
+
+                        try {
+                            this.saveOrderSnapshot(orderId, itemSnapshots, cleanHostel, orderPayload);
+                            if (
+                                (typeof orderPayload?.special_instructions === 'string' && orderPayload.special_instructions.trim() !== '') ||
+                                (typeof orderPayload?.recommendations === 'string' && orderPayload.recommendations.trim() !== '')
+                            ) {
+                                await this.saveOrderNotesCloud(orderId, {
+                                    special_instructions: orderPayload.special_instructions || '',
+                                    recommendations: orderPayload.recommendations || ''
+                                });
+                            }
+                        } catch (snapErr) {
+                            console.warn('[Order Snapshot Save Warning]:', snapErr.message);
+                        }
+
+                        cache.invalidateOrders();
+                        cache.invalidateProducts();
+
+                        let allGroupStockUpdates = [];
+                        try {
+                            const hostelGroupService = require('../services/hostelGroupService');
+                            const siblings = hostelGroupService.getSiblingHostels(cleanHostel);
+                            for (const sib of siblings) {
+                                for (const su of stockUpdates) {
+                                    allGroupStockUpdates.push({ ...su, hostel_id: sib });
+                                }
+                            }
+                        } catch (e) {
+                            allGroupStockUpdates = stockUpdates;
+                        }
+
+                        return {
+                            ...orderData,
+                            hostel_id: cleanHostel,
+                            delivery_address: orderAddr,
+                            special_instructions: orderData?.special_instructions ?? coreOrderPayload.special_instructions ?? '',
+                            recommendations: orderData?.recommendations ?? coreOrderPayload.recommendations ?? '',
+                            items: formattedItems.map(it => ({ ...it, price: it.unit_price })),
+                            stockUpdates: allGroupStockUpdates.length > 0 ? allGroupStockUpdates : stockUpdates
+                        };
+                    });
+            },
+
+            _memoryOrderSnapshots: null,
+
+            getAllOrderSnapshots() {
+                if (this._memoryOrderSnapshots) return this._memoryOrderSnapshots;
                 try {
-                    const rt = require('../realtime');
-                    if (typeof rt.broadcastStatusUpdate === 'function') {
-                        rt.broadcastStatusUpdate(orderId, 'Cancelled');
+                    const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
+                    if (fs.existsSync(snapshotsPath)) {
+                        this._memoryOrderSnapshots = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
+                        return this._memoryOrderSnapshots;
                     }
                 } catch (e) { }
+                this._memoryOrderSnapshots = {};
+                return this._memoryOrderSnapshots;
+            },
 
-                return {
-                    success: true,
-                    alreadyCancelled: false,
-                    message: 'Order cancelled successfully',
-                    order: finalOrder
+            saveOrderSnapshot(orderId, itemSnapshots, hostelId = null, extraMeta = {}) {
+                try {
+                    const existingSnapshots = this.getAllOrderSnapshots();
+                    existingSnapshots[orderId] = {
+                        ...(existingSnapshots[orderId] || {}),
+                        order_id: orderId,
+                        hostel_id: hostelId || (existingSnapshots[orderId]?.hostel_id) || null,
+                        created_at: existingSnapshots[orderId]?.created_at || new Date().toISOString(),
+                        order_mode: extraMeta.order_mode || existingSnapshots[orderId]?.order_mode || 'DELIVERY',
+                        takeaway_fee: extraMeta.takeaway_fee !== undefined ? extraMeta.takeaway_fee : (existingSnapshots[orderId]?.takeaway_fee || 0),
+                        pickup_store_name: extraMeta.pickup_store_name || existingSnapshots[orderId]?.pickup_store_name || null,
+                        pickup_address: extraMeta.pickup_address || existingSnapshots[orderId]?.pickup_address || null,
+                        pickup_contact: extraMeta.pickup_contact || existingSnapshots[orderId]?.pickup_contact || null,
+                        pickup_maps_url: extraMeta.pickup_maps_url || existingSnapshots[orderId]?.pickup_maps_url || null,
+                        pickup_hours: extraMeta.pickup_hours || existingSnapshots[orderId]?.pickup_hours || null,
+                        is_food_order: extraMeta.is_food_order !== undefined ? Boolean(extraMeta.is_food_order) : Boolean(existingSnapshots[orderId]?.is_food_order),
+                        special_instructions: typeof extraMeta.special_instructions === 'string'
+                            ? extraMeta.special_instructions
+                            : (existingSnapshots[orderId]?.special_instructions || ''),
+                        recommendations: typeof extraMeta.recommendations === 'string'
+                            ? extraMeta.recommendations
+                            : (existingSnapshots[orderId]?.recommendations || ''),
+                        items: itemSnapshots,
+                        stock_restored: existingSnapshots[orderId]?.stock_restored || false
+                    };
+                    if (!process.env.VERCEL) {
+                        try {
+                            const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
+                            const dir = path.dirname(snapshotsPath);
+                            if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+                            fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
+                        } catch (fsErr) { }
+                    }
+
+                    // Mirror into audit_logs asynchronously
+                    const supabase = getSupabaseClient();
+                    if (supabase) {
+                        supabase.from('audit_logs').insert([{
+                            id: `audit_snap_${uuidv4().slice(0, 8)}`,
+                            admin_id: 'system',
+                            action: 'ORDER_FINANCIAL_SNAPSHOT',
+                            reason: orderId,
+                            metadata: { items: itemSnapshots, hostel_id: hostelId },
+                            created_at: new Date().toISOString()
+                        }]).then(() => { }).catch(() => { });
+                    }
+                } catch (err) {
+                    console.warn('[Save Snapshot Error]:', err.message);
+                }
+            },
+
+            getOrderSnapshot(orderId) {
+                return this.getAllOrderSnapshots()[orderId] || null;
+            },
+
+            _memoryOrderNotes: null,
+            _memoryOrderNotesSyncAt: 0,
+
+            async loadOrderNotesCloud(force = false) {
+                if (!force && this._memoryOrderNotes && (Date.now() - this._memoryOrderNotesSyncAt < 3000)) {
+                    return this._memoryOrderNotes;
+                }
+                const supabase = getSupabaseClient();
+                if (!supabase) return this._memoryOrderNotes || {};
+                try {
+                    const { data, error } = await supabase
+                        .from('app_availability')
+                        .select('message')
+                        .eq('id', 'order_notes_registry')
+                        .maybeSingle();
+                    if (!error && data && data.message) {
+                        const parsed = JSON.parse(data.message);
+                        if (parsed && typeof parsed === 'object') {
+                            this._memoryOrderNotes = parsed;
+                            this._memoryOrderNotesSyncAt = Date.now();
+                            return this._memoryOrderNotes;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('[Order Notes Cloud Read Note]:', e.message);
+                }
+                return this._memoryOrderNotes || {};
+            },
+
+            async saveOrderNotesCloud(orderId, notes = {}) {
+                if (!orderId) return;
+                const instr = typeof notes.special_instructions === 'string'
+                    ? notes.special_instructions
+                    : (typeof notes.instructions === 'string' ? notes.instructions : '');
+                const rec = typeof notes.recommendations === 'string'
+                    ? notes.recommendations
+                    : (typeof notes.customer_recommendations === 'string' ? notes.customer_recommendations : '');
+                if (!instr.trim() && !rec.trim()) return;
+
+                const entry = {
+                    special_instructions: instr,
+                    recommendations: rec,
+                    updated_at: new Date().toISOString()
                 };
-            });
-        },
+                this._memoryOrderNotes = { ...(this._memoryOrderNotes || {}), [orderId]: entry };
+                this._memoryOrderNotesSyncAt = Date.now();
 
-        async updateStatus(orderId, status, options = {}) {
-            const normStatus = String(status || '').trim();
-            const isCancelling = ['cancelled', 'canceled', 'rejected'].includes(normStatus.toLowerCase());
+                const supabase = getSupabaseClient();
+                if (!supabase) return;
+                try {
+                    const { data: row } = await supabase
+                        .from('app_availability')
+                        .select('message')
+                        .eq('id', 'order_notes_registry')
+                        .maybeSingle();
+                    let merged = {};
+                    if (row && row.message) {
+                        try { merged = JSON.parse(row.message) || {}; } catch (e) { merged = {}; }
+                    }
+                    merged[orderId] = entry;
+                    const keys = Object.keys(merged);
+                    if (keys.length > 250) {
+                        keys.sort((a, b) => String(merged[a]?.updated_at || '').localeCompare(String(merged[b]?.updated_at || '')));
+                        for (const dropKey of keys.slice(0, keys.length - 250)) {
+                            delete merged[dropKey];
+                        }
+                    }
+                    const nowIso = new Date().toISOString();
+                    if (row) {
+                        await supabase.from('app_availability').update({ message: JSON.stringify(merged), updated_at: nowIso }).eq('id', 'order_notes_registry');
+                    } else {
+                        await supabase.from('app_availability').insert([{
+                            id: 'order_notes_registry',
+                            is_locked: false,
+                            lock_type: 'NONE',
+                            message: JSON.stringify(merged),
+                            updated_at: nowIso
+                        }]);
+                    }
+                    this._memoryOrderNotes = merged;
+                    this._memoryOrderNotesSyncAt = Date.now();
+                } catch (e) {
+                    console.warn('[Order Notes Cloud Save Note]:', e.message);
+                }
+            },
 
-            if (isCancelling) {
-                const cancelRes = await this.cancelOrder(orderId, options.reason || 'Status updated to Cancelled', 'admin');
-                return cancelRes.order;
-            }
+            async deleteOrderNotesCloud(candidateIds = []) {
+                const ids = Array.isArray(candidateIds) ? candidateIds.filter(Boolean) : [candidateIds].filter(Boolean);
+                if (ids.length === 0) return;
+                if (this._memoryOrderNotes) {
+                    for (const cid of ids) delete this._memoryOrderNotes[cid];
+                }
+                const supabase = getSupabaseClient();
+                if (!supabase) return;
+                try {
+                    const { data: row } = await supabase
+                        .from('app_availability')
+                        .select('message')
+                        .eq('id', 'order_notes_registry')
+                        .maybeSingle();
+                    if (!row || !row.message) return;
+                    const parsed = JSON.parse(row.message) || {};
+                    let changed = false;
+                    for (const cid of ids) {
+                        if (parsed[cid] !== undefined) {
+                            delete parsed[cid];
+                            changed = true;
+                        }
+                    }
+                    if (changed) {
+                        await supabase.from('app_availability').update({ message: JSON.stringify(parsed), updated_at: new Date().toISOString() }).eq('id', 'order_notes_registry');
+                        this._memoryOrderNotes = parsed;
+                        this._memoryOrderNotesSyncAt = Date.now();
+                    }
+                } catch (e) {
+                    console.warn('[Order Notes Cloud Delete Note]:', e.message);
+                }
+            },
 
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('PostgreSQL client unavailable');
+            _restockedOrdersSet: new Set(),
 
-            const updatePayload = { status: normStatus };
-            if (options.payment_method) updatePayload.payment_method = options.payment_method;
-            if (options.payment_status) updatePayload.payment_status = options.payment_status;
-            if (options.is_food_order !== undefined) updatePayload.is_food_order = Boolean(options.is_food_order);
-            if (options.food_status !== undefined) updatePayload.food_status = options.food_status;
-            if (options.cook_id !== undefined) updatePayload.cook_id = options.cook_id;
-            if (options.cook_name !== undefined) updatePayload.cook_name = options.cook_name;
-            if (options.prep_time_minutes !== undefined) updatePayload.prep_time_minutes = options.prep_time_minutes;
-            if (options.refund_amount !== undefined) updatePayload.refund_amount = Number(options.refund_amount) || 0;
-            if (options.cook_assigned_at !== undefined) updatePayload.cook_assigned_at = options.cook_assigned_at;
-            if (options.cook_acceptance_status !== undefined) updatePayload.cook_acceptance_status = options.cook_acceptance_status;
-            if (options.cook_accepted_at !== undefined) updatePayload.cook_accepted_at = options.cook_accepted_at;
-            if (options.cook_rejected_by !== undefined) updatePayload.cook_rejected_by = options.cook_rejected_by;
-            if (options.cook_rejection_reason !== undefined) updatePayload.cook_rejection_reason = options.cook_rejection_reason;
-            if (options.cook_rejected_at !== undefined) updatePayload.cook_rejected_at = options.cook_rejected_at;
-            if (options.rejected_cooks !== undefined) updatePayload.rejected_cooks = options.rejected_cooks;
-            if (options.special_instructions !== undefined) updatePayload.special_instructions = options.special_instructions;
-            if (options.recommendations !== undefined) updatePayload.recommendations = options.recommendations;
-            if (options.cooking_started_at !== undefined) updatePayload.cooking_started_at = options.cooking_started_at;
-            if (options.ready_at !== undefined) updatePayload.ready_at = options.ready_at;
-            if (options.completed_at !== undefined) updatePayload.completed_at = options.completed_at;
-            if (options.cancelled_at !== undefined) updatePayload.cancelled_at = options.cancelled_at;
-            if (options.status_history !== undefined) updatePayload.status_history = options.status_history;
+            isOrderRestocked(orderId) {
+                if (!orderId) return false;
+                if (this._restockedOrdersSet.has(orderId)) return true;
+                try {
+                    const snapshot = this.getOrderSnapshot(orderId);
+                    if (snapshot && snapshot.stock_restored === true) {
+                        this._restockedOrdersSet.add(orderId);
+                        return true;
+                    }
+                } catch (e) { }
+                return false;
+            },
 
-            let { data, error } = await this._executeWithMissingColumnPruning(
-                (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', orderId).select().maybeSingle(),
-                updatePayload,
-                ['status']
-            );
+            markOrderRestocked(orderId) {
+                if (!orderId) return;
+                this._restockedOrdersSet.add(orderId);
+                try {
+                    const existingSnapshots = this.getAllOrderSnapshots();
+                    if (!existingSnapshots[orderId]) {
+                        existingSnapshots[orderId] = { order_id: orderId };
+                    }
+                    existingSnapshots[orderId].stock_restored = true;
+                    existingSnapshots[orderId].restocked_at = new Date().toISOString();
+                    if (!process.env.VERCEL) {
+                        try {
+                            const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
+                            const dir = path.dirname(snapshotsPath);
+                            if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+                            fs.writeFileSync(snapshotsPath, JSON.stringify(existingSnapshots, null, 2), 'utf8');
+                        } catch (fsErr) { }
+                    }
+                } catch (err) {
+                    console.warn('[Mark Restocked Snapshot Warning]:', err.message);
+                }
+            },
 
-            if (!data && !error) {
-                // Try alternate prefix normalization in case orderId was stripped or added
-                const altId = orderId.startsWith('order_') ? orderId.replace('order_', '') : `order_${orderId}`;
-                const retry = await this._executeWithMissingColumnPruning(
-                    (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', altId).select().maybeSingle(),
+            async getOrderById(orderId) {
+                const supabase = getSupabaseClient();
+                if (!supabase) return null;
+
+                const { data: order, error: orderErr } = await supabase
+                    .from('orders')
+                    .select('*')
+                    .eq('id', orderId)
+                    .maybeSingle();
+
+                if (orderErr || !order) return null;
+
+                const { data: items } = await supabase
+                    .from('order_items')
+                    .select('*, products(*)')
+                    .eq('order_id', orderId);
+
+                const deliveryMeta = this.parseDeliveryMeta(order.rider_name);
+                const humanRiderName = this.formatRiderDisplayName(order.rider_name, 'Alex');
+
+                const hId = this._extractHostelId(order);
+
+                // Fetch immutable order financial and items snapshot for complete historical consistency
+                const snapshot = this.getOrderSnapshot(orderId);
+                const snapItems = Array.isArray(snapshot?.items) ? snapshot.items : [];
+
+                let rawItems = (items && items.length > 0) ? items : [];
+                if (rawItems.length === 0 && snapItems.length > 0) {
+                    rawItems = snapItems.map((si, idx) => ({
+                        id: `snap_${idx}_${orderId}`,
+                        order_id: orderId,
+                        product_id: si.product_id,
+                        quantity: si.quantity || 1,
+                        unit_price: si.selling_price || si.price || si.unit_price || 0,
+                        name: si.name || si.product_name || 'Campus Item',
+                        image_url: si.image_url || '',
+                        products: {
+                            name: si.name || si.product_name,
+                            image_url: si.image_url,
+                            price: si.selling_price || si.price || si.unit_price
+                        }
+                    }));
+                }
+
+                const enrichedItems = rawItems.map((it, idx) => {
+                    const snap = snapItems.find(s => s.product_id && it.product_id && s.product_id === it.product_id) || snapItems[idx];
+                    const resolvedName = it.products?.name || snap?.name || snap?.product_name || it.name || 'Campus Item';
+                    const resolvedImage = it.products?.image_url || snap?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60';
+                    const resolvedPrice = Number(it.unit_price || it.products?.price || snap?.selling_price || snap?.price || snap?.unit_price || 0);
+                    const resolvedQty = Number(it.quantity || snap?.quantity || 1);
+
+                    return {
+                        id: it.id || `item_${idx}`,
+                        order_id: it.order_id || orderId,
+                        product_id: it.product_id || snap?.product_id || null,
+                        quantity: resolvedQty,
+                        price: resolvedPrice,
+                        unit_price: resolvedPrice,
+                        name: resolvedName,
+                        image_url: resolvedImage,
+                        products: it.products || (snap ? { name: resolvedName, image_url: resolvedImage, price: resolvedPrice } : null)
+                    };
+                });
+
+                const isTakeaway = snapshot?.order_mode === 'TAKEAWAY' || /\[takeaway\]/i.test(order.delivery_address || '');
+                return {
+                    ...order,
+                    hostel_id: hId,
+                    special_instructions: (typeof order.special_instructions === 'string' && order.special_instructions !== '') ? order.special_instructions : (snapshot?.special_instructions || ''),
+                    recommendations: (typeof order.recommendations === 'string' && order.recommendations !== '') ? order.recommendations : (snapshot?.recommendations || ''),
+                    rider_name: isTakeaway ? 'Store Counter (Self Pickup)' : humanRiderName,
+                    delivery_assignment: deliveryMeta,
+                    order_mode: isTakeaway ? 'TAKEAWAY' : 'DELIVERY',
+                    takeaway_fee: snapshot?.takeaway_fee !== undefined ? snapshot.takeaway_fee : (isTakeaway ? (order.delivery_fee || 0) : 0),
+                    pickup_store_name: snapshot?.pickup_store_name || null,
+                    pickup_address: snapshot?.pickup_address || null,
+                    pickup_contact: snapshot?.pickup_contact || null,
+                    pickup_maps_url: snapshot?.pickup_maps_url || null,
+                    pickup_hours: snapshot?.pickup_hours || null,
+                    items: enrichedItems
+                };
+            },
+
+            async getOrdersByUser(userId) {
+                const supabase = getSupabaseClient();
+                if (!supabase) return { active: [], past: [] };
+
+                const { data: orders, error } = await supabase
+                    .from('orders')
+                    .select('*, order_items(*, products(*))')
+                    .eq('user_id', userId)
+                    .order('created_at', { ascending: false });
+
+                if (error || !orders) return { active: [], past: [] };
+
+                const active = [];
+                const past = [];
+
+                for (const o of orders) {
+                    const deliveryMeta = this.parseDeliveryMeta(o.rider_name);
+                    const humanRiderName = this.formatRiderDisplayName(o.rider_name, 'Alex');
+
+                    const snap = this.getOrderSnapshot(o.id);
+                    const snapItems = Array.isArray(snap?.items) ? snap.items : [];
+                    let rawOI = (o.order_items && o.order_items.length > 0) ? o.order_items : [];
+                    if (rawOI.length === 0 && snapItems.length > 0) {
+                        rawOI = snapItems.map((si, idx) => ({
+                            id: `snap_${idx}_${o.id}`,
+                            order_id: o.id,
+                            product_id: si.product_id,
+                            quantity: si.quantity || 1,
+                            unit_price: si.selling_price || si.price || si.unit_price || 0,
+                            name: si.name || si.product_name || 'Campus Item',
+                            image_url: si.image_url || '',
+                            products: {
+                                name: si.name || si.product_name,
+                                image_url: si.image_url,
+                                price: si.selling_price || si.price || si.unit_price
+                            }
+                        }));
+                    }
+
+                    const formattedItems = rawOI.map((it, idx) => {
+                        const snapItem = snapItems.find(s => s.product_id && it.product_id && s.product_id === it.product_id) || snapItems[idx];
+                        const resolvedName = it.products?.name || snapItem?.name || snapItem?.product_name || it.name || 'Campus Item';
+                        const resolvedImage = it.products?.image_url || snapItem?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60';
+                        const resolvedPrice = Number(it.unit_price || it.products?.price || snapItem?.selling_price || snapItem?.price || snapItem?.unit_price || 0);
+                        const resolvedQty = Number(it.quantity || snapItem?.quantity || 1);
+
+                        return {
+                            id: it.id || `item_${idx}`,
+                            order_id: it.order_id || o.id,
+                            product_id: it.product_id || snapItem?.product_id || null,
+                            quantity: resolvedQty,
+                            price: resolvedPrice,
+                            unit_price: resolvedPrice,
+                            name: resolvedName,
+                            image_url: resolvedImage,
+                            products: it.products || (snapItem ? { name: resolvedName, image_url: resolvedImage, price: resolvedPrice } : null)
+                        };
+                    });
+                    const itemNames = formattedItems.map(it => `${it.name} (x${it.quantity})`).join(', ');
+                    const hId = this._extractHostelId(o);
+                    const full = {
+                        ...o,
+                        hostel_id: hId,
+                        special_instructions: (typeof o.special_instructions === 'string' && o.special_instructions !== '') ? o.special_instructions : (snap?.special_instructions || ''),
+                        recommendations: (typeof o.recommendations === 'string' && o.recommendations !== '') ? o.recommendations : (snap?.recommendations || ''),
+                        rider_name: humanRiderName,
+                        delivery_assignment: deliveryMeta,
+                        items: formattedItems,
+                        item_names: itemNames || o.item_names || 'Campus Groceries & Essentials'
+                    };
+                    if (['Delivered', 'Cancelled'].includes(o.status)) {
+                        past.push(full);
+                    } else {
+                        active.push(full);
+                    }
+                }
+
+                return { active, past };
+            },
+
+            async getCustomerOrderHistory(customerId) {
+                const supabase = getSupabaseClient();
+                if (!supabase || !customerId) return [];
+
+                // 1. Fetch user record if exists to get associated email and phone
+                const { data: userRecord } = await supabase
+                    .from('users')
+                    .select('id, email, phone')
+                    .eq('id', customerId)
+                    .maybeSingle();
+
+                // Use parameterized single-column equality lookups merged by order ID to eliminate PostgREST .or(...) string interpolation
+                const queries = [
+                    supabase.from('orders').select('*, order_items(*, products(*))').eq('user_id', String(customerId)).order('created_at', { ascending: false })
+                ];
+                if (userRecord?.email && userRecord.email.length > 3) {
+                    queries.push(
+                        supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_email', userRecord.email).order('created_at', { ascending: false })
+                    );
+                } else if (String(customerId).includes('@')) {
+                    queries.push(
+                        supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_email', String(customerId)).order('created_at', { ascending: false })
+                    );
+                }
+                if (userRecord?.phone && userRecord.phone.length >= 10) {
+                    queries.push(
+                        supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_phone', userRecord.phone).order('created_at', { ascending: false })
+                    );
+                } else if (/^\+?\d{10,13}$/.test(String(customerId).trim())) {
+                    queries.push(
+                        supabase.from('orders').select('*, order_items(*, products(*))').eq('customer_phone', String(customerId).trim()).order('created_at', { ascending: false })
+                    );
+                }
+
+                const results = await Promise.all(queries);
+                const dedupOrdersMap = new Map();
+                let error = null;
+                for (const r of results) {
+                    if (r.error) error = r.error;
+                    if (Array.isArray(r.data)) {
+                        for (const ord of r.data) {
+                            if (ord && ord.id && !dedupOrdersMap.has(ord.id)) {
+                                dedupOrdersMap.set(ord.id, ord);
+                            }
+                        }
+                    }
+                }
+                const orders = Array.from(dedupOrdersMap.values()).sort(
+                    (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+                );
+
+                if ((error && orders.length === 0) || !orders) return [];
+
+                return orders.map(o => {
+                    const deliveryMeta = this.parseDeliveryMeta(o.rider_name);
+                    const humanRiderName = this.formatRiderDisplayName(o.rider_name, 'Alex');
+
+                    const formattedItems = (o.order_items || []).map(it => ({
+                        id: it.id,
+                        order_id: it.order_id,
+                        product_id: it.product_id,
+                        quantity: Number(it.quantity) || 1,
+                        price: Number(it.unit_price || it.products?.price || 0),
+                        unit_price: Number(it.unit_price || it.products?.price || 0),
+                        name: it.products?.name || it.name || 'Campus Item',
+                        image_url: it.products?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'
+                    }));
+                    const itemSummary = formattedItems.map(it => `${it.name} (x${it.quantity})`).join(', ');
+                    return {
+                        ...o,
+                        rider_name: humanRiderName,
+                        delivery_assignment: deliveryMeta,
+                        items: formattedItems,
+                        items_summary: itemSummary,
+                        item_count: formattedItems.reduce((acc, i) => acc + i.quantity, 0),
+                        item_names: itemSummary || 'Campus Groceries & Essentials'
+                    };
+                });
+            },
+
+            async getAllOrders(filters = {}) {
+                const hostelId = typeof filters === 'string' ? filters : (filters?.hostel_id || null);
+                const supabase = getSupabaseClient();
+                if (!supabase) return [];
+
+                let query = supabase.from('orders').select('*, order_items(*, products(*))');
+                if (hostelId && hostelId !== 'all') {
+                    try {
+                        query = query.eq('hostel_id', hostelId);
+                    } catch (e) { }
+                }
+                query = query.order('created_at', { ascending: false });
+
+                let { data: orders, error } = await query;
+                if (error) {
+                    // If column hostel_id does not exist, query without it and filter
+                    const { data: allOrders, error: fallbackErr } = await supabase.from('orders').select('*, order_items(*, products(*))').order('created_at', { ascending: false });
+                    if (fallbackErr || !allOrders) return [];
+                    orders = allOrders;
+                }
+
+                if (!orders) return [];
+
+                let formatted = orders.map(o => {
+                    const deliveryMeta = this.parseDeliveryMeta(o.rider_name);
+                    const humanRiderName = this.formatRiderDisplayName(o.rider_name, 'Unassigned');
+                    const hId = this._extractHostelId(o);
+
+                    const snap = this.getOrderSnapshot(o.id);
+                    const snapItems = Array.isArray(snap?.items) ? snap.items : [];
+                    let rawOI = (o.order_items && o.order_items.length > 0) ? o.order_items : [];
+                    if (rawOI.length === 0 && snapItems.length > 0) {
+                        rawOI = snapItems.map((si, idx) => ({
+                            id: `snap_${idx}_${o.id}`,
+                            order_id: o.id,
+                            product_id: si.product_id,
+                            quantity: si.quantity || 1,
+                            unit_price: si.selling_price || si.price || si.unit_price || 0,
+                            name: si.name || si.product_name || 'Campus Item',
+                            image_url: si.image_url || '',
+                            products: {
+                                name: si.name || si.product_name,
+                                image_url: si.image_url,
+                                price: si.selling_price || si.price || si.unit_price
+                            }
+                        }));
+                    }
+
+                    const formattedItems = rawOI.map((it, idx) => {
+                        const snapItem = snapItems.find(s => s.product_id && it.product_id && s.product_id === it.product_id) || snapItems[idx];
+                        const resolvedName = it.products?.name || snapItem?.name || snapItem?.product_name || it.name || 'Campus Item';
+                        const resolvedImage = it.products?.image_url || snapItem?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60';
+                        const resolvedPrice = Number(it.unit_price || it.products?.price || snapItem?.selling_price || snapItem?.price || snapItem?.unit_price || 0);
+                        const resolvedQty = Number(it.quantity || snapItem?.quantity || 1);
+
+                        return {
+                            id: it.id || `item_${idx}`,
+                            order_id: it.order_id || o.id,
+                            product_id: it.product_id || snapItem?.product_id || null,
+                            quantity: resolvedQty,
+                            price: resolvedPrice,
+                            unit_price: resolvedPrice,
+                            name: resolvedName,
+                            image_url: resolvedImage,
+                            products: it.products || (snapItem ? { name: resolvedName, image_url: resolvedImage, price: resolvedPrice } : null)
+                        };
+                    });
+                    const itemNames = formattedItems.map(it => `${it.name} (x${it.quantity})`).join(', ');
+                    return {
+                        ...o,
+                        hostel_id: hId,
+                        special_instructions: (typeof o.special_instructions === 'string' && o.special_instructions !== '') ? o.special_instructions : (snap?.special_instructions || ''),
+                        recommendations: (typeof o.recommendations === 'string' && o.recommendations !== '') ? o.recommendations : (snap?.recommendations || ''),
+                        rider_name: humanRiderName,
+                        delivery_assignment: deliveryMeta,
+                        items: formattedItems,
+                        item_names: itemNames || o.item_names || 'Campus Groceries & Essentials'
+                    };
+                });
+
+                if (hostelId && hostelId !== 'all') {
+                    const normTarget = this._normalizeHostelId(hostelId);
+                    formatted = formatted.filter(o => this._matchHostel(o.hostel_id, normTarget));
+                }
+
+                return formatted;
+            },
+
+            async cancelOrder(orderId, reason = 'User requested cancellation', actor = 'system') {
+                if (!orderId) throw new Error('Order ID is required');
+
+                return await this.withOrderCancelLock(orderId, async () => {
+                    const supabase = getSupabaseClient();
+                    if (!supabase) throw new Error('PostgreSQL client unavailable');
+
+                    // 1. Authoritatively fetch current order
+                    let order = null;
+                    try {
+                        order = await this.getOrderById(orderId);
+                    } catch (e) { }
+
+                    if (!order) {
+                        const snap = this.getOrderSnapshot(orderId);
+                        if (snap) {
+                            order = {
+                                id: orderId,
+                                hostel_id: snap.hostel_id || 'BH-13',
+                                delivery_address: snap.delivery_address || `[${snap.hostel_id || 'BH-13'}]`,
+                                status: snap.status || 'Order Placed',
+                                items: Array.isArray(snap.items) ? snap.items : (Array.isArray(snap) ? snap : [])
+                            };
+                        }
+                    }
+
+                    if (!order) {
+                        throw new Error('Order not found');
+                    }
+
+                    const currentStatus = String(order.status || '').toLowerCase().trim();
+
+                    // Idempotent Fast Return: If already cancelled, do not double-cancel or double-restock
+                    if (['cancelled', 'canceled', 'rejected'].includes(currentStatus)) {
+                        return {
+                            success: true,
+                            alreadyCancelled: true,
+                            message: 'Order is already cancelled',
+                            order
+                        };
+                    }
+
+                    // Strict Disallowance: If order is Out for Delivery or Delivered, reject cancellation
+                    // for regular students/customers. Platform admins have full operational authority to cancel or update any order.
+                    const isAdmin = actor === 'admin' || actor === 'owner';
+                    if (!isAdmin) {
+                        if (currentStatus.includes('out') || currentStatus.includes('route') || currentStatus.includes('dispatch') || currentStatus.includes('transit')) {
+                            throw new Error('Cannot cancel order: Your order is already out for delivery.');
+                        }
+                        if (currentStatus.includes('deliver')) {
+                            throw new Error('Cannot cancel order: Your order has already been delivered.');
+                        }
+                    }
+
+                    // 2. Conditional Atomic DB Update to prevent race conditions (supports order_ prefix normalization)
+                    const cancelTargetId = order.id || orderId;
+                    const altCancelId = cancelTargetId.startsWith('order_') ? cancelTargetId.replace('order_', '') : `order_${cancelTargetId}`;
+                    let { data: updatedOrder, error: updateErr } = await supabase
+                        .from('orders')
+                        .update({ status: 'Cancelled' })
+                        .eq('id', cancelTargetId)
+                        .select()
+                        .maybeSingle();
+
+                    if (!updatedOrder && !updateErr && altCancelId !== cancelTargetId) {
+                        const retryCancel = await supabase
+                            .from('orders')
+                            .update({ status: 'Cancelled' })
+                            .eq('id', altCancelId)
+                            .select()
+                            .maybeSingle();
+                        updatedOrder = retryCancel.data;
+                        updateErr = retryCancel.error;
+                    }
+
+                    if (updateErr) {
+                        throw new Error(`PostgreSQL order cancellation failed: ${updateErr.message}`);
+                    }
+
+                    const finalOrder = updatedOrder || { ...order, status: 'Cancelled' };
+
+                    // 3. Idempotent & Isolated Stock Restoration
+                    if (!this.isOrderRestocked(orderId)) {
+                        // Mark restocked synchronously immediately to block concurrent restorations
+                        this.markOrderRestocked(orderId);
+
+                        const targetHostel = this._extractHostelId(order) || order.hostel_id || 'BH-13';
+                        let items = order.items || [];
+                        if (!items.length) {
+                            const snap = this.getOrderSnapshot(orderId);
+                            if (snap && Array.isArray(snap.items)) items = snap.items;
+                            else if (Array.isArray(snap)) items = snap;
+                        }
+
+                        if (!items || items.length === 0) {
+                            try {
+                                const { data: dbItems } = await supabase
+                                    .from('order_items')
+                                    .select('product_id, quantity')
+                                    .eq('order_id', orderId);
+                                if (dbItems && dbItems.length > 0) items = dbItems;
+                            } catch (e) { }
+                        }
+
+                        if (items && items.length > 0) {
+                            await this.withHostelInventoryMutex(targetHostel, async () => {
+                                let broadcastInventoryUpdate;
+                                try {
+                                    const rt = require('../realtime');
+                                    broadcastInventoryUpdate = rt.broadcastInventoryUpdate;
+                                } catch (e) { }
+
+                                for (const item of items) {
+                                    const pId = item.product_id || item.productId || item.id;
+                                    const qty = Math.max(0, Number(item.quantity) || 0);
+                                    if (pId && qty > 0) {
+                                        try {
+                                            const updated = await supabaseDb.products.adjustStock(pId, qty, targetHostel);
+                                            if (typeof broadcastInventoryUpdate === 'function') {
+                                                broadcastInventoryUpdate(pId, updated.stock_left, updated.in_stock, targetHostel);
+                                            }
+                                            console.log(`[Order Restock] Restocked +${qty} units for product ${pId} in ${targetHostel} (New stock: ${updated.stock_left})`);
+                                        } catch (pErr) {
+                                            console.warn(`[Order Restock Error] Product ${pId}:`, pErr.message);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+
+                    cache.invalidateOrders();
+                    cache.invalidateProducts();
+
+                    try {
+                        const rt = require('../realtime');
+                        if (typeof rt.broadcastStatusUpdate === 'function') {
+                            rt.broadcastStatusUpdate(orderId, 'Cancelled');
+                        }
+                    } catch (e) { }
+
+                    return {
+                        success: true,
+                        alreadyCancelled: false,
+                        message: 'Order cancelled successfully',
+                        order: finalOrder
+                    };
+                });
+            },
+
+            async updateStatus(orderId, status, options = {}) {
+                const normStatus = String(status || '').trim();
+                const isCancelling = ['cancelled', 'canceled', 'rejected'].includes(normStatus.toLowerCase());
+
+                if (isCancelling) {
+                    const cancelRes = await this.cancelOrder(orderId, options.reason || 'Status updated to Cancelled', 'admin');
+                    return cancelRes.order;
+                }
+
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('PostgreSQL client unavailable');
+
+                const updatePayload = { status: normStatus };
+                if (options.payment_method) updatePayload.payment_method = options.payment_method;
+                if (options.payment_status) updatePayload.payment_status = options.payment_status;
+                if (options.is_food_order !== undefined) updatePayload.is_food_order = Boolean(options.is_food_order);
+                if (options.food_status !== undefined) updatePayload.food_status = options.food_status;
+                if (options.cook_id !== undefined) updatePayload.cook_id = options.cook_id;
+                if (options.cook_name !== undefined) updatePayload.cook_name = options.cook_name;
+                if (options.prep_time_minutes !== undefined) updatePayload.prep_time_minutes = options.prep_time_minutes;
+                if (options.refund_amount !== undefined) updatePayload.refund_amount = Number(options.refund_amount) || 0;
+                if (options.cook_assigned_at !== undefined) updatePayload.cook_assigned_at = options.cook_assigned_at;
+                if (options.cook_acceptance_status !== undefined) updatePayload.cook_acceptance_status = options.cook_acceptance_status;
+                if (options.cook_accepted_at !== undefined) updatePayload.cook_accepted_at = options.cook_accepted_at;
+                if (options.cook_rejected_by !== undefined) updatePayload.cook_rejected_by = options.cook_rejected_by;
+                if (options.cook_rejection_reason !== undefined) updatePayload.cook_rejection_reason = options.cook_rejection_reason;
+                if (options.cook_rejected_at !== undefined) updatePayload.cook_rejected_at = options.cook_rejected_at;
+                if (options.rejected_cooks !== undefined) updatePayload.rejected_cooks = options.rejected_cooks;
+                if (options.special_instructions !== undefined) updatePayload.special_instructions = options.special_instructions;
+                if (options.recommendations !== undefined) updatePayload.recommendations = options.recommendations;
+                if (options.cooking_started_at !== undefined) updatePayload.cooking_started_at = options.cooking_started_at;
+                if (options.ready_at !== undefined) updatePayload.ready_at = options.ready_at;
+                if (options.completed_at !== undefined) updatePayload.completed_at = options.completed_at;
+                if (options.cancelled_at !== undefined) updatePayload.cancelled_at = options.cancelled_at;
+                if (options.status_history !== undefined) updatePayload.status_history = options.status_history;
+
+                let { data, error } = await this._executeWithMissingColumnPruning(
+                    (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', orderId).select().maybeSingle(),
                     updatePayload,
                     ['status']
                 );
-                if (retry.data) {
-                    data = retry.data;
-                } else if (retry.error) {
-                    error = retry.error;
+
+                if (!data && !error) {
+                    // Try alternate prefix normalization in case orderId was stripped or added
+                    const altId = orderId.startsWith('order_') ? orderId.replace('order_', '') : `order_${orderId}`;
+                    const retry = await this._executeWithMissingColumnPruning(
+                        (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', altId).select().maybeSingle(),
+                        updatePayload,
+                        ['status']
+                    );
+                    if (retry.data) {
+                        data = retry.data;
+                    } else if (retry.error) {
+                        error = retry.error;
+                    }
                 }
-            }
 
-            if (error) throw new Error(`PostgreSQL order status update failed: ${error.message}`);
-            if (!data) throw new Error(`Order #${orderId} was not found in the database to update.`);
-            cache.invalidateOrders();
+                if (error) throw new Error(`PostgreSQL order status update failed: ${error.message}`);
+                if (!data) throw new Error(`Order #${orderId} was not found in the database to update.`);
+                cache.invalidateOrders();
 
-            return data;
-        },
+                return data;
+            },
 
-        async restockOrderItems(orderId) {
-            if (!orderId) return;
-            if (this.isOrderRestocked(orderId)) {
-                console.log(`[Order Restock] Order #${orderId} was already restocked. Skipping.`);
-                return;
-            }
-            await this.cancelOrder(orderId, 'Automatic order restock', 'system').catch(err => {
-                console.warn(`[Order Restock Warning] Error during restock:`, err.message);
-            });
-        },
-
-        formatRiderDisplayName(riderName, fallback = 'Alex') {
-            if (!riderName || riderName === 'unassigned') return fallback;
-            if (typeof riderName === 'string' && riderName.trim().startsWith('{')) {
-                try {
-                    const meta = JSON.parse(riderName);
-                    return meta.name || meta.assigned_to_name || fallback;
-                } catch (e) {
-                    return fallback;
+            async restockOrderItems(orderId) {
+                if (!orderId) return;
+                if (this.isOrderRestocked(orderId)) {
+                    console.log(`[Order Restock] Order #${orderId} was already restocked. Skipping.`);
+                    return;
                 }
-            }
-            return riderName;
-        },
+                await this.cancelOrder(orderId, 'Automatic order restock', 'system').catch(err => {
+                    console.warn(`[Order Restock Warning] Error during restock:`, err.message);
+                });
+            },
 
-        parseDeliveryMeta(riderName) {
-            if (!riderName) {
-                return {
-                    assigned_to: null,
-                    assigned_to_name: null,
-                    name: null,
-                    claimed_at: null,
-                    transfer: null,
-                    is_claimed: false,
-                    edits: [],
-                    latest_edit: null
-                };
-            }
-            if (typeof riderName === 'object' && riderName !== null) {
-                const meta = riderName;
-                const editsList = Array.isArray(meta.edits) ? meta.edits : [];
-                const assignedId = meta.admin_id || meta.assigned_to || null;
-                const assignedName = meta.name || meta.assigned_to_name || null;
-                return {
-                    assigned_to: assignedId,
-                    assigned_to_name: assignedName,
-                    name: assignedName,
-                    phone: meta.phone || meta.assigned_to_phone || null,
-                    claimed_at: meta.claimed_at || null,
-                    transfer: meta.transfer || null,
-                    is_claimed: Boolean(assignedId || meta.is_claimed),
-                    edits: editsList,
-                    latest_edit: meta.latest_edit || (editsList.length > 0 ? editsList[editsList.length - 1] : null)
-                };
-            }
-            if (typeof riderName === 'string' && riderName.trim().startsWith('{')) {
-                try {
-                    const meta = JSON.parse(riderName.trim());
+            formatRiderDisplayName(riderName, fallback = 'Alex') {
+                if (!riderName || riderName === 'unassigned') return fallback;
+                if (typeof riderName === 'string' && riderName.trim().startsWith('{')) {
+                    try {
+                        const meta = JSON.parse(riderName);
+                        return meta.name || meta.assigned_to_name || fallback;
+                    } catch (e) {
+                        return fallback;
+                    }
+                }
+                return riderName;
+            },
+
+            parseDeliveryMeta(riderName) {
+                if (!riderName) {
+                    return {
+                        assigned_to: null,
+                        assigned_to_name: null,
+                        name: null,
+                        claimed_at: null,
+                        transfer: null,
+                        is_claimed: false,
+                        edits: [],
+                        latest_edit: null
+                    };
+                }
+                if (typeof riderName === 'object' && riderName !== null) {
+                    const meta = riderName;
                     const editsList = Array.isArray(meta.edits) ? meta.edits : [];
                     const assignedId = meta.admin_id || meta.assigned_to || null;
                     const assignedName = meta.name || meta.assigned_to_name || null;
@@ -3249,1092 +3345,951 @@ const supabaseDb = {
                         edits: editsList,
                         latest_edit: meta.latest_edit || (editsList.length > 0 ? editsList[editsList.length - 1] : null)
                     };
-                } catch (e) { }
-            }
-            if (riderName === 'Alex' || riderName === 'Campus Express' || riderName === 'unassigned' || riderName === 'Unassigned') {
+                }
+                if (typeof riderName === 'string' && riderName.trim().startsWith('{')) {
+                    try {
+                        const meta = JSON.parse(riderName.trim());
+                        const editsList = Array.isArray(meta.edits) ? meta.edits : [];
+                        const assignedId = meta.admin_id || meta.assigned_to || null;
+                        const assignedName = meta.name || meta.assigned_to_name || null;
+                        return {
+                            assigned_to: assignedId,
+                            assigned_to_name: assignedName,
+                            name: assignedName,
+                            phone: meta.phone || meta.assigned_to_phone || null,
+                            claimed_at: meta.claimed_at || null,
+                            transfer: meta.transfer || null,
+                            is_claimed: Boolean(assignedId || meta.is_claimed),
+                            edits: editsList,
+                            latest_edit: meta.latest_edit || (editsList.length > 0 ? editsList[editsList.length - 1] : null)
+                        };
+                    } catch (e) { }
+                }
+                if (riderName === 'Alex' || riderName === 'Campus Express' || riderName === 'unassigned' || riderName === 'Unassigned') {
+                    return {
+                        assigned_to: null,
+                        assigned_to_name: null,
+                        name: null,
+                        claimed_at: null,
+                        transfer: null,
+                        is_claimed: false,
+                        edits: [],
+                        latest_edit: null
+                    };
+                }
                 return {
                     assigned_to: null,
-                    assigned_to_name: null,
-                    name: null,
+                    assigned_to_name: riderName,
+                    name: riderName,
                     claimed_at: null,
                     transfer: null,
-                    is_claimed: false,
+                    is_claimed: true,
                     edits: [],
                     latest_edit: null
                 };
-            }
-            return {
-                assigned_to: null,
-                assigned_to_name: riderName,
-                name: riderName,
-                claimed_at: null,
-                transfer: null,
-                is_claimed: true,
-                edits: [],
-                latest_edit: null
-            };
-        },
+            },
 
-        async claimOrder(orderId, adminId, adminName, adminPhone = null) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
+            async claimOrder(orderId, adminId, adminName, adminPhone = null) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
 
-            const { data: order, error: fetchErr } = await supabase
-                .from('orders')
-                .select('*')
-                .eq('id', orderId)
-                .single();
-
-            if (fetchErr || !order) throw new Error('Order not found');
-
-            if (['Delivered', 'delivered', 'cancelled', 'Cancelled'].includes(order.status)) {
-                throw new Error(`This order is already ${order.status.toLowerCase()} and cannot be claimed.`);
-            }
-
-            const currentInfo = this.parseDeliveryMeta(order.rider_name);
-            if (currentInfo.is_claimed && currentInfo.assigned_to && currentInfo.assigned_to !== adminId) {
-                const err = new Error(`Order was already accepted by ${currentInfo.assigned_to_name || 'another delivery partner'}. First to accept gets the delivery.`);
-                err.code = 'ALREADY_CLAIMED';
-                err.claimedBy = currentInfo.assigned_to_name || 'Another Delivery Partner';
-                err.claimedAt = currentInfo.claimed_at;
-                throw err;
-            }
-
-            const deliveryMeta = {
-                admin_id: adminId,
-                name: adminName || 'Delivery Rider',
-                phone: adminPhone || null,
-                claimed_at: new Date().toISOString(),
-                transfer: null
-            };
-
-            const updates = {
-                rider_name: JSON.stringify(deliveryMeta)
-            };
-            if (order.status === 'Order Placed' || order.status === 'pending') {
-                updates.status = 'Order Confirmed';
-            }
-
-            // Atomic Optimistic Concurrency Control update:
-            // Ensure rider_name matches what was read, preventing concurrent race overwrites
-            let updateQuery = supabase
-                .from('orders')
-                .update(updates)
-                .eq('id', orderId);
-
-            if (order.rider_name !== null && order.rider_name !== undefined) {
-                updateQuery = updateQuery.eq('rider_name', order.rider_name);
-            } else {
-                updateQuery = updateQuery.is('rider_name', null);
-            }
-
-            const { data, error } = await updateQuery
-                .select()
-                .single();
-
-            if (error || !data) {
-                // If update returned 0 rows, check if another courier claimed it concurrently
-                const { data: latestOrder } = await supabase
+                const { data: order, error: fetchErr } = await supabase
                     .from('orders')
                     .select('*')
                     .eq('id', orderId)
                     .single();
 
-                if (latestOrder) {
-                    const latestInfo = this.parseDeliveryMeta(latestOrder.rider_name);
-                    if (latestInfo.is_claimed && latestInfo.assigned_to && latestInfo.assigned_to !== adminId) {
-                        const err = new Error(`Order was already accepted by ${latestInfo.assigned_to_name || 'another delivery partner'}. First to accept gets the delivery.`);
-                        err.code = 'ALREADY_CLAIMED';
-                        err.claimedBy = latestInfo.assigned_to_name || 'Another Delivery Partner';
-                        err.claimedAt = latestInfo.claimed_at;
-                        throw err;
-                    }
+                if (fetchErr || !order) throw new Error('Order not found');
+
+                if (['Delivered', 'delivered', 'cancelled', 'Cancelled'].includes(order.status)) {
+                    throw new Error(`This order is already ${order.status.toLowerCase()} and cannot be claimed.`);
                 }
 
-                throw new Error(`Claim order failed: ${error?.message || 'Order state was modified concurrently'}`);
-            }
-
-            cache.invalidateOrders();
-
-            return {
-                ...data,
-                rider_name: this.formatRiderDisplayName(data.rider_name, adminName),
-                delivery_assignment: this.parseDeliveryMeta(data.rider_name)
-            };
-        },
-
-        async requestTransfer(orderId, fromAdminId, fromAdminName, toAdminId, toAdminName, reason) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
-
-            const { data: order, error: fetchErr } = await supabase
-                .from('orders')
-                .select('*')
-                .eq('id', orderId)
-                .single();
-
-            if (fetchErr || !order) throw new Error('Order not found');
-
-            const currentInfo = this.parseDeliveryMeta(order.rider_name);
-            const deliveryMeta = {
-                admin_id: currentInfo.assigned_to || fromAdminId,
-                name: currentInfo.assigned_to_name || fromAdminName,
-                claimed_at: currentInfo.claimed_at || new Date().toISOString(),
-                transfer: {
-                    from_id: fromAdminId,
-                    from_name: fromAdminName,
-                    to_id: toAdminId,
-                    to_name: toAdminName,
-                    reason: reason || 'Delivery assistance needed',
-                    status: 'PENDING',
-                    requested_at: new Date().toISOString()
+                const currentInfo = this.parseDeliveryMeta(order.rider_name);
+                if (currentInfo.is_claimed && currentInfo.assigned_to && currentInfo.assigned_to !== adminId) {
+                    const err = new Error(`Order was already accepted by ${currentInfo.assigned_to_name || 'another delivery partner'}. First to accept gets the delivery.`);
+                    err.code = 'ALREADY_CLAIMED';
+                    err.claimedBy = currentInfo.assigned_to_name || 'Another Delivery Partner';
+                    err.claimedAt = currentInfo.claimed_at;
+                    throw err;
                 }
-            };
 
-            const { data, error } = await supabase
-                .from('orders')
-                .update({ rider_name: JSON.stringify(deliveryMeta) })
-                .eq('id', orderId)
-                .select()
-                .single();
-
-            if (error) throw new Error(`Transfer request failed: ${error.message}`);
-            cache.invalidateOrders();
-
-            return {
-                ...data,
-                delivery_assignment: this.parseDeliveryMeta(data.rider_name)
-            };
-        },
-
-        async respondTransfer(orderId, targetAdminId, accept, responderName) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
-
-            const { data: order, error: fetchErr } = await supabase
-                .from('orders')
-                .select('*')
-                .eq('id', orderId)
-                .single();
-
-            if (fetchErr || !order) throw new Error('Order not found');
-
-            const currentInfo = this.parseDeliveryMeta(order.rider_name);
-            if (!currentInfo.transfer) {
-                throw new Error('No pending transfer request found for this order');
-            }
-
-            let deliveryMeta;
-            if (accept) {
-                deliveryMeta = {
-                    admin_id: targetAdminId,
-                    name: responderName || currentInfo.transfer.to_name || 'Delivery Rider',
+                const deliveryMeta = {
+                    admin_id: adminId,
+                    name: adminName || 'Delivery Rider',
+                    phone: adminPhone || null,
                     claimed_at: new Date().toISOString(),
                     transfer: null
                 };
-            } else {
-                deliveryMeta = {
-                    admin_id: currentInfo.assigned_to,
-                    name: currentInfo.assigned_to_name,
-                    claimed_at: currentInfo.claimed_at,
-                    transfer: null
+
+                const updates = {
+                    rider_name: JSON.stringify(deliveryMeta)
                 };
-            }
-
-            const { data, error } = await supabase
-                .from('orders')
-                .update({ rider_name: JSON.stringify(deliveryMeta) })
-                .eq('id', orderId)
-                .select()
-                .single();
-
-            if (error) throw new Error(`Respond transfer failed: ${error.message}`);
-            cache.invalidateOrders();
-
-            return {
-                ...data,
-                rider_name: this.formatRiderDisplayName(data.rider_name, deliveryMeta.name),
-                delivery_assignment: this.parseDeliveryMeta(data.rider_name),
-                previous_transfer: currentInfo.transfer
-            };
-        },
-
-        async directAssign(orderId, targetAdminId, targetAdminName, assignedBy, targetAdminPhone = null) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
-
-            const deliveryMeta = {
-                admin_id: targetAdminId,
-                name: targetAdminName || 'Delivery Rider',
-                phone: targetAdminPhone || null,
-                claimed_at: new Date().toISOString(),
-                assigned_by: assignedBy,
-                transfer: null
-            };
-
-            const { data, error } = await supabase
-                .from('orders')
-                .update({ rider_name: JSON.stringify(deliveryMeta) })
-                .eq('id', orderId)
-                .select()
-                .single();
-
-            if (error) throw new Error(`Direct assign failed: ${error.message}`);
-            cache.invalidateOrders();
-
-            return {
-                ...data,
-                rider_name: this.formatRiderDisplayName(data.rider_name, targetAdminName),
-                delivery_assignment: this.parseDeliveryMeta(data.rider_name)
-            };
-        },
-
-        async editOrderItems(orderId, { items, reason, notes, restockRemoved = true, editedBy = 'admin', editedByName = 'Store Manager' }) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
-
-            // 1. Fetch target order
-            const { data: order, error: orderErr } = await supabase
-                .from('orders')
-                .select('*')
-                .eq('id', orderId)
-                .single();
-
-            if (orderErr || !order) throw new Error('Order not found');
-            if (['Delivered', 'Cancelled'].includes(order.status)) {
-                throw new Error(`Cannot edit an order that is already marked as ${order.status}.`);
-            }
-
-            // 2. Fetch current items with product details
-            const { data: currentItems, error: itemsErr } = await supabase
-                .from('order_items')
-                .select('*, products(*)')
-                .eq('order_id', orderId);
-
-            if (itemsErr || !currentItems || currentItems.length === 0) {
-                throw new Error('No items found for this order.');
-            }
-
-            const changes = [];
-            const remainingOrderItems = [];
-            const itemsToDelete = [];
-            const itemsToUpdate = [];
-
-            for (const curr of currentItems) {
-                const req = (items || []).find(it => (it.id && it.id === curr.id) || (it.product_id && it.product_id === curr.product_id));
-                const oldQty = Number(curr.quantity) || 1;
-                const unitPrice = Number(curr.unit_price || curr.products?.price) || 0;
-                const itemName = curr.products?.name || curr.name || 'Campus Item';
-                const newQty = req ? Math.max(0, parseInt(req.quantity, 10) || 0) : oldQty;
-
-                if (newQty === 0) {
-                    itemsToDelete.push(curr.id);
-                    const qtyDiff = oldQty;
-                    changes.push({
-                        item_id: curr.id,
-                        product_id: curr.product_id,
-                        name: itemName,
-                        action: 'REMOVED',
-                        old_qty: oldQty,
-                        new_qty: 0,
-                        unit_price: unitPrice,
-                        qty_diff: qtyDiff
-                    });
-                    if (restockRemoved && curr.product_id && qtyDiff > 0) {
-                        try {
-                            const targetHostel = order.hostel_id || 'BH-13';
-                            const updated = await supabaseDb.products.adjustStock(curr.product_id, qtyDiff, targetHostel);
-                            if (typeof broadcastInventoryUpdate === 'function') {
-                                broadcastInventoryUpdate(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
-                            }
-                        } catch (pErr) {
-                            console.warn(`[EditOrder Restock Error]:`, pErr.message);
-                        }
-                    }
-                } else if (newQty < oldQty) {
-                    itemsToUpdate.push({ id: curr.id, quantity: newQty });
-                    const qtyDiff = oldQty - newQty;
-                    changes.push({
-                        item_id: curr.id,
-                        product_id: curr.product_id,
-                        name: itemName,
-                        action: 'REDUCED_QTY',
-                        old_qty: oldQty,
-                        new_qty: newQty,
-                        unit_price: unitPrice,
-                        qty_diff: qtyDiff
-                    });
-                    remainingOrderItems.push({
-                        ...curr,
-                        quantity: newQty,
-                        unit_price: unitPrice
-                    });
-                    if (restockRemoved && curr.product_id && qtyDiff > 0) {
-                        try {
-                            const targetHostel = order.hostel_id || 'BH-13';
-                            const updated = await supabaseDb.products.adjustStock(curr.product_id, qtyDiff, targetHostel);
-                            if (typeof broadcastInventoryUpdate === 'function') {
-                                broadcastInventoryUpdate(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
-                            }
-                        } catch (pErr) {
-                            console.warn(`[EditOrder Restock Error]:`, pErr.message);
-                        }
-                    }
-                } else {
-                    remainingOrderItems.push({
-                        ...curr,
-                        quantity: oldQty,
-                        unit_price: unitPrice
-                    });
+                if (order.status === 'Order Placed' || order.status === 'pending') {
+                    updates.status = 'Order Confirmed';
                 }
-            }
 
-            if (changes.length === 0) {
-                throw new Error('No modifications were made to the order items.');
-            }
-
-            if (remainingOrderItems.length === 0) {
-                throw new Error('Cannot remove all items from the order. If all items are unavailable, please Cancel the order instead.');
-            }
-
-            // 3. Apply line item changes in PostgreSQL
-            for (const delId of itemsToDelete) {
-                await supabase.from('order_items').delete().eq('id', delId);
-            }
-            for (const upd of itemsToUpdate) {
-                await supabase.from('order_items').update({ quantity: upd.quantity }).eq('id', upd.id);
-            }
-
-            // 4. Recalculate totals while proportionally preserving any original checkout discount
-            const newSubtotal = remainingOrderItems.reduce((acc, it) => acc + (it.quantity * it.unit_price), 0);
-            const deliveryFee = Number(order.delivery_fee) || 0;
-            const platformFee = Number(order.platform_fee) || 0;
-            const tax = Number(order.tax) || 0;
-            const origSubtotal = Number(order.subtotal) || 0;
-            const origTotal = Number(order.total) || 0;
-            const origDiscount = Math.max(0, (origSubtotal + deliveryFee + platformFee + tax) - origTotal);
-            const proportionalDiscount = (origSubtotal > 0 && origDiscount > 0)
-                ? Math.min(newSubtotal, Math.round(origDiscount * (newSubtotal / origSubtotal)))
-                : 0;
-            const newTotal = Math.max(0, (newSubtotal - proportionalDiscount) + deliveryFee + platformFee + tax);
-
-            // 5. Structure audit trail into order metadata
-            let currentMeta = {};
-            if (order.rider_name && typeof order.rider_name === 'string' && order.rider_name.trim().startsWith('{')) {
-                try { currentMeta = JSON.parse(order.rider_name); } catch (e) { }
-            } else if (order.rider_name && order.rider_name !== 'unassigned') {
-                currentMeta = { name: order.rider_name, assigned_to_name: order.rider_name };
-            }
-
-            const editEntry = {
-                edit_id: `edit_${uuidv4().replace(/-/g, '').slice(0, 8)}`,
-                edited_at: new Date().toISOString(),
-                edited_by_id: editedBy || 'admin',
-                edited_by_name: editedByName || 'Store Manager',
-                reason: reason || 'Item Out of Stock at BH13 Dark Store',
-                notes: notes || '',
-                old_total: Number(order.total) || 0,
-                new_total: newTotal,
-                restocked: Boolean(restockRemoved),
-                changes
-            };
-
-            const existingEdits = Array.isArray(currentMeta.edits) ? currentMeta.edits : [];
-            existingEdits.push(editEntry);
-            currentMeta.edits = existingEdits;
-            currentMeta.latest_edit = editEntry;
-
-            const itemSummary = remainingOrderItems.map(it => `${it.products?.name || it.name || 'Campus Item'} (x${it.quantity})`).join(', ');
-
-            // 6. Update orders record in Supabase
-            const { data: updatedOrder, error: updateErr } = await supabase
-                .from('orders')
-                .update({
-                    subtotal: newSubtotal,
-                    total: newTotal,
-                    rider_name: JSON.stringify(currentMeta)
-                })
-                .eq('id', orderId)
-                .select()
-                .single();
-
-            if (updateErr) throw new Error(`Failed to update order total: ${updateErr.message}`);
-
-            cache.invalidateOrders();
-            cache.invalidateProducts();
-
-            return {
-                ...updatedOrder,
-                rider_name: this.formatRiderDisplayName(updatedOrder.rider_name),
-                delivery_assignment: this.parseDeliveryMeta(updatedOrder.rider_name),
-                items: remainingOrderItems.map(it => ({
-                    id: it.id,
-                    order_id: it.order_id,
-                    product_id: it.product_id,
-                    quantity: Number(it.quantity) || 1,
-                    price: Number(it.unit_price || it.products?.price || 0),
-                    unit_price: Number(it.unit_price || it.products?.price || 0),
-                    name: it.products?.name || it.name || 'Campus Item',
-                    image_url: it.products?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'
-                })),
-                item_names: itemSummary,
-                latest_edit: editEntry
-            };
-        },
-
-        async deleteOrder(orderId) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
-            if (!orderId) throw new Error('Order ID is required');
-
-            const cleanId = String(orderId).trim();
-            const altId = cleanId.startsWith('order_') ? cleanId.replace(/^order_/, '') : `order_${cleanId}`;
-            const candidateIds = Array.from(new Set([cleanId, altId]));
-
-            // 1. Fetch order details before deletion (to restock active inventory if needed)
-            let order = null;
-            for (const cid of candidateIds) {
-                try {
-                    const found = await this.getOrderById(cid);
-                    if (found) {
-                        order = found;
-                        break;
-                    }
-                } catch (e) { }
-            }
-
-            const authoritativeId = order?.id || cleanId;
-
-            // Restock items if order wasn't already delivered or cancelled/restocked
-            if (order && !['Delivered', 'delivered', 'Cancelled', 'cancelled'].includes(order.status)) {
-                try {
-                    await this.restockOrderItems(authoritativeId);
-                } catch (restockErr) {
-                    console.warn(`[Delete Order Restock Note] Order #${authoritativeId}:`, restockErr.message);
-                }
-            }
-
-            // 2. Delete line items first across all candidate ID variants (referential integrity)
-            for (const cid of candidateIds) {
-                const { error: itemsErr } = await supabase
-                    .from('order_items')
-                    .delete()
-                    .eq('order_id', cid);
-                if (itemsErr) {
-                    throw new Error(`Failed to delete order items from database: ${itemsErr.message}`);
-                }
-            }
-
-            // 3. Delete order record(s) authoritatively from PostgreSQL
-            let deletedSqlRow = null;
-            for (const cid of candidateIds) {
-                const { data, error: orderErr } = await supabase
+                // Atomic Optimistic Concurrency Control update:
+                // Ensure rider_name matches what was read, preventing concurrent race overwrites
+                let updateQuery = supabase
                     .from('orders')
-                    .delete()
-                    .eq('id', cid)
+                    .update(updates)
+                    .eq('id', orderId);
+
+                if (order.rider_name !== null && order.rider_name !== undefined) {
+                    updateQuery = updateQuery.eq('rider_name', order.rider_name);
+                } else {
+                    updateQuery = updateQuery.is('rider_name', null);
+                }
+
+                const { data, error } = await updateQuery
                     .select()
-                    .maybeSingle();
-                if (orderErr) {
-                    throw new Error(`Failed to delete order from database: ${orderErr.message}`);
-                }
-                if (Array.isArray(data) ? data.length > 0 : Boolean(data)) {
-                    deletedSqlRow = Array.isArray(data) ? data[0] : data;
-                }
-            }
+                    .single();
 
-            // Verify deletion directly from SQL
-            const { data: verifyRemaining, error: verifyErr } = await supabase
-                .from('orders')
-                .select('id')
-                .in('id', candidateIds);
-            if (verifyErr) {
-                throw new Error(`Failed to verify order deletion in database: ${verifyErr.message}`);
-            }
-            if (Array.isArray(verifyRemaining) && verifyRemaining.length > 0) {
-                throw new Error(`Order #${orderId} could not be deleted from PostgreSQL.`);
-            }
-
-            // 4. Clean up Food Department Registry & local cache (prevents phantom order resurrection!)
-            let removedFromFoodRegistry = false;
-            try {
-                const foodOrderService = require('../services/foodOrderService');
-                if (typeof foodOrderService.removeFoodOrderRecord === 'function') {
-                    removedFromFoodRegistry = await foodOrderService.removeFoodOrderRecord(authoritativeId);
-                }
-            } catch (e) {
-                console.warn('[Delete Order Food Registry Cleanup Note]:', e.message);
-            }
-
-            if (!deletedSqlRow && !removedFromFoodRegistry) {
-                const notFoundErr = new Error(`Order #${orderId} was not found in database.`);
-                notFoundErr.status = 404;
-                throw notFoundErr;
-            }
-
-            // 5. Clean up local notifications & SQLite if localDb exists
-            try {
-                const adminNotificationService = require('../services/adminNotificationService');
-                if (typeof adminNotificationService.removeOrderNotification === 'function') {
-                    adminNotificationService.removeOrderNotification(authoritativeId);
-                }
-            } catch (e) { }
-
-            try {
-                const localDb = require('./localDb');
-                if (localDb?.db) {
-                    for (const cid of candidateIds) {
-                        localDb.db.prepare('DELETE FROM order_items WHERE order_id = ?').run(cid);
-                        localDb.db.prepare('DELETE FROM orders WHERE id = ?').run(cid);
-                    }
-                }
-            } catch (e) { }
-
-            // 6. Clean up snapshots & cloud order notes registry
-            try {
-                await this.deleteOrderNotesCloud(candidateIds);
-            } catch (e) { }
-            try {
-                for (const cid of candidateIds) {
-                    if (this._memoryOrderSnapshots && this._memoryOrderSnapshots[cid]) {
-                        delete this._memoryOrderSnapshots[cid];
-                    }
-                }
-                if (!process.env.VERCEL) {
-                    const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
-                    if (fs.existsSync(snapshotsPath)) {
-                        const snaps = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
-                        let dirty = false;
-                        for (const cid of candidateIds) {
-                            if (snaps[cid]) {
-                                delete snaps[cid];
-                                dirty = true;
-                            }
-                        }
-                        if (dirty) {
-                            fs.writeFileSync(snapshotsPath, JSON.stringify(snaps, null, 2), 'utf8');
-                        }
-                    }
-                }
-            } catch (e) { }
-
-            // 7. Invalidate caches
-            cache.invalidateOrders();
-            cache.invalidateProducts();
-
-            return { success: true, deletedOrderId: deletedSqlRow?.id || authoritativeId };
-        }
-    },
-
-    // ==========================================
-    // USERS
-    // ==========================================
-    users: {
-        async getById(id) {
-            if (!id) return null;
-            const cacheKey = `user:id:${id}`;
-            return await cache.wrap(cacheKey, async () => {
-                const supabase = getSupabaseClient();
-                const staffFallbacks = {
-                    'nivas_naidu_ad': {
-                        id: 'nivas_naidu_ad',
-                        name: 'Nivas Naidu',
-                        email: 'nivasnaiduad@lpu-quick.com',
-                        phone: '07671836211',
-                        dob: JSON.stringify({ roles: ['owner', 'store_manager', 'inventory_manager', 'delivery_person', 'cook', 'food_department'], assigned_hostel_id: null, assigned_hostels: [] }),
-                        role: 'admin',
-                        is_owner: true,
-                        account_status: 'ACTIVE'
-                    },
-                    'admin_cfc0b1b7c3': {
-                        id: 'admin_cfc0b1b7c3',
-                        name: 'Anvitha',
-                        email: 'anvitha@lpuquick.in',
-                        phone: '8688874548',
-                        dob: JSON.stringify({ roles: ['store_manager', 'inventory_manager', 'delivery_person', 'cook', 'food_department'], assigned_hostel_id: 'GH-1', assigned_hostels: ['GH-1', 'GH 11', 'GH12', 'GH-2', 'GH-3', 'GH-4', 'GH-6'], permissions: { can_manage_grocery_inventory: true } }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'admin_60082a0696': {
-                        id: 'admin_60082a0696',
-                        name: 'Sathwika Reddy',
-                        email: 'sathwika@lpuquick.in',
-                        phone: '8125983706',
-                        dob: JSON.stringify({ roles: ['delivery_person', 'cook', 'food_department'], assigned_hostel_id: 'GH12', assigned_hostels: ['GH12'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'admin_4a30214501': {
-                        id: 'admin_4a30214501',
-                        name: 'Balu',
-                        email: 'balu@lpuquick.in',
-                        phone: '9849849788',
-                        dob: JSON.stringify({ roles: ['delivery_person'], assigned_hostel_id: 'BH-13', assigned_hostels: ['BH-13'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'user_9629c2c6': {
-                        id: 'user_9629c2c6',
-                        name: 'Siva',
-                        email: 'siva@lpuquick.in',
-                        phone: '7981484066',
-                        dob: JSON.stringify({ roles: ['delivery_person', 'cook', 'food_department'], assigned_hostel_id: 'BH-13', assigned_hostels: ['BH-13'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'admin_48404d761b': {
-                        id: 'admin_48404d761b',
-                        name: 'Harsha',
-                        email: 'harsha@lpu.in',
-                        phone: '8498895666',
-                        dob: JSON.stringify({ roles: ['delivery_person'], assigned_hostel_id: 'BH-13', assigned_hostels: ['BH-13'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'admin_6d489b061e': {
-                        id: 'admin_6d489b061e',
-                        name: 'Dharshana',
-                        email: 'dharshna@lpuquick.in',
-                        phone: '9698913785',
-                        dob: JSON.stringify({ roles: ['delivery_person', 'cook', 'food_department'], assigned_hostel_id: 'GH-1', assigned_hostels: ['GH-1'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'admin_5dcb05eba7': {
-                        id: 'admin_5dcb05eba7',
-                        name: 'Flash Man',
-                        email: 'jashwanth@lpuquick.in',
-                        phone: '8125916637',
-                        dob: JSON.stringify({ roles: ['inventory_manager', 'delivery_person'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'user_2dae5b56': {
-                        id: 'user_2dae5b56',
-                        name: 'Caption America',
-                        email: 'harsha@lpu.in',
-                        phone: '8498895666',
-                        dob: JSON.stringify({ roles: ['store_manager', 'delivery_person'], assigned_hostel_id: 'BH-5' }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'admin_214ff5d346': {
-                        id: 'admin_214ff5d346',
-                        name: 'Jhonysins',
-                        email: 'yogesh@lpuquick.in',
-                        phone: '9098724780',
-                        dob: JSON.stringify({ roles: ['store_manager', 'inventory_manager', 'delivery_person'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    },
-                    'user_94597f1f': {
-                        id: 'user_94597f1f',
-                        name: 'Rohith',
-                        email: 'rohit@lpuquick.in',
-                        phone: '6304238488',
-                        dob: JSON.stringify({ roles: ['store_manager'] }),
-                        role: 'admin',
-                        account_status: 'ACTIVE'
-                    }
-                };
-
-                if (!supabase) {
-                    return staffFallbacks[id] || null;
-                }
-
-                try {
-                    const { data, error } = await supabase
-                        .from('users')
+                if (error || !data) {
+                    // If update returned 0 rows, check if another courier claimed it concurrently
+                    const { data: latestOrder } = await supabase
+                        .from('orders')
                         .select('*')
-                        .eq('id', id)
-                        .maybeSingle();
+                        .eq('id', orderId)
+                        .single();
 
-                    if (error) {
-                        return staffFallbacks[id] || null;
+                    if (latestOrder) {
+                        const latestInfo = this.parseDeliveryMeta(latestOrder.rider_name);
+                        if (latestInfo.is_claimed && latestInfo.assigned_to && latestInfo.assigned_to !== adminId) {
+                            const err = new Error(`Order was already accepted by ${latestInfo.assigned_to_name || 'another delivery partner'}. First to accept gets the delivery.`);
+                            err.code = 'ALREADY_CLAIMED';
+                            err.claimedBy = latestInfo.assigned_to_name || 'Another Delivery Partner';
+                            err.claimedAt = latestInfo.claimed_at;
+                            throw err;
+                        }
                     }
-                    if (!data) {
-                        return null;
-                    }
-                    return data;
-                } catch (err) {
-                    return staffFallbacks[id] || null;
-                }
-            }, 60000);
-        },
 
-        async getUserById(id) {
-            return this.getById(id);
-        },
-
-        async getByIdentifier(identifier) {
-            if (!identifier) return null;
-            const supabase = getSupabaseClient();
-            if (!supabase) return null;
-
-            const raw = String(identifier).trim();
-            const clean = raw.toLowerCase();
-            const escapedClean = clean.replace(/[\\%_]/g, ch => `\\${ch}`);
-            const { data: byEmail, error: emailErr } = await supabase
-                .from('users')
-                .select('*')
-                .ilike('email', escapedClean)
-                .limit(1);
-
-            if (!emailErr && byEmail && byEmail.length > 0) return byEmail[0];
-
-            const { data: byPhone, error: phoneErr } = await supabase
-                .from('users')
-                .select('*')
-                .eq('phone', raw)
-                .limit(1);
-
-            if (!phoneErr && byPhone && byPhone.length > 0) return byPhone[0];
-            return null;
-        },
-
-        async createUser(userData) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('PostgreSQL client unavailable');
-
-            const record = {
-                id: userData.id || `user_${uuidv4().slice(0, 8)}`,
-                name: userData.name || 'LPU Student',
-                email: userData.email ? userData.email.trim().toLowerCase() : null,
-                phone: userData.phone ? userData.phone.trim() : null,
-                password_hash: userData.password_hash || 'none',
-                dob: userData.dob || null,
-                role: userData.role || 'student',
-                account_status: userData.account_status || 'ACTIVE'
-            };
-
-            const { data, error } = await supabase
-                .from('users')
-                .upsert([record])
-                .select()
-                .single();
-
-            if (error) throw new Error(`PostgreSQL user upsert failed: ${error.message}`);
-            if (data?.id) cache.delete(`user:id:${data.id}`);
-            return data;
-        },
-
-        async updatePhone(userId, phone) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('PostgreSQL client unavailable');
-
-            const { data, error } = await supabase
-                .from('users')
-                .update({ phone: phone.trim() })
-                .eq('id', userId)
-                .select()
-                .single();
-
-            if (error) throw new Error(`PostgreSQL phone update failed: ${error.message}`);
-            if (userId) cache.delete(`user:id:${userId}`);
-            return data;
-        },
-
-        async getAllCustomersWithMetrics() {
-            const supabase = getSupabaseClient();
-            if (!supabase) return [];
-
-            const { data: users, error } = await supabase
-                .from('users')
-                .select('id, name, email, phone, dob, role, account_status, blocked_at, blocked_by, block_reason, created_at')
-                .neq('role', 'admin')
-                .order('created_at', { ascending: false });
-
-            if (error || !users) return [];
-
-            const { data: allOrders } = await supabase
-                .from('orders')
-                .select('user_id, total, status, created_at');
-
-            return users.map(u => {
-                const userOrders = (allOrders || []).filter(o => o.user_id === u.id);
-                const delivered = userOrders.filter(o => o.status === 'Delivered');
-                const totalSpent = delivered.reduce((sum, o) => sum + Number(o.total || 0), 0);
-
-                let lastOrderDate = null;
-                if (userOrders.length > 0) {
-                    const sortedOrders = [...userOrders].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-                    lastOrderDate = sortedOrders[0]?.created_at || null;
+                    throw new Error(`Claim order failed: ${error?.message || 'Order state was modified concurrently'}`);
                 }
 
-                let address = u.dob;
-                let lastLogin = null;
-                if (u.dob && typeof u.dob === 'string' && u.dob.startsWith('{')) {
-                    try {
-                        const parsed = JSON.parse(u.dob);
-                        address = parsed.address || null;
-                        lastLogin = parsed.last_login || null;
-                    } catch (e) { }
-                }
+                cache.invalidateOrders();
 
                 return {
-                    ...u,
-                    address: address || 'Campus Resident',
-                    last_login: lastLogin || lastOrderDate || u.created_at,
-                    last_order_date: lastOrderDate,
-                    orders_count: userOrders.length,
-                    order_count: userOrders.length,
-                    total_spent: totalSpent
+                    ...data,
+                    rider_name: this.formatRiderDisplayName(data.rider_name, adminName),
+                    delivery_assignment: this.parseDeliveryMeta(data.rider_name)
                 };
-            });
-        },
+            },
 
-        async recordCustomerLogin(userId) {
-            const supabase = getSupabaseClient();
-            if (!supabase || !userId) return;
-            try {
-                const { data: u } = await supabase.from('users').select('dob, role').eq('id', userId).single();
-                let meta = {};
-                let address = u?.dob || '';
-                if (address && address.startsWith('{')) {
-                    try {
-                        meta = JSON.parse(address);
-                        address = meta.address || '';
-                    } catch (e) { }
-                } else if (address) {
-                    meta.address = address;
+            async requestTransfer(orderId, fromAdminId, fromAdminName, toAdminId, toAdminName, reason) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
+
+                const { data: order, error: fetchErr } = await supabase
+                    .from('orders')
+                    .select('*')
+                    .eq('id', orderId)
+                    .single();
+
+                if (fetchErr || !order) throw new Error('Order not found');
+
+                const currentInfo = this.parseDeliveryMeta(order.rider_name);
+                const deliveryMeta = {
+                    admin_id: currentInfo.assigned_to || fromAdminId,
+                    name: currentInfo.assigned_to_name || fromAdminName,
+                    claimed_at: currentInfo.claimed_at || new Date().toISOString(),
+                    transfer: {
+                        from_id: fromAdminId,
+                        from_name: fromAdminName,
+                        to_id: toAdminId,
+                        to_name: toAdminName,
+                        reason: reason || 'Delivery assistance needed',
+                        status: 'PENDING',
+                        requested_at: new Date().toISOString()
+                    }
+                };
+
+                const { data, error } = await supabase
+                    .from('orders')
+                    .update({ rider_name: JSON.stringify(deliveryMeta) })
+                    .eq('id', orderId)
+                    .select()
+                    .single();
+
+                if (error) throw new Error(`Transfer request failed: ${error.message}`);
+                cache.invalidateOrders();
+
+                return {
+                    ...data,
+                    delivery_assignment: this.parseDeliveryMeta(data.rider_name)
+                };
+            },
+
+            async respondTransfer(orderId, targetAdminId, accept, responderName) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
+
+                const { data: order, error: fetchErr } = await supabase
+                    .from('orders')
+                    .select('*')
+                    .eq('id', orderId)
+                    .single();
+
+                if (fetchErr || !order) throw new Error('Order not found');
+
+                const currentInfo = this.parseDeliveryMeta(order.rider_name);
+                if (!currentInfo.transfer) {
+                    throw new Error('No pending transfer request found for this order');
                 }
-                meta.last_login = new Date().toISOString();
-                // CRUCIAL: Retain any employee roles and hostel assignment in dob metadata
-                await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', userId);
-            } catch (e) { }
-        }
-    },
 
-    // ==========================================
-    // STORE AVAILABILITY & LOCK CONTROLS
-    // ==========================================
-    availability: {
-        _memoryAvailability: {
-            id: 'store_main',
-            is_locked: false,
-            lock_type: 'NONE',
-            message: null,
-            start_at: null,
-            end_at: null,
-            created_by: null,
-            updated_at: new Date().toISOString()
-        },
-
-        _enrichAvailability(raw) {
-            if (!raw) return raw;
-            const now = new Date();
-            const nowMs = now.getTime();
-            let isLocked = Boolean(raw.is_locked);
-            let lockType = raw.lock_type || 'NONE';
-            let lockStatus = isLocked ? 'LOCKED' : 'AVAILABLE';
-            let remainingSeconds = null;
-
-            // Handle SCHEDULED lock window
-            if (lockType === 'SCHEDULED' && raw.start_at && raw.end_at) {
-                const startMs = new Date(raw.start_at).getTime();
-                const endMs = new Date(raw.end_at).getTime();
-                if (nowMs < startMs) {
-                    isLocked = false;
-                    lockStatus = 'SCHEDULED';
-                    remainingSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000));
-                } else if (nowMs >= startMs && nowMs < endMs) {
-                    isLocked = true;
-                    lockStatus = 'LOCKED';
-                    remainingSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+                let deliveryMeta;
+                if (accept) {
+                    deliveryMeta = {
+                        admin_id: targetAdminId,
+                        name: responderName || currentInfo.transfer.to_name || 'Delivery Rider',
+                        claimed_at: new Date().toISOString(),
+                        transfer: null
+                    };
                 } else {
-                    isLocked = false;
-                    lockStatus = 'AVAILABLE';
-                    lockType = 'NONE';
-                    remainingSeconds = 0;
+                    deliveryMeta = {
+                        admin_id: currentInfo.assigned_to,
+                        name: currentInfo.assigned_to_name,
+                        claimed_at: currentInfo.claimed_at,
+                        transfer: null
+                    };
                 }
-            } else if (isLocked) {
-                if (raw.end_at) {
+
+                const { data, error } = await supabase
+                    .from('orders')
+                    .update({ rider_name: JSON.stringify(deliveryMeta) })
+                    .eq('id', orderId)
+                    .select()
+                    .single();
+
+                if (error) throw new Error(`Respond transfer failed: ${error.message}`);
+                cache.invalidateOrders();
+
+                return {
+                    ...data,
+                    rider_name: this.formatRiderDisplayName(data.rider_name, deliveryMeta.name),
+                    delivery_assignment: this.parseDeliveryMeta(data.rider_name),
+                    previous_transfer: currentInfo.transfer
+                };
+            },
+
+            async directAssign(orderId, targetAdminId, targetAdminName, assignedBy, targetAdminPhone = null) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
+
+                const deliveryMeta = {
+                    admin_id: targetAdminId,
+                    name: targetAdminName || 'Delivery Rider',
+                    phone: targetAdminPhone || null,
+                    claimed_at: new Date().toISOString(),
+                    assigned_by: assignedBy,
+                    transfer: null
+                };
+
+                const { data, error } = await supabase
+                    .from('orders')
+                    .update({ rider_name: JSON.stringify(deliveryMeta) })
+                    .eq('id', orderId)
+                    .select()
+                    .single();
+
+                if (error) throw new Error(`Direct assign failed: ${error.message}`);
+                cache.invalidateOrders();
+
+                return {
+                    ...data,
+                    rider_name: this.formatRiderDisplayName(data.rider_name, targetAdminName),
+                    delivery_assignment: this.parseDeliveryMeta(data.rider_name)
+                };
+            },
+
+            async editOrderItems(orderId, { items, reason, notes, restockRemoved = true, editedBy = 'admin', editedByName = 'Store Manager' }) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
+
+                // 1. Fetch target order
+                const { data: order, error: orderErr } = await supabase
+                    .from('orders')
+                    .select('*')
+                    .eq('id', orderId)
+                    .single();
+
+                if (orderErr || !order) throw new Error('Order not found');
+                if (['Delivered', 'Cancelled'].includes(order.status)) {
+                    throw new Error(`Cannot edit an order that is already marked as ${order.status}.`);
+                }
+
+                // 2. Fetch current items with product details
+                const { data: currentItems, error: itemsErr } = await supabase
+                    .from('order_items')
+                    .select('*, products(*)')
+                    .eq('order_id', orderId);
+
+                if (itemsErr || !currentItems || currentItems.length === 0) {
+                    throw new Error('No items found for this order.');
+                }
+
+                const changes = [];
+                const remainingOrderItems = [];
+                const itemsToDelete = [];
+                const itemsToUpdate = [];
+
+                for (const curr of currentItems) {
+                    const req = (items || []).find(it => (it.id && it.id === curr.id) || (it.product_id && it.product_id === curr.product_id));
+                    const oldQty = Number(curr.quantity) || 1;
+                    const unitPrice = Number(curr.unit_price || curr.products?.price) || 0;
+                    const itemName = curr.products?.name || curr.name || 'Campus Item';
+                    const newQty = req ? Math.max(0, parseInt(req.quantity, 10) || 0) : oldQty;
+
+                    if (newQty === 0) {
+                        itemsToDelete.push(curr.id);
+                        const qtyDiff = oldQty;
+                        changes.push({
+                            item_id: curr.id,
+                            product_id: curr.product_id,
+                            name: itemName,
+                            action: 'REMOVED',
+                            old_qty: oldQty,
+                            new_qty: 0,
+                            unit_price: unitPrice,
+                            qty_diff: qtyDiff
+                        });
+                        if (restockRemoved && curr.product_id && qtyDiff > 0) {
+                            try {
+                                const targetHostel = order.hostel_id || 'BH-13';
+                                const updated = await supabaseDb.products.adjustStock(curr.product_id, qtyDiff, targetHostel);
+                                if (typeof broadcastInventoryUpdate === 'function') {
+                                    broadcastInventoryUpdate(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
+                                }
+                            } catch (pErr) {
+                                console.warn(`[EditOrder Restock Error]:`, pErr.message);
+                            }
+                        }
+                    } else if (newQty < oldQty) {
+                        itemsToUpdate.push({ id: curr.id, quantity: newQty });
+                        const qtyDiff = oldQty - newQty;
+                        changes.push({
+                            item_id: curr.id,
+                            product_id: curr.product_id,
+                            name: itemName,
+                            action: 'REDUCED_QTY',
+                            old_qty: oldQty,
+                            new_qty: newQty,
+                            unit_price: unitPrice,
+                            qty_diff: qtyDiff
+                        });
+                        remainingOrderItems.push({
+                            ...curr,
+                            quantity: newQty,
+                            unit_price: unitPrice
+                        });
+                        if (restockRemoved && curr.product_id && qtyDiff > 0) {
+                            try {
+                                const targetHostel = order.hostel_id || 'BH-13';
+                                const updated = await supabaseDb.products.adjustStock(curr.product_id, qtyDiff, targetHostel);
+                                if (typeof broadcastInventoryUpdate === 'function') {
+                                    broadcastInventoryUpdate(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
+                                }
+                            } catch (pErr) {
+                                console.warn(`[EditOrder Restock Error]:`, pErr.message);
+                            }
+                        }
+                    } else {
+                        remainingOrderItems.push({
+                            ...curr,
+                            quantity: oldQty,
+                            unit_price: unitPrice
+                        });
+                    }
+                }
+
+                if (changes.length === 0) {
+                    throw new Error('No modifications were made to the order items.');
+                }
+
+                if (remainingOrderItems.length === 0) {
+                    throw new Error('Cannot remove all items from the order. If all items are unavailable, please Cancel the order instead.');
+                }
+
+                // 3. Apply line item changes in PostgreSQL
+                for (const delId of itemsToDelete) {
+                    await supabase.from('order_items').delete().eq('id', delId);
+                }
+                for (const upd of itemsToUpdate) {
+                    await supabase.from('order_items').update({ quantity: upd.quantity }).eq('id', upd.id);
+                }
+
+                // 4. Recalculate totals while proportionally preserving any original checkout discount
+                const newSubtotal = remainingOrderItems.reduce((acc, it) => acc + (it.quantity * it.unit_price), 0);
+                const deliveryFee = Number(order.delivery_fee) || 0;
+                const platformFee = Number(order.platform_fee) || 0;
+                const tax = Number(order.tax) || 0;
+                const origSubtotal = Number(order.subtotal) || 0;
+                const origTotal = Number(order.total) || 0;
+                const origDiscount = Math.max(0, (origSubtotal + deliveryFee + platformFee + tax) - origTotal);
+                const proportionalDiscount = (origSubtotal > 0 && origDiscount > 0)
+                    ? Math.min(newSubtotal, Math.round(origDiscount * (newSubtotal / origSubtotal)))
+                    : 0;
+                const newTotal = Math.max(0, (newSubtotal - proportionalDiscount) + deliveryFee + platformFee + tax);
+
+                // 5. Structure audit trail into order metadata
+                let currentMeta = {};
+                if (order.rider_name && typeof order.rider_name === 'string' && order.rider_name.trim().startsWith('{')) {
+                    try { currentMeta = JSON.parse(order.rider_name); } catch (e) { }
+                } else if (order.rider_name && order.rider_name !== 'unassigned') {
+                    currentMeta = { name: order.rider_name, assigned_to_name: order.rider_name };
+                }
+
+                const editEntry = {
+                    edit_id: `edit_${uuidv4().replace(/-/g, '').slice(0, 8)}`,
+                    edited_at: new Date().toISOString(),
+                    edited_by_id: editedBy || 'admin',
+                    edited_by_name: editedByName || 'Store Manager',
+                    reason: reason || 'Item Out of Stock at BH13 Dark Store',
+                    notes: notes || '',
+                    old_total: Number(order.total) || 0,
+                    new_total: newTotal,
+                    restocked: Boolean(restockRemoved),
+                    changes
+                };
+
+                const existingEdits = Array.isArray(currentMeta.edits) ? currentMeta.edits : [];
+                existingEdits.push(editEntry);
+                currentMeta.edits = existingEdits;
+                currentMeta.latest_edit = editEntry;
+
+                const itemSummary = remainingOrderItems.map(it => `${it.products?.name || it.name || 'Campus Item'} (x${it.quantity})`).join(', ');
+
+                // 6. Update orders record in Supabase
+                const { data: updatedOrder, error: updateErr } = await supabase
+                    .from('orders')
+                    .update({
+                        subtotal: newSubtotal,
+                        total: newTotal,
+                        rider_name: JSON.stringify(currentMeta)
+                    })
+                    .eq('id', orderId)
+                    .select()
+                    .single();
+
+                if (updateErr) throw new Error(`Failed to update order total: ${updateErr.message}`);
+
+                cache.invalidateOrders();
+                cache.invalidateProducts();
+
+                return {
+                    ...updatedOrder,
+                    rider_name: this.formatRiderDisplayName(updatedOrder.rider_name),
+                    delivery_assignment: this.parseDeliveryMeta(updatedOrder.rider_name),
+                    items: remainingOrderItems.map(it => ({
+                        id: it.id,
+                        order_id: it.order_id,
+                        product_id: it.product_id,
+                        quantity: Number(it.quantity) || 1,
+                        price: Number(it.unit_price || it.products?.price || 0),
+                        unit_price: Number(it.unit_price || it.products?.price || 0),
+                        name: it.products?.name || it.name || 'Campus Item',
+                        image_url: it.products?.image_url || it.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'
+                    })),
+                    item_names: itemSummary,
+                    latest_edit: editEntry
+                };
+            },
+
+            async deleteOrder(orderId) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
+                if (!orderId) throw new Error('Order ID is required');
+
+                const cleanId = String(orderId).trim();
+                const altId = cleanId.startsWith('order_') ? cleanId.replace(/^order_/, '') : `order_${cleanId}`;
+                const candidateIds = Array.from(new Set([cleanId, altId]));
+
+                // 1. Fetch order details before deletion (to restock active inventory if needed)
+                let order = null;
+                for (const cid of candidateIds) {
+                    try {
+                        const found = await this.getOrderById(cid);
+                        if (found) {
+                            order = found;
+                            break;
+                        }
+                    } catch (e) { }
+                }
+
+                const authoritativeId = order?.id || cleanId;
+
+                // Restock items if order wasn't already delivered or cancelled/restocked
+                if (order && !['Delivered', 'delivered', 'Cancelled', 'cancelled'].includes(order.status)) {
+                    try {
+                        await this.restockOrderItems(authoritativeId);
+                    } catch (restockErr) {
+                        console.warn(`[Delete Order Restock Note] Order #${authoritativeId}:`, restockErr.message);
+                    }
+                }
+
+                // 2. Delete line items first across all candidate ID variants (referential integrity)
+                for (const cid of candidateIds) {
+                    const { error: itemsErr } = await supabase
+                        .from('order_items')
+                        .delete()
+                        .eq('order_id', cid);
+                    if (itemsErr) {
+                        throw new Error(`Failed to delete order items from database: ${itemsErr.message}`);
+                    }
+                }
+
+                // 3. Delete order record(s) authoritatively from PostgreSQL
+                let deletedSqlRow = null;
+                for (const cid of candidateIds) {
+                    const { data, error: orderErr } = await supabase
+                        .from('orders')
+                        .delete()
+                        .eq('id', cid)
+                        .select()
+                        .maybeSingle();
+                    if (orderErr) {
+                        throw new Error(`Failed to delete order from database: ${orderErr.message}`);
+                    }
+                    if (Array.isArray(data) ? data.length > 0 : Boolean(data)) {
+                        deletedSqlRow = Array.isArray(data) ? data[0] : data;
+                    }
+                }
+
+                // Verify deletion directly from SQL
+                const { data: verifyRemaining, error: verifyErr } = await supabase
+                    .from('orders')
+                    .select('id')
+                    .in('id', candidateIds);
+                if (verifyErr) {
+                    throw new Error(`Failed to verify order deletion in database: ${verifyErr.message}`);
+                }
+                if (Array.isArray(verifyRemaining) && verifyRemaining.length > 0) {
+                    throw new Error(`Order #${orderId} could not be deleted from PostgreSQL.`);
+                }
+
+                // 4. Clean up Food Department Registry & local cache (prevents phantom order resurrection!)
+                let removedFromFoodRegistry = false;
+                try {
+                    const foodOrderService = require('../services/foodOrderService');
+                    if (typeof foodOrderService.removeFoodOrderRecord === 'function') {
+                        removedFromFoodRegistry = await foodOrderService.removeFoodOrderRecord(authoritativeId);
+                    }
+                } catch (e) {
+                    console.warn('[Delete Order Food Registry Cleanup Note]:', e.message);
+                }
+
+                if (!deletedSqlRow && !removedFromFoodRegistry) {
+                    const notFoundErr = new Error(`Order #${orderId} was not found in database.`);
+                    notFoundErr.status = 404;
+                    throw notFoundErr;
+                }
+
+                // 5. Clean up local notifications & SQLite if localDb exists
+                try {
+                    const adminNotificationService = require('../services/adminNotificationService');
+                    if (typeof adminNotificationService.removeOrderNotification === 'function') {
+                        adminNotificationService.removeOrderNotification(authoritativeId);
+                    }
+                } catch (e) { }
+
+                try {
+                    const localDb = require('./localDb');
+                    if (localDb?.db) {
+                        for (const cid of candidateIds) {
+                            localDb.db.prepare('DELETE FROM order_items WHERE order_id = ?').run(cid);
+                            localDb.db.prepare('DELETE FROM orders WHERE id = ?').run(cid);
+                        }
+                    }
+                } catch (e) { }
+
+                // 6. Clean up snapshots & cloud order notes registry
+                try {
+                    await this.deleteOrderNotesCloud(candidateIds);
+                } catch (e) { }
+                try {
+                    for (const cid of candidateIds) {
+                        if (this._memoryOrderSnapshots && this._memoryOrderSnapshots[cid]) {
+                            delete this._memoryOrderSnapshots[cid];
+                        }
+                    }
+                    if (!process.env.VERCEL) {
+                        const snapshotsPath = path.join(__dirname, '..', 'data', 'order_snapshots.json');
+                        if (fs.existsSync(snapshotsPath)) {
+                            const snaps = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
+                            let dirty = false;
+                            for (const cid of candidateIds) {
+                                if (snaps[cid]) {
+                                    delete snaps[cid];
+                                    dirty = true;
+                                }
+                            }
+                            if (dirty) {
+                                fs.writeFileSync(snapshotsPath, JSON.stringify(snaps, null, 2), 'utf8');
+                            }
+                        }
+                    }
+                } catch (e) { }
+
+                // 7. Invalidate caches
+                cache.invalidateOrders();
+                cache.invalidateProducts();
+
+                return { success: true, deletedOrderId: deletedSqlRow?.id || authoritativeId };
+            }
+        },
+
+        // ==========================================
+        // USERS
+        // ==========================================
+        users: {
+            async getById(id) {
+                if (!id) return null;
+                const cacheKey = `user:id:${id}`;
+                return await cache.wrap(cacheKey, async () => {
+                    const supabase = getSupabaseClient();
+                    if (!supabase) return null;
+
+                    try {
+                        const { data, error } = await supabase
+                            .from('users')
+                            .select('*')
+                            .eq('id', id)
+                            .maybeSingle();
+
+                        if (error) {
+                            throw new Error(`PostgreSQL user lookup failed: ${error.message}`);
+                        }
+                        if (!data) {
+                            return null;
+                        }
+                        return data;
+                    } catch (err) {
+                        throw new Error(`PostgreSQL user lookup failed: ${err.message}`);
+                    }
+                }, 60000);
+            },
+
+            async getUserById(id) {
+                return this.getById(id);
+            },
+
+            async getByIdentifier(identifier) {
+                if (!identifier) return null;
+                const supabase = getSupabaseClient();
+                if (!supabase) return null;
+
+                const raw = String(identifier).trim();
+                const clean = raw.toLowerCase();
+                const escapedClean = clean.replace(/[\\%_]/g, ch => `\\${ch}`);
+                const { data: byEmail, error: emailErr } = await supabase
+                    .from('users')
+                    .select('*')
+                    .ilike('email', escapedClean)
+                    .limit(1);
+
+                if (!emailErr && byEmail && byEmail.length > 0) return byEmail[0];
+
+                const { data: byPhone, error: phoneErr } = await supabase
+                    .from('users')
+                    .select('*')
+                    .eq('phone', raw)
+                    .limit(1);
+
+                if (!phoneErr && byPhone && byPhone.length > 0) return byPhone[0];
+                return null;
+            },
+
+            async createUser(userData) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('PostgreSQL client unavailable');
+
+                const record = {
+                    id: userData.id || `user_${uuidv4().slice(0, 8)}`,
+                    name: userData.name || 'LPU Student',
+                    email: userData.email ? userData.email.trim().toLowerCase() : null,
+                    phone: userData.phone ? userData.phone.trim() : null,
+                    password_hash: userData.password_hash || 'none',
+                    dob: userData.dob || null,
+                    role: userData.role || 'student',
+                    account_status: userData.account_status || 'ACTIVE'
+                };
+
+                const { data, error } = await supabase
+                    .from('users')
+                    .upsert([record])
+                    .select()
+                    .single();
+
+                if (error) throw new Error(`PostgreSQL user upsert failed: ${error.message}`);
+                if (data?.id) cache.delete(`user:id:${data.id}`);
+                return data;
+            },
+
+            async updatePhone(userId, phone) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('PostgreSQL client unavailable');
+
+                const { data, error } = await supabase
+                    .from('users')
+                    .update({ phone: phone.trim() })
+                    .eq('id', userId)
+                    .select()
+                    .single();
+
+                if (error) throw new Error(`PostgreSQL phone update failed: ${error.message}`);
+                if (userId) cache.delete(`user:id:${userId}`);
+                return data;
+            },
+
+            async getAllCustomersWithMetrics() {
+                const supabase = getSupabaseClient();
+                if (!supabase) return [];
+
+                const { data: users, error } = await supabase
+                    .from('users')
+                    .select('id, name, email, phone, dob, role, account_status, blocked_at, blocked_by, block_reason, created_at')
+                    .neq('role', 'admin')
+                    .not('role', 'in', '("admin","owner","partner")')
+                    .order('created_at', { ascending: false });
+
+                if (error || !users) return [];
+
+                const { data: allOrders } = await supabase
+                    .from('orders')
+                    .select('user_id, total, status, created_at');
+
+                return users
+                    .filter(u => !['admin', 'owner', 'partner'].includes(String(u.role || '').toLowerCase()))
+                    .map(u => {
+                        const userOrders = (allOrders || []).filter(o => o.user_id === u.id);
+                        const delivered = userOrders.filter(o => o.status === 'Delivered');
+                        const totalSpent = delivered.reduce((sum, o) => sum + Number(o.total || 0), 0);
+
+                        let lastOrderDate = null;
+                        if (userOrders.length > 0) {
+                            const sortedOrders = [...userOrders].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+                            lastOrderDate = sortedOrders[0]?.created_at || null;
+                        }
+
+                        let address = u.dob;
+                        let lastLogin = null;
+                        if (u.dob && typeof u.dob === 'string' && u.dob.startsWith('{')) {
+                            try {
+                                const parsed = JSON.parse(u.dob);
+                                address = parsed.address || null;
+                                lastLogin = parsed.last_login || null;
+                            } catch (e) { }
+                        }
+
+                        const { dob, ...safeUser } = u;
+                        return {
+                            ...safeUser,
+                            address: address || 'Campus Resident',
+                            last_login: lastLogin || lastOrderDate || u.created_at,
+                            last_order_date: lastOrderDate,
+                            orders_count: userOrders.length,
+                            order_count: userOrders.length,
+                            total_spent: totalSpent
+                        };
+                    });
+            },
+
+                    async recordCustomerLogin(userId) {
+                        const supabase = getSupabaseClient();
+                        if(!supabase || !userId) return;
+                try {
+                    const { data: u } = await supabase.from('users').select('dob, role').eq('id', userId).single();
+                    let meta = {};
+                    let address = u?.dob || '';
+                    if (address && address.startsWith('{')) {
+                        try {
+                            meta = JSON.parse(address);
+                            address = meta.address || '';
+                        } catch (e) { }
+                    } else if (address) {
+                        meta.address = address;
+                    }
+                    meta.last_login = new Date().toISOString();
+                    // CRUCIAL: Retain any employee roles and hostel assignment in dob metadata
+                    await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', userId);
+                } catch (e) { }
+            }
+        },
+
+        // ==========================================
+        // STORE AVAILABILITY & LOCK CONTROLS
+        // ==========================================
+        availability: {
+            _memoryAvailability: {
+                id: 'store_main',
+                is_locked: false,
+                lock_type: 'NONE',
+                message: null,
+                start_at: null,
+                end_at: null,
+                created_by: null,
+                updated_at: new Date().toISOString()
+            },
+
+            _enrichAvailability(raw) {
+                if (!raw) return raw;
+                const now = new Date();
+                const nowMs = now.getTime();
+                let isLocked = Boolean(raw.is_locked);
+                let lockType = raw.lock_type || 'NONE';
+                let lockStatus = isLocked ? 'LOCKED' : 'AVAILABLE';
+                let remainingSeconds = null;
+
+                // Handle SCHEDULED lock window
+                if (lockType === 'SCHEDULED' && raw.start_at && raw.end_at) {
+                    const startMs = new Date(raw.start_at).getTime();
                     const endMs = new Date(raw.end_at).getTime();
-                    if (nowMs >= endMs) {
+                    if (nowMs < startMs) {
+                        isLocked = false;
+                        lockStatus = 'SCHEDULED';
+                        remainingSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+                    } else if (nowMs >= startMs && nowMs < endMs) {
+                        isLocked = true;
+                        lockStatus = 'LOCKED';
+                        remainingSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+                    } else {
                         isLocked = false;
                         lockStatus = 'AVAILABLE';
                         lockType = 'NONE';
                         remainingSeconds = 0;
+                    }
+                } else if (isLocked) {
+                    if (raw.end_at) {
+                        const endMs = new Date(raw.end_at).getTime();
+                        if (nowMs >= endMs) {
+                            isLocked = false;
+                            lockStatus = 'AVAILABLE';
+                            lockType = 'NONE';
+                            remainingSeconds = 0;
+                        } else {
+                            remainingSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+                        }
                     } else {
-                        remainingSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+                        remainingSeconds = null;
                     }
                 } else {
                     remainingSeconds = null;
                 }
-            } else {
-                remainingSeconds = null;
-            }
 
-            // Generate natural language reopening headline
-            let displayReopen = null;
-            const targetEnd = raw.end_at;
-            if (targetEnd) {
-                const end = new Date(targetEnd);
-                if (!isNaN(end.getTime())) {
-                    const isToday = end.toDateString() === now.toDateString();
-                    const tomorrow = new Date(nowMs + 86400000);
-                    const isTomorrow = end.toDateString() === tomorrow.toDateString();
+                // Generate natural language reopening headline
+                let displayReopen = null;
+                const targetEnd = raw.end_at;
+                if (targetEnd) {
+                    const end = new Date(targetEnd);
+                    if (!isNaN(end.getTime())) {
+                        const isToday = end.toDateString() === now.toDateString();
+                        const tomorrow = new Date(nowMs + 86400000);
+                        const isTomorrow = end.toDateString() === tomorrow.toDateString();
 
-                    let hours = end.getHours();
-                    const minutes = end.getMinutes();
-                    const ampm = hours >= 12 ? 'pm' : 'am';
-                    hours = hours % 12 || 12;
-                    const minStr = String(minutes).padStart(2, '0');
-                    const timeStr = `${hours}:${minStr} ${ampm}`;
+                        let hours = end.getHours();
+                        const minutes = end.getMinutes();
+                        const ampm = hours >= 12 ? 'pm' : 'am';
+                        hours = hours % 12 || 12;
+                        const minStr = String(minutes).padStart(2, '0');
+                        const timeStr = `${hours}:${minStr} ${ampm}`;
 
-                    let dayWording = 'today';
-                    if (isToday) dayWording = 'today';
-                    else if (isTomorrow) dayWording = 'tomorrow';
-                    else dayWording = `on ${end.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}`;
+                        let dayWording = 'today';
+                        if (isToday) dayWording = 'today';
+                        else if (isTomorrow) dayWording = 'tomorrow';
+                        else dayWording = `on ${end.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}`;
 
+                        displayReopen = {
+                            time: timeStr,
+                            day: dayWording,
+                            fullHeadline: `We'll reopen at ${timeStr}, ${dayWording}`
+                        };
+                    }
+                }
+                if (!displayReopen) {
                     displayReopen = {
-                        time: timeStr,
-                        day: dayWording,
-                        fullHeadline: `We'll reopen at ${timeStr}, ${dayWording}`
+                        fullHeadline: raw.message || (isLocked ? "Store is currently CLOSED for orders" : "Store is OPEN for orders")
                     };
                 }
-            }
-            if (!displayReopen) {
-                displayReopen = {
-                    fullHeadline: raw.message || (isLocked ? "Store is currently CLOSED for orders" : "Store is OPEN for orders")
+
+                return {
+                    ...raw,
+                    is_locked: isLocked,
+                    lock_status: lockStatus,
+                    lock_type: lockType,
+                    start_at: raw.start_at || null,
+                    end_at: raw.end_at || null,
+                    reopen_at: raw.end_at || null,
+                    remaining_seconds: remainingSeconds,
+                    display_reopen: displayReopen,
+                    server_time: now.toISOString()
                 };
-            }
+            },
 
-            return {
-                ...raw,
-                is_locked: isLocked,
-                lock_status: lockStatus,
-                lock_type: lockType,
-                start_at: raw.start_at || null,
-                end_at: raw.end_at || null,
-                reopen_at: raw.end_at || null,
-                remaining_seconds: remainingSeconds,
-                display_reopen: displayReopen,
-                server_time: now.toISOString()
-            };
-        },
+            _memoryHostelAvailability: new Map(),
+            _lockMetaFilePath: path.join(__dirname, '..', 'data', 'hostel_lock_meta.json'),
+            _memoryLockMeta: null,
 
-        _memoryHostelAvailability: new Map(),
-        _lockMetaFilePath: path.join(__dirname, '..', 'data', 'hostel_lock_meta.json'),
-        _memoryLockMeta: null,
-
-        _loadLockMeta() {
-            if (this._memoryLockMeta) return this._memoryLockMeta;
-            try {
-                if (fs.existsSync(this._lockMetaFilePath)) {
-                    this._memoryLockMeta = JSON.parse(fs.readFileSync(this._lockMetaFilePath, 'utf8'));
-                    return this._memoryLockMeta;
-                }
-            } catch (e) { }
-            this._memoryLockMeta = {};
-            return this._memoryLockMeta;
-        },
-
-        _saveLockMeta(key, data) {
-            try {
-                const current = this._loadLockMeta();
-                current[key] = { ...(current[key] || {}), ...data, updated_at: new Date().toISOString() };
-                this._memoryLockMeta = current;
-                if (!process.env.VERCEL) {
-                    const dir = path.dirname(this._lockMetaFilePath);
-                    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-                    fs.writeFileSync(this._lockMetaFilePath, JSON.stringify(current, null, 2), 'utf8');
-                }
-            } catch (e) { }
-        },
-
-        _normalizeHostelId(hostelId) {
-            if (!hostelId || hostelId === 'ALL' || hostelId === 'store_main') return 'ALL';
-            let s = String(hostelId).trim().toUpperCase();
-            if (s.startsWith('STORE_')) s = s.slice(6);
-            if (s === 'ALL' || s === 'MAIN' || s === 'STORE_MAIN') return 'ALL';
-
-            // Match against loaded hostels in memory / disk
-            const current = supabaseDb.hostels._memoryHostels || supabaseDb.hostels._loadHostelsFromDisk();
-            if (Array.isArray(current) && current.length > 0) {
-                const normInput = s.replace(/[\s\-_]/g, '').toLowerCase();
-                const matched = current.find(h => {
-                    const normHId = (h.id || '').replace(/[\s\-_]/g, '').toLowerCase();
-                    const normHName = (h.name || '').replace(/[\s\-_]/g, '').toLowerCase();
-                    return normHId === normInput || normHName === normInput;
-                });
-                if (matched) return matched.id;
-            }
-
-            return s;
-        },
-
-        _normalizeKey(hostelId) {
-            if (!hostelId || hostelId === 'ALL' || hostelId === 'store_main') return 'store_main';
-            let s = String(hostelId).trim().toUpperCase();
-            if (s.startsWith('STORE_')) s = s.slice(6);
-            if (s === 'ALL' || s === 'MAIN' || s === 'STORE_MAIN') return 'store_main';
-
-            const canonical = this._normalizeHostelId(s);
-            return `store_${canonical}`;
-        },
-
-        async _getRawRecord(key) {
-            return await cache.wrap(`availability:record:${key}`, async () => {
-                const supabase = getSupabaseClient();
-                if (!supabase) return this._memoryHostelAvailability.get(key) || (key === 'store_main' ? this._memoryAvailability : {
-                    id: key,
-                    is_locked: false,
-                    lock_type: 'NONE',
-                    message: null,
-                    start_at: null,
-                    end_at: null,
-                    created_by: 'system',
-                    updated_at: new Date().toISOString()
-                });
-
-                let fetchedRecord = null;
+            _loadLockMeta() {
+                if (this._memoryLockMeta) return this._memoryLockMeta;
                 try {
-                    const { data, error } = await supabase
-                        .from('app_availability')
-                        .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
-                        .eq('id', key)
-                        .maybeSingle();
-
-                    if (!error && data) {
-                        fetchedRecord = data;
+                    if (fs.existsSync(this._lockMetaFilePath)) {
+                        this._memoryLockMeta = JSON.parse(fs.readFileSync(this._lockMetaFilePath, 'utf8'));
+                        return this._memoryLockMeta;
                     }
                 } catch (e) { }
+                this._memoryLockMeta = {};
+                return this._memoryLockMeta;
+            },
 
-                // If not found and key has space or hyphen, try alternate representation (e.g. store_BH 11 <-> store_BH-11)
-                if (!fetchedRecord && key.startsWith('store_')) {
-                    const sub = key.slice(6);
-                    const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                    if (altSub) {
-                        const altKey = `store_${altSub}`;
-                        try {
-                            const { data: altData } = await supabase
-                                .from('app_availability')
-                                .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
-                                .eq('id', altKey)
-                                .maybeSingle();
-                            if (altData) {
-                                fetchedRecord = altData;
-                            }
-                        } catch (e) { }
+            _saveLockMeta(key, data) {
+                try {
+                    const current = this._loadLockMeta();
+                    current[key] = { ...(current[key] || {}), ...data, updated_at: new Date().toISOString() };
+                    this._memoryLockMeta = current;
+                    if (!process.env.VERCEL) {
+                        const dir = path.dirname(this._lockMetaFilePath);
+                        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+                        fs.writeFileSync(this._lockMetaFilePath, JSON.stringify(current, null, 2), 'utf8');
                     }
+                } catch (e) { }
+            },
+
+            _normalizeHostelId(hostelId) {
+                if (!hostelId || hostelId === 'ALL' || hostelId === 'store_main') return 'ALL';
+                let s = String(hostelId).trim().toUpperCase();
+                if (s.startsWith('STORE_')) s = s.slice(6);
+                if (s === 'ALL' || s === 'MAIN' || s === 'STORE_MAIN') return 'ALL';
+
+                // Match against loaded hostels in memory / disk
+                const current = supabaseDb.hostels._memoryHostels || supabaseDb.hostels._loadHostelsFromDisk();
+                if (Array.isArray(current) && current.length > 0) {
+                    const normInput = s.replace(/[\s\-_]/g, '').toLowerCase();
+                    const matched = current.find(h => {
+                        const normHId = (h.id || '').replace(/[\s\-_]/g, '').toLowerCase();
+                        const normHName = (h.name || '').replace(/[\s\-_]/g, '').toLowerCase();
+                        return normHId === normInput || normHName === normInput;
+                    });
+                    if (matched) return matched.id;
                 }
 
-                if (!fetchedRecord && key === 'store_main') {
-                    // Fallback to reading from users table system record
-                    try {
-                        const { data: sysUser } = await supabase
-                            .from('users')
-                            .select('password_hash')
-                            .eq('id', '__system_store_availability__')
-                            .maybeSingle();
-                        if (sysUser?.password_hash) {
-                            fetchedRecord = JSON.parse(sysUser.password_hash);
-                        }
-                    } catch (e) { }
-                }
+                return s;
+            },
 
-                if (!fetchedRecord) {
-                    fetchedRecord = this._memoryHostelAvailability.get(key) || {
+            _normalizeKey(hostelId) {
+                if (!hostelId || hostelId === 'ALL' || hostelId === 'store_main') return 'store_main';
+                let s = String(hostelId).trim().toUpperCase();
+                if (s.startsWith('STORE_')) s = s.slice(6);
+                if (s === 'ALL' || s === 'MAIN' || s === 'STORE_MAIN') return 'store_main';
+
+                const canonical = this._normalizeHostelId(s);
+                return `store_${canonical}`;
+            },
+
+            async _getRawRecord(key) {
+                return await cache.wrap(`availability:record:${key}`, async () => {
+                    const supabase = getSupabaseClient();
+                    if (!supabase) return this._memoryHostelAvailability.get(key) || (key === 'store_main' ? this._memoryAvailability : {
                         id: key,
                         is_locked: false,
                         lock_type: 'NONE',
@@ -4343,400 +4298,365 @@ const supabaseDb = {
                         end_at: null,
                         created_by: 'system',
                         updated_at: new Date().toISOString()
+                    });
+
+                    let fetchedRecord = null;
+                    try {
+                        const { data, error } = await supabase
+                            .from('app_availability')
+                            .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
+                            .eq('id', key)
+                            .maybeSingle();
+
+                        if (!error && data) {
+                            fetchedRecord = data;
+                        }
+                    } catch (e) { }
+
+                    // If not found and key has space or hyphen, try alternate representation (e.g. store_BH 11 <-> store_BH-11)
+                    if (!fetchedRecord && key.startsWith('store_')) {
+                        const sub = key.slice(6);
+                        const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
+                        if (altSub) {
+                            const altKey = `store_${altSub}`;
+                            try {
+                                const { data: altData } = await supabase
+                                    .from('app_availability')
+                                    .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
+                                    .eq('id', altKey)
+                                    .maybeSingle();
+                                if (altData) {
+                                    fetchedRecord = altData;
+                                }
+                            } catch (e) { }
+                        }
+                    }
+
+                    if (!fetchedRecord && key === 'store_main') {
+                        // Fallback to reading from users table system record
+                        try {
+                            const { data: sysUser } = await supabase
+                                .from('users')
+                                .select('password_hash')
+                                .eq('id', '__system_store_availability__')
+                                .maybeSingle();
+                            if (sysUser?.password_hash) {
+                                fetchedRecord = JSON.parse(sysUser.password_hash);
+                            }
+                        } catch (e) { }
+                    }
+
+                    if (!fetchedRecord) {
+                        fetchedRecord = this._memoryHostelAvailability.get(key) || {
+                            id: key,
+                            is_locked: false,
+                            lock_type: 'NONE',
+                            message: null,
+                            start_at: null,
+                            end_at: null,
+                            created_by: 'system',
+                            updated_at: new Date().toISOString()
+                        };
+                    }
+
+                    // Attach persistent attribution meta
+                    try {
+                        const lockMeta = this._loadLockMeta()[key];
+                        if (lockMeta) {
+                            if (lockMeta.created_by_name && !fetchedRecord.created_by_name) {
+                                fetchedRecord.created_by_name = lockMeta.created_by_name;
+                            }
+                            if (lockMeta.opened_by_name && !fetchedRecord.opened_by_name) {
+                                fetchedRecord.opened_by_name = lockMeta.opened_by_name;
+                            }
+                        }
+                    } catch (metaErr) { }
+
+                    this._memoryHostelAvailability.set(key, fetchedRecord);
+                    if (key === 'store_main') this._memoryAvailability = { ...this._memoryAvailability, ...fetchedRecord };
+                    return fetchedRecord;
+                }, 30000);
+            },
+
+            async getStatus(hostelId = null) {
+                // 1. Check Global Master Lock ('store_main')
+                const masterRaw = await this._getRawRecord('store_main');
+                const masterEnriched = this._enrichAvailability(masterRaw);
+
+                // Check if duration lock has expired on master
+                if (masterRaw.is_locked && masterRaw.end_at) {
+                    const now = new Date();
+                    const end = new Date(masterRaw.end_at);
+                    if (now > end) {
+                        await this.unlock('SYSTEM_EXPIRY', 'store_main');
+                        masterEnriched.is_locked = false;
+                        masterEnriched.lock_type = 'NONE';
+                        masterEnriched.message = null;
+                        masterEnriched.end_at = null;
+                    }
+                }
+
+                // If no specific hostel requested or ALL, return master status
+                if (!hostelId || hostelId === 'ALL') {
+                    return {
+                        ...masterEnriched,
+                        is_global_lock: Boolean(masterEnriched.is_locked),
+                        target_hostel: 'ALL'
                     };
                 }
 
-                // Attach persistent attribution meta
-                try {
-                    const lockMeta = this._loadLockMeta()[key];
-                    if (lockMeta) {
-                        if (lockMeta.created_by_name && !fetchedRecord.created_by_name) {
-                            fetchedRecord.created_by_name = lockMeta.created_by_name;
-                        }
-                        if (lockMeta.opened_by_name && !fetchedRecord.opened_by_name) {
-                            fetchedRecord.opened_by_name = lockMeta.opened_by_name;
-                        }
+                // 2. Check specific hostel's individual lock
+                const canonicalHostel = this._normalizeHostelId(hostelId);
+                const key = this._normalizeKey(canonicalHostel);
+                const hostelRaw = await this._getRawRecord(key);
+                if (hostelRaw.is_locked && hostelRaw.end_at) {
+                    const now = new Date();
+                    const end = new Date(hostelRaw.end_at);
+                    if (now > end) {
+                        await this.unlock('SYSTEM_EXPIRY', canonicalHostel);
+                        hostelRaw.is_locked = false;
+                        hostelRaw.lock_type = 'NONE';
+                        hostelRaw.message = null;
+                        hostelRaw.end_at = null;
                     }
-                } catch (metaErr) { }
-
-                this._memoryHostelAvailability.set(key, fetchedRecord);
-                if (key === 'store_main') this._memoryAvailability = { ...this._memoryAvailability, ...fetchedRecord };
-                return fetchedRecord;
-            }, 30000);
-        },
-
-        async getStatus(hostelId = null) {
-            // 1. Check Global Master Lock ('store_main')
-            const masterRaw = await this._getRawRecord('store_main');
-            const masterEnriched = this._enrichAvailability(masterRaw);
-
-            // Check if duration lock has expired on master
-            if (masterRaw.is_locked && masterRaw.end_at) {
-                const now = new Date();
-                const end = new Date(masterRaw.end_at);
-                if (now > end) {
-                    await this.unlock('SYSTEM_EXPIRY', 'store_main');
-                    masterEnriched.is_locked = false;
-                    masterEnriched.lock_type = 'NONE';
-                    masterEnriched.message = null;
-                    masterEnriched.end_at = null;
                 }
-            }
 
-            // If no specific hostel requested or ALL, return master status
-            if (!hostelId || hostelId === 'ALL') {
-                return {
-                    ...masterEnriched,
-                    is_global_lock: Boolean(masterEnriched.is_locked),
-                    target_hostel: 'ALL'
-                };
-            }
+                const hostelEnriched = this._enrichAvailability(hostelRaw);
 
-            // 2. Check specific hostel's individual lock
-            const canonicalHostel = this._normalizeHostelId(hostelId);
-            const key = this._normalizeKey(canonicalHostel);
-            const hostelRaw = await this._getRawRecord(key);
-            if (hostelRaw.is_locked && hostelRaw.end_at) {
-                const now = new Date();
-                const end = new Date(hostelRaw.end_at);
-                if (now > end) {
-                    await this.unlock('SYSTEM_EXPIRY', canonicalHostel);
-                    hostelRaw.is_locked = false;
-                    hostelRaw.lock_type = 'NONE';
-                    hostelRaw.message = null;
-                    hostelRaw.end_at = null;
-                }
-            }
-
-            const hostelEnriched = this._enrichAvailability(hostelRaw);
-
-            // Bidirectional evaluation:
-            // Case A: Individual hostel is explicitly locked
-            if (hostelEnriched.is_locked) {
-                return {
-                    ...hostelEnriched,
-                    is_locked: true,
-                    is_global_lock: false,
-                    direct_locked: true,
-                    target_hostel: canonicalHostel
-                };
-            }
-
-            // Case B: Master lock is active
-            if (masterEnriched.is_locked) {
-                // If the individual hostel was explicitly unlocked AFTER master lock was applied
-                const masterTime = new Date(masterRaw.updated_at || 0).getTime();
-                const hostelTime = new Date(hostelRaw.updated_at || 0).getTime();
-                if (hostelTime > masterTime && !hostelRaw.is_locked) {
+                // Bidirectional evaluation:
+                // Case A: Individual hostel is explicitly locked
+                if (hostelEnriched.is_locked) {
                     return {
                         ...hostelEnriched,
-                        is_locked: false,
+                        is_locked: true,
                         is_global_lock: false,
+                        direct_locked: true,
                         target_hostel: canonicalHostel
                     };
                 }
 
-                // Global master lock applies to this hostel
+                // Case B: Master lock is active
+                if (masterEnriched.is_locked) {
+                    // If the individual hostel was explicitly unlocked AFTER master lock was applied
+                    const masterTime = new Date(masterRaw.updated_at || 0).getTime();
+                    const hostelTime = new Date(hostelRaw.updated_at || 0).getTime();
+                    if (hostelTime > masterTime && !hostelRaw.is_locked) {
+                        return {
+                            ...hostelEnriched,
+                            is_locked: false,
+                            is_global_lock: false,
+                            target_hostel: canonicalHostel
+                        };
+                    }
+
+                    // Global master lock applies to this hostel
+                    return {
+                        ...masterEnriched,
+                        is_locked: true,
+                        is_global_lock: true,
+                        locked_by_master: true,
+                        target_hostel: canonicalHostel
+                    };
+                }
+
+                // Case C: Both are open
                 return {
-                    ...masterEnriched,
-                    is_locked: true,
-                    is_global_lock: true,
-                    locked_by_master: true,
+                    ...hostelEnriched,
+                    is_locked: false,
+                    is_global_lock: false,
                     target_hostel: canonicalHostel
                 };
-            }
+            },
 
-            // Case C: Both are open
-            return {
-                ...hostelEnriched,
-                is_locked: false,
-                is_global_lock: false,
-                target_hostel: canonicalHostel
-            };
-        },
-
-        async getHostelStatusDirect(hostelId = 'ALL') {
-            const canonicalHostel = this._normalizeHostelId(hostelId);
-            const key = this._normalizeKey(canonicalHostel);
-            const raw = await this._getRawRecord(key);
-            if (raw.is_locked && raw.end_at) {
-                const now = new Date();
-                const end = new Date(raw.end_at);
-                if (now > end) {
-                    await this.unlock('SYSTEM_EXPIRY', canonicalHostel);
-                    return this._enrichAvailability({ ...raw, is_locked: false, lock_type: 'NONE', message: null, end_at: null });
-                }
-            }
-            return this._enrichAvailability(raw);
-        },
-
-        async getAllHostelLocks() {
-            let hostels = [];
-            try {
-                hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
-            } catch (e) { }
-            if (!hostels || hostels.length === 0) {
-                hostels = [
-                    { id: 'BH-13', name: 'Boys Hostel 13' },
-                    { id: 'BH-5', name: 'Boys Hostel 5' },
-                    { id: 'BH-14', name: 'Boys Hostel 14' },
-                    { id: 'GH-1', name: 'Girls Hostel 1' }
-                ];
-            }
-
-            // Build real-world staff & store manager dictionary
-            let staffList = [];
-            try {
-                staffList = await supabaseDb.staff.getAllStaff();
-            } catch (e) { }
-            const staffMap = new Map();
-            (staffList || []).forEach(s => {
-                if (s && s.id) staffMap.set(s.id, s);
-            });
-            // Authoritative owner & root fallbacks
-            staffMap.set('admin_001', { id: 'admin_001', name: 'Main Admin', role: 'owner', is_owner: true });
-            staffMap.set('admin', { id: 'admin', name: 'Main Admin', role: 'owner', is_owner: true });
-
-            const resolveAdmin = (id, fallbackManager = null) => {
-                if (!id) return fallbackManager ? `${fallbackManager} (Store Manager)` : 'Main Admin (Owner)';
-                if (id === 'SYSTEM_EXPIRY' || id === 'system') return 'System (Auto-reopen)';
-                const s = staffMap.get(id);
-                if (s) {
-                    if (s.is_owner || s.role === 'owner') return `${s.name} (Main Admin)`;
-                    const roleLabel = (s.roles && s.roles.includes('store_manager')) ? 'Store Manager' : (s.role || 'Staff');
-                    return `${s.name} (${roleLabel})`;
-                }
-                return fallbackManager ? `${fallbackManager} (Store Manager)` : 'Store Manager';
-            };
-
-            const lockMetaMap = this._loadLockMeta();
-            const masterLock = await this.getHostelStatusDirect('ALL');
-            const masterMeta = lockMetaMap['store_main'] || {};
-            if (masterMeta.created_by_name && !masterLock.created_by_name) masterLock.created_by_name = masterMeta.created_by_name;
-            if (masterMeta.opened_by_name && !masterLock.opened_by_name) masterLock.opened_by_name = masterMeta.opened_by_name;
-
-            const isMasterLocked = Boolean(masterLock.is_locked);
-            const masterClosedBy = masterLock.created_by_name || resolveAdmin(masterLock.created_by);
-            const masterOpenedBy = masterLock.opened_by_name || resolveAdmin(masterLock.created_by) || 'Nivas Naidu (Main Admin)';
-
-            masterLock.closed_by_name = isMasterLocked ? masterClosedBy : null;
-            masterLock.opened_by_name = !isMasterLocked ? masterOpenedBy : null;
-            masterLock.action_timestamp = masterLock.updated_at || masterLock.start_at || new Date().toISOString();
-
-            const hostelLockList = await Promise.all(hostels.map(async h => {
-                const status = await this.getStatus(h.id);
-                const direct = await this.getHostelStatusDirect(h.id);
-                const hKey = this._normalizeKey(h.id);
-                const hMeta = lockMetaMap[hKey] || {};
-                if (hMeta.created_by_name && !direct.created_by_name) direct.created_by_name = hMeta.created_by_name;
-                if (hMeta.opened_by_name && !direct.opened_by_name) direct.opened_by_name = hMeta.opened_by_name;
-                const isDirectLocked = Boolean(direct.is_locked);
-                const effectiveLocked = Boolean(status.is_locked);
-                const lockedByMaster = Boolean(status.locked_by_master);
-                const isOpen = !effectiveLocked;
-
-                const assignedMgr = h.manager_user_id ? staffMap.get(h.manager_user_id) : null;
-                const managerName = assignedMgr ? assignedMgr.name : (h.status === 'OFF' ? 'Unassigned (Inactive)' : 'Unassigned (Main Admin)');
-                const managerDisplay = assignedMgr ? `${assignedMgr.name} (Store Manager)` : (h.status === 'OFF' ? 'None (Inactive)' : 'Main Admin');
-
-                let closedByName = null;
-                let openedByName = null;
-
-                if (effectiveLocked) {
-                    if (isDirectLocked) {
-                        closedByName = direct.created_by_name || resolveAdmin(direct.created_by, assignedMgr?.name);
-                    } else if (lockedByMaster) {
-                        closedByName = `${masterClosedBy} (via Global Switch)`;
-                    } else {
-                        closedByName = status.created_by_name || resolveAdmin(status.created_by, assignedMgr?.name);
+            async getHostelStatusDirect(hostelId = 'ALL') {
+                const canonicalHostel = this._normalizeHostelId(hostelId);
+                const key = this._normalizeKey(canonicalHostel);
+                const raw = await this._getRawRecord(key);
+                if (raw.is_locked && raw.end_at) {
+                    const now = new Date();
+                    const end = new Date(raw.end_at);
+                    if (now > end) {
+                        await this.unlock('SYSTEM_EXPIRY', canonicalHostel);
+                        return this._enrichAvailability({ ...raw, is_locked: false, lock_type: 'NONE', message: null, end_at: null });
                     }
-                } else {
-                    openedByName = direct.opened_by_name || (direct.created_by && direct.created_by !== 'SYSTEM_EXPIRY' ? resolveAdmin(direct.created_by, assignedMgr?.name) : (assignedMgr ? `${assignedMgr.name} (Store Manager)` : 'Main Admin'));
                 }
+                return this._enrichAvailability(raw);
+            },
+
+            async getAllHostelLocks() {
+                let hostels = [];
+                try {
+                    hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
+                } catch (e) { }
+                if (!hostels || hostels.length === 0) {
+                    hostels = [
+                        { id: 'BH-13', name: 'Boys Hostel 13' },
+                        { id: 'BH-5', name: 'Boys Hostel 5' },
+                        { id: 'BH-14', name: 'Boys Hostel 14' },
+                        { id: 'GH-1', name: 'Girls Hostel 1' }
+                    ];
+                }
+
+                // Build real-world staff & store manager dictionary
+                let staffList = [];
+                try {
+                    staffList = await supabaseDb.staff.getAllStaff();
+                } catch (e) { }
+                const staffMap = new Map();
+                (staffList || []).forEach(s => {
+                    if (s && s.id) staffMap.set(s.id, s);
+                });
+                // Authoritative owner & root fallbacks
+                staffMap.set('admin_001', { id: 'admin_001', name: 'Main Admin', role: 'owner', is_owner: true });
+                staffMap.set('admin', { id: 'admin', name: 'Main Admin', role: 'owner', is_owner: true });
+
+                const resolveAdmin = (id, fallbackManager = null) => {
+                    if (!id) return fallbackManager ? `${fallbackManager} (Store Manager)` : 'Main Admin (Owner)';
+                    if (id === 'SYSTEM_EXPIRY' || id === 'system') return 'System (Auto-reopen)';
+                    const s = staffMap.get(id);
+                    if (s) {
+                        if (s.is_owner || s.role === 'owner') return `${s.name} (Main Admin)`;
+                        const roleLabel = (s.roles && s.roles.includes('store_manager')) ? 'Store Manager' : (s.role || 'Staff');
+                        return `${s.name} (${roleLabel})`;
+                    }
+                    return fallbackManager ? `${fallbackManager} (Store Manager)` : 'Store Manager';
+                };
+
+                const lockMetaMap = this._loadLockMeta();
+                const masterLock = await this.getHostelStatusDirect('ALL');
+                const masterMeta = lockMetaMap['store_main'] || {};
+                if (masterMeta.created_by_name && !masterLock.created_by_name) masterLock.created_by_name = masterMeta.created_by_name;
+                if (masterMeta.opened_by_name && !masterLock.opened_by_name) masterLock.opened_by_name = masterMeta.opened_by_name;
+
+                const isMasterLocked = Boolean(masterLock.is_locked);
+                const masterClosedBy = masterLock.created_by_name || resolveAdmin(masterLock.created_by);
+                const masterOpenedBy = masterLock.opened_by_name || resolveAdmin(masterLock.created_by) || 'Nivas Naidu (Main Admin)';
+
+                masterLock.closed_by_name = isMasterLocked ? masterClosedBy : null;
+                masterLock.opened_by_name = !isMasterLocked ? masterOpenedBy : null;
+                masterLock.action_timestamp = masterLock.updated_at || masterLock.start_at || new Date().toISOString();
+
+                const hostelLockList = await Promise.all(hostels.map(async h => {
+                    const status = await this.getStatus(h.id);
+                    const direct = await this.getHostelStatusDirect(h.id);
+                    const hKey = this._normalizeKey(h.id);
+                    const hMeta = lockMetaMap[hKey] || {};
+                    if (hMeta.created_by_name && !direct.created_by_name) direct.created_by_name = hMeta.created_by_name;
+                    if (hMeta.opened_by_name && !direct.opened_by_name) direct.opened_by_name = hMeta.opened_by_name;
+                    const isDirectLocked = Boolean(direct.is_locked);
+                    const effectiveLocked = Boolean(status.is_locked);
+                    const lockedByMaster = Boolean(status.locked_by_master);
+                    const isOpen = !effectiveLocked;
+
+                    const assignedMgr = h.manager_user_id ? staffMap.get(h.manager_user_id) : null;
+                    const managerName = assignedMgr ? assignedMgr.name : (h.status === 'OFF' ? 'Unassigned (Inactive)' : 'Unassigned (Main Admin)');
+                    const managerDisplay = assignedMgr ? `${assignedMgr.name} (Store Manager)` : (h.status === 'OFF' ? 'None (Inactive)' : 'Main Admin');
+
+                    let closedByName = null;
+                    let openedByName = null;
+
+                    if (effectiveLocked) {
+                        if (isDirectLocked) {
+                            closedByName = direct.created_by_name || resolveAdmin(direct.created_by, assignedMgr?.name);
+                        } else if (lockedByMaster) {
+                            closedByName = `${masterClosedBy} (via Global Switch)`;
+                        } else {
+                            closedByName = status.created_by_name || resolveAdmin(status.created_by, assignedMgr?.name);
+                        }
+                    } else {
+                        openedByName = direct.opened_by_name || (direct.created_by && direct.created_by !== 'SYSTEM_EXPIRY' ? resolveAdmin(direct.created_by, assignedMgr?.name) : (assignedMgr ? `${assignedMgr.name} (Store Manager)` : 'Main Admin'));
+                    }
+
+                    return {
+                        hostel_id: h.id,
+                        hostel_name: h.name || h.id,
+                        status: h.status || 'ACTIVE',
+                        manager_name: managerName,
+                        manager_display: managerDisplay,
+                        manager_user_id: h.manager_user_id || null,
+                        direct_lock: direct,
+                        effective_locked: effectiveLocked,
+                        locked_by_master: lockedByMaster,
+                        is_open: isOpen,
+                        closed_by_name: closedByName,
+                        opened_by_name: openedByName,
+                        operating_hours: '9:00 AM – 2:00 AM',
+                        action_timestamp: direct.updated_at || masterLock.updated_at || new Date().toISOString()
+                    };
+                }));
 
                 return {
-                    hostel_id: h.id,
-                    hostel_name: h.name || h.id,
-                    status: h.status || 'ACTIVE',
-                    manager_name: managerName,
-                    manager_display: managerDisplay,
-                    manager_user_id: h.manager_user_id || null,
-                    direct_lock: direct,
-                    effective_locked: effectiveLocked,
-                    locked_by_master: lockedByMaster,
-                    is_open: isOpen,
-                    closed_by_name: closedByName,
-                    opened_by_name: openedByName,
-                    operating_hours: '9:00 AM – 2:00 AM',
-                    action_timestamp: direct.updated_at || masterLock.updated_at || new Date().toISOString()
+                    master_lock: masterLock,
+                    hostels: hostelLockList
                 };
-            }));
+            },
 
-            return {
-                master_lock: masterLock,
-                hostels: hostelLockList
-            };
-        },
+            async setLock(lockData, hostelId = 'ALL') {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('PostgreSQL client unavailable');
 
-        async setLock(lockData, hostelId = 'ALL') {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('PostgreSQL client unavailable');
+                const canonicalHostel = this._normalizeHostelId(hostelId);
+                const key = this._normalizeKey(canonicalHostel);
+                const isMaster = key === 'store_main';
+                const defaultMsg = isMaster ? 'Store is temporarily unavailable.' : `${canonicalHostel} store is temporarily closed.`;
 
-            const canonicalHostel = this._normalizeHostelId(hostelId);
-            const key = this._normalizeKey(canonicalHostel);
-            const isMaster = key === 'store_main';
-            const defaultMsg = isMaster ? 'Store is temporarily unavailable.' : `${canonicalHostel} store is temporarily closed.`;
+                const fullRecord = {
+                    id: key,
+                    is_locked: true,
+                    lock_type: lockData.lock_type || 'IMMEDIATE',
+                    message: lockData.message || defaultMsg,
+                    start_at: lockData.start_at || new Date().toISOString(),
+                    end_at: lockData.end_at || null,
+                    created_by: lockData.created_by || 'admin',
+                    created_by_name: lockData.created_by_name || null,
+                    updated_at: new Date().toISOString()
+                };
 
-            const fullRecord = {
-                id: key,
-                is_locked: true,
-                lock_type: lockData.lock_type || 'IMMEDIATE',
-                message: lockData.message || defaultMsg,
-                start_at: lockData.start_at || new Date().toISOString(),
-                end_at: lockData.end_at || null,
-                created_by: lockData.created_by || 'admin',
-                created_by_name: lockData.created_by_name || null,
-                updated_at: new Date().toISOString()
-            };
+                // Save persistent attribution metadata
+                this._saveLockMeta(key, {
+                    created_by: fullRecord.created_by,
+                    created_by_name: fullRecord.created_by_name,
+                    closed_at: fullRecord.updated_at
+                });
 
-            // Save persistent attribution metadata
-            this._saveLockMeta(key, {
-                created_by: fullRecord.created_by,
-                created_by_name: fullRecord.created_by_name,
-                closed_at: fullRecord.updated_at
-            });
-
-            this._memoryHostelAvailability.set(key, fullRecord);
-            if (isMaster) {
-                this._memoryAvailability = { ...this._memoryAvailability, ...fullRecord };
-            }
-
-            // Only valid PostgreSQL columns for Supabase app_availability table
-            const dbRecord = {
-                id: key,
-                is_locked: fullRecord.is_locked,
-                lock_type: fullRecord.lock_type,
-                message: fullRecord.message,
-                start_at: fullRecord.start_at,
-                end_at: fullRecord.end_at,
-                created_by: fullRecord.created_by,
-                updated_at: fullRecord.updated_at
-            };
-
-            let saved = false;
-            try {
-                const { data, error } = await supabase
-                    .from('app_availability')
-                    .upsert([dbRecord])
-                    .select()
-                    .single();
-
-                if (!error && data) {
-                    saved = true;
-                    this._memoryHostelAvailability.set(key, { ...data, created_by_name: fullRecord.created_by_name });
-                    if (isMaster) this._memoryAvailability = { ...this._memoryAvailability, ...data, created_by_name: fullRecord.created_by_name };
-                } else if (error) {
-                    console.warn(`[app_availability upsert error for ${key}]:`, error.message);
-                }
-            } catch (err) {
-                console.warn(`[app_availability upsert exception for ${key}]:`, err.message);
-            }
-
-            if (!saved && isMaster) {
-                // Resilient fallback: save state to system record in users table
-                try {
-                    await supabase.from('users').upsert([{
-                        id: '__system_store_availability__',
-                        name: 'System Store State',
-                        email: 'system_availability@lpuquick.internal',
-                        password_hash: JSON.stringify(dbRecord),
-                        dob: 'System Config',
-                        role: 'student'
-                    }]);
-                    saved = true;
-                } catch (fallbackErr) {
-                    console.warn('[Availability SetLock Fallback Warning]:', fallbackErr.message);
-                }
-            }
-
-            cache.invalidateAvailability();
-            cache.delete(`availability:record:${key}`);
-            if (key.startsWith('store_')) {
-                const sub = key.slice(6);
-                const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                if (altSub) cache.delete(`availability:record:store_${altSub}`);
-            }
-
-            return {
-                ...this._enrichAvailability(fullRecord),
-                target_hostel: canonicalHostel
-            };
-        },
-
-        async unlock(adminId = 'admin', hostelId = 'ALL', adminName = null) {
-            const supabase = getSupabaseClient();
-            const canonicalHostel = this._normalizeHostelId(hostelId);
-            const key = this._normalizeKey(canonicalHostel);
-            const isMaster = key === 'store_main';
-
-            const fullRecord = {
-                id: key,
-                is_locked: false,
-                lock_type: 'NONE',
-                message: null,
-                start_at: null,
-                end_at: null,
-                created_by: adminId,
-                opened_by_name: adminName || null,
-                updated_at: new Date().toISOString()
-            };
-
-            // Save persistent attribution metadata
-            this._saveLockMeta(key, {
-                opened_by: adminId,
-                opened_by_name: fullRecord.opened_by_name,
-                opened_at: fullRecord.updated_at
-            });
-
-            this._memoryHostelAvailability.set(key, fullRecord);
-            if (isMaster) {
-                this._memoryAvailability = { ...this._memoryAvailability, ...fullRecord };
-            }
-
-            // Only valid PostgreSQL columns for Supabase app_availability table
-            const dbRecord = {
-                id: key,
-                is_locked: false,
-                lock_type: 'NONE',
-                message: null,
-                start_at: null,
-                end_at: null,
-                created_by: adminId,
-                updated_at: fullRecord.updated_at
-            };
-
-            if (supabase) {
-                try {
-                    await supabase
-                        .from('app_availability')
-                        .upsert([dbRecord]);
-                } catch (err) {
-                    console.warn(`[app_availability unlock upsert error for ${key}]:`, err.message);
-                }
-
-                if (key.startsWith('store_')) {
-                    const sub = key.slice(6);
-                    const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                    if (altSub) {
-                        try {
-                            await supabase
-                                .from('app_availability')
-                                .upsert([{ ...dbRecord, id: `store_${altSub}` }]);
-                        } catch (err) { }
-                    }
-                }
-
+                this._memoryHostelAvailability.set(key, fullRecord);
                 if (isMaster) {
+                    this._memoryAvailability = { ...this._memoryAvailability, ...fullRecord };
+                }
+
+                // Only valid PostgreSQL columns for Supabase app_availability table
+                const dbRecord = {
+                    id: key,
+                    is_locked: fullRecord.is_locked,
+                    lock_type: fullRecord.lock_type,
+                    message: fullRecord.message,
+                    start_at: fullRecord.start_at,
+                    end_at: fullRecord.end_at,
+                    created_by: fullRecord.created_by,
+                    updated_at: fullRecord.updated_at
+                };
+
+                let saved = false;
+                try {
+                    const { data, error } = await supabase
+                        .from('app_availability')
+                        .upsert([dbRecord])
+                        .select()
+                        .single();
+
+                    if (!error && data) {
+                        saved = true;
+                        this._memoryHostelAvailability.set(key, { ...data, created_by_name: fullRecord.created_by_name });
+                        if (isMaster) this._memoryAvailability = { ...this._memoryAvailability, ...data, created_by_name: fullRecord.created_by_name };
+                    } else if (error) {
+                        console.warn(`[app_availability upsert error for ${key}]:`, error.message);
+                    }
+                } catch (err) {
+                    console.warn(`[app_availability upsert exception for ${key}]:`, err.message);
+                }
+
+                if (!saved && isMaster) {
+                    // Resilient fallback: save state to system record in users table
                     try {
                         await supabase.from('users').upsert([{
                             id: '__system_store_availability__',
@@ -4746,536 +4666,690 @@ const supabaseDb = {
                             dob: 'System Config',
                             role: 'student'
                         }]);
-                    } catch (userFallbackErr) { }
-                }
-            }
-
-            cache.invalidateAvailability();
-            cache.delete(`availability:record:${key}`);
-            if (key.startsWith('store_')) {
-                const sub = key.slice(6);
-                const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                if (altSub) cache.delete(`availability:record:store_${altSub}`);
-            }
-
-            return {
-                ...this._enrichAvailability(fullRecord),
-                target_hostel: canonicalHostel
-            };
-        }
-    },
-
-    // ==========================================
-    // SECURITY BLACKLIST
-    // ==========================================
-    blacklist: {
-        _memoryBlacklist: new Map(),
-
-        async isUserBlacklisted(userId) {
-            if (!userId) return { isBlacklisted: false };
-
-            // 1. In-memory check for zero-latency response
-            if (this._memoryBlacklist.has(userId)) {
-                return this._memoryBlacklist.get(userId);
-            }
-
-            const supabase = getSupabaseClient();
-            if (!supabase) return { isBlacklisted: false };
-
-            // 2. Check blacklisted_users table for active BLOCKED status
-            try {
-                const { data, error } = await supabase
-                    .from('blacklisted_users')
-                    .select('*')
-                    .eq('user_id', userId)
-                    .eq('status', 'BLOCKED')
-                    .maybeSingle();
-
-                if (!error && data) {
-                    const res = {
-                        isBlacklisted: true,
-                        reason: data.reason || 'Fake Orders',
-                        blocked_at: data.blocked_at || data.created_at,
-                        blocked_by: data.blocked_by || 'Admin',
-                        record: data
-                    };
-                    this._memoryBlacklist.set(userId, res);
-                    return res;
-                }
-            } catch (e) {
-                console.warn('[Blacklist isUserBlacklisted DB error]:', e.message);
-            }
-
-            // 3. Fallback to users table
-            try {
-                const { data: u } = await supabase
-                    .from('users')
-                    .select('id, name, email, phone, account_status, block_reason, blocked_at, blocked_by')
-                    .eq('id', userId)
-                    .maybeSingle();
-
-                if (u && u.account_status === 'BLOCKED') {
-                    const res = {
-                        isBlacklisted: true,
-                        reason: u.block_reason || 'Fake Orders',
-                        blocked_at: u.blocked_at || new Date().toISOString(),
-                        blocked_by: u.blocked_by || 'Admin',
-                        record: u
-                    };
-                    this._memoryBlacklist.set(userId, res);
-                    return res;
-                }
-            } catch (e) {
-                console.warn('[Blacklist users fallback error]:', e.message);
-            }
-
-            return { isBlacklisted: false };
-        },
-
-        async isBlacklisted(userId) {
-            return this.isUserBlacklisted(userId);
-        },
-
-        async blockUser({ userId, reason = 'Fake Orders', notes = '', blockedBy = 'Admin' }) {
-            if (!userId) throw new Error('userId is required');
-
-            const cleanReason = reason ? reason.trim() : 'Fake Orders';
-            const cleanNotes = notes ? notes.trim() : '';
-            const now = new Date().toISOString();
-
-            const record = {
-                id: `bl_${userId}`,
-                user_id: userId,
-                reason: cleanReason,
-                notes: cleanNotes,
-                status: 'BLOCKED',
-                blocked_by: blockedBy || 'Admin',
-                blocked_at: now,
-                unblocked_by: null,
-                unblocked_at: null,
-                updated_at: now
-            };
-
-            this._memoryBlacklist.set(userId, {
-                isBlacklisted: true,
-                reason: cleanReason,
-                blocked_at: now,
-                blocked_by: blockedBy || 'Admin',
-                record
-            });
-
-            const supabase = getSupabaseClient();
-            if (supabase) {
-                try {
-                    // Ensure user exists in users table to satisfy foreign key constraint
-                    const { data: existingUser } = await supabase
-                        .from('users')
-                        .select('id')
-                        .eq('id', userId)
-                        .maybeSingle();
-
-                    if (!existingUser) {
-                        await supabase
-                            .from('users')
-                            .insert([{
-                                id: userId,
-                                name: 'Student',
-                                role: 'student',
-                                account_status: 'BLOCKED',
-                                block_reason: cleanReason,
-                                blocked_at: now,
-                                blocked_by: blockedBy || 'Admin',
-                                password_hash: 'none'
-                            }]);
-                    } else {
-                        await supabase
-                            .from('users')
-                            .update({
-                                account_status: 'BLOCKED',
-                                block_reason: cleanReason,
-                                blocked_at: now,
-                                blocked_by: blockedBy || 'Admin'
-                            })
-                            .eq('id', userId);
+                        saved = true;
+                    } catch (fallbackErr) {
+                        console.warn('[Availability SetLock Fallback Warning]:', fallbackErr.message);
                     }
-
-                    await supabase
-                        .from('blacklisted_users')
-                        .upsert([record]);
-                } catch (e) {
-                    console.warn('[Blacklist blockUser DB warning]:', e.message);
-                }
-            }
-
-            if (userId) {
-                cache.delete(`user:id:${userId}`);
-                cache.clearByPrefix('user:');
-            }
-
-            return {
-                id: record.id,
-                user_id: userId,
-                reason: cleanReason,
-                status: 'BLOCKED',
-                blocked_by: blockedBy || 'Admin',
-                blocked_at: now,
-                notes: cleanNotes
-            };
-        },
-
-        async blacklistUser(userId, reason = 'Fake Orders', adminId = 'Admin') {
-            return this.blockUser({ userId, reason, blockedBy: adminId });
-        },
-
-        async unblockUser({ userId, unblockedBy = 'Admin' }) {
-            if (!userId) throw new Error('userId is required');
-
-            this._memoryBlacklist.delete(userId);
-            const now = new Date().toISOString();
-            const supabase = getSupabaseClient();
-
-            if (supabase) {
-                try {
-                    await supabase
-                        .from('blacklisted_users')
-                        .update({
-                            status: 'RESOLVED',
-                            unblocked_by: unblockedBy || 'Admin',
-                            unblocked_at: now,
-                            updated_at: now
-                        })
-                        .eq('user_id', userId);
-                } catch (e) {
-                    console.warn('[Blacklist unblockUser DB warning]:', e.message);
                 }
 
-                try {
-                    await supabase
-                        .from('users')
-                        .update({
-                            account_status: 'ACTIVE',
-                            block_reason: null,
-                            blocked_at: null,
-                            blocked_by: null
-                        })
-                        .eq('id', userId);
-                } catch (e) {
-                    console.warn('[Blacklist unblockUser user-update warning]:', e.message);
-                }
-            }
-
-            if (userId) {
-                cache.delete(`user:id:${userId}`);
-                cache.clearByPrefix('user:');
-            }
-
-            return { success: true, userId, unblockedBy: unblockedBy || 'Admin' };
-        },
-
-        async unblacklistUser(userId) {
-            return this.unblockUser({ userId });
-        },
-
-        async getAll() {
-            const supabase = getSupabaseClient();
-            if (!supabase) return [];
-
-            const recordsMap = new Map();
-
-            // 1. Fetch from blacklisted_users table with joined users relation
-            try {
-                const { data, error } = await supabase
-                    .from('blacklisted_users')
-                    .select('*, users(id, name, email, phone)')
-                    .order('created_at', { ascending: false });
-
-                if (!error && Array.isArray(data)) {
-                    data.forEach(b => {
-                        const u = b.users || {};
-                        const item = {
-                            id: b.id || `bl_${b.user_id}`,
-                            user_id: b.user_id,
-                            customer_name: u.name || 'Student',
-                            customer_email: u.email || '',
-                            customer_phone: u.phone || '',
-                            reason: b.reason || 'Fake Orders',
-                            status: b.status || 'BLOCKED',
-                            blocked_by: b.blocked_by || 'Admin',
-                            blocked_at: b.blocked_at || b.created_at || new Date().toISOString(),
-                            unblocked_by: b.unblocked_by || null,
-                            unblocked_at: b.unblocked_at || null,
-                            notes: b.notes || '',
-                            created_at: b.created_at,
-                            // Aliases for compatibility
-                            name: u.name || 'Student',
-                            email: u.email || '',
-                            phone: u.phone || ''
-                        };
-                        recordsMap.set(b.user_id, item);
-                    });
-                }
-            } catch (e) {
-                console.warn('[Blacklist getAll join query warning]:', e.message);
-            }
-
-            // 2. Also ensure any users with account_status = 'BLOCKED' in users table are included
-            try {
-                const { data: blockedUsers } = await supabase
-                    .from('users')
-                    .select('id, name, email, phone, account_status, block_reason, blocked_at, blocked_by, created_at')
-                    .eq('account_status', 'BLOCKED');
-
-                if (Array.isArray(blockedUsers)) {
-                    blockedUsers.forEach(u => {
-                        if (!recordsMap.has(u.id)) {
-                            recordsMap.set(u.id, {
-                                id: `bl_${u.id}`,
-                                user_id: u.id,
-                                customer_name: u.name || 'Student',
-                                customer_email: u.email || '',
-                                customer_phone: u.phone || '',
-                                reason: u.block_reason || 'Fake Orders',
-                                status: 'BLOCKED',
-                                blocked_by: u.blocked_by || 'Admin',
-                                blocked_at: u.blocked_at || u.created_at || new Date().toISOString(),
-                                unblocked_by: null,
-                                unblocked_at: null,
-                                notes: '',
-                                created_at: u.created_at,
-                                name: u.name || 'Student',
-                                email: u.email || '',
-                                phone: u.phone || ''
-                            });
-                        }
-                    });
-                }
-            } catch (e) {
-                console.warn('[Blacklist getAll fallback warning]:', e.message);
-            }
-
-            // 3. Merge any in-memory active blocked records
-            this._memoryBlacklist.forEach((rec, uId) => {
-                if (rec && (rec.status === 'BLOCKED' || rec.isBlacklisted) && !recordsMap.has(uId)) {
-                    recordsMap.set(uId, {
-                        id: `bl_${uId}`,
-                        user_id: uId,
-                        customer_name: rec.record?.customer_name || rec.record?.name || 'Student',
-                        customer_email: rec.record?.customer_email || rec.record?.email || '',
-                        customer_phone: rec.record?.customer_phone || rec.record?.phone || '',
-                        reason: rec.reason || 'Fake Orders',
-                        status: 'BLOCKED',
-                        blocked_by: rec.blocked_by || 'Admin',
-                        blocked_at: rec.blocked_at || new Date().toISOString(),
-                        unblocked_by: null,
-                        unblocked_at: null,
-                        notes: rec.notes || '',
-                        created_at: rec.blocked_at || new Date().toISOString(),
-                        name: rec.record?.customer_name || rec.record?.name || 'Student',
-                        email: rec.record?.customer_email || rec.record?.email || '',
-                        phone: rec.record?.customer_phone || rec.record?.phone || ''
-                    });
-                }
-            });
-
-            const list = Array.from(recordsMap.values());
-            // Sort by blocked_at descending
-            list.sort((a, b) => new Date(b.blocked_at || b.created_at || 0) - new Date(a.blocked_at || a.created_at || 0));
-            return list;
-        },
-
-        async getAllBlacklisted() {
-            return this.getAll();
-        }
-    },
-
-    // ==========================================
-    // AUDIT LOGS
-    // ==========================================
-    audit: {
-        _memoryLogs: [],
-
-        async logAction({ adminId, targetUserId = null, action, reason = null, metadata = {} }) {
-            const id = `audit_${uuidv4().slice(0, 8)}`;
-            const payload = {
-                id,
-                admin_id: adminId || 'admin',
-                target_user_id: targetUserId,
-                action,
-                reason,
-                metadata: metadata ? (typeof metadata === 'object' ? metadata : { note: metadata }) : {},
-                created_at: new Date().toISOString()
-            };
-
-            this._memoryLogs.unshift(payload);
-            if (this._memoryLogs.length > 200) this._memoryLogs.pop();
-
-            const supabase = getSupabaseClient();
-            if (supabase) {
-                try {
-                    await supabase.from('audit_logs').insert([payload]);
-                } catch (e) {
-                    console.warn('[Audit Log Insert Warning]:', e.message);
-                }
-            }
-
-            return payload;
-        },
-
-        async getLogs(limit = 50) {
-            const supabase = getSupabaseClient();
-            if (supabase) {
-                try {
-                    const { data, error } = await supabase
-                        .from('audit_logs')
-                        .select('*')
-                        .order('created_at', { ascending: false })
-                        .limit(limit);
-
-                    if (!error && data && data.length > 0) return data;
-                } catch (e) {
-                    console.warn('[Audit Log Fetch Warning]:', e.message);
-                }
-            }
-
-            return this._memoryLogs.slice(0, limit);
-        }
-    },
-
-    // ==========================================
-    // STAFF & MULTI-LEVEL ADMIN MANAGEMENT
-    // ==========================================
-    staff: {
-        async getAllStaff() {
-            const supabase = getSupabaseClient();
-            if (!supabase) return [];
-
-            const { data: admins, error } = await supabase
-                .from('users')
-                .select('id, name, email, phone, role, dob, account_status, created_at')
-                .or('role.eq.admin,role.eq.owner')
-                .order('created_at', { ascending: true });
-
-            if (error || !admins) return [];
-
-            let hostels = [];
-            try {
-                hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
-            } catch (hErr) { }
-
-            return admins.map(a => {
-                let roles = [];
-                let lastLogin = null;
-                let assignedHostelId = null;
-                let assignedHostels = [];
-
-                let permissions = {};
-                if (a.dob && typeof a.dob === 'string' && a.dob.startsWith('{')) {
-                    try {
-                        const meta = JSON.parse(a.dob);
-                        if (Array.isArray(meta.roles)) roles = meta.roles;
-                        if (meta.assigned_hostel_id) assignedHostelId = meta.assigned_hostel_id;
-                        if (Array.isArray(meta.assigned_hostels)) {
-                            assignedHostels = meta.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
-                        }
-                        if (meta.permissions && typeof meta.permissions === 'object') permissions = meta.permissions;
-                        lastLogin = meta.last_login || null;
-                    } catch (e) { }
-                }
-
-                const isOwner = a.role === 'owner' || (Array.isArray(roles) && roles.includes('owner'));
-
-                if (hostels.length > 0) {
-                    const managedHostels = hostels.filter(h => h.manager_user_id === a.id).map(h => h.id);
-                    managedHostels.forEach(hId => {
-                        if (!assignedHostels.includes(hId)) assignedHostels.push(hId);
-                    });
-                }
-                if (assignedHostelId && !assignedHostels.includes(assignedHostelId)) {
-                    assignedHostels.unshift(assignedHostelId);
-                }
-                if (!assignedHostelId && assignedHostels.length > 0) {
-                    assignedHostelId = assignedHostels[0];
-                }
-
-                if (isOwner) {
-                    if (!roles.includes('owner')) roles.unshift('owner');
-                    assignedHostelId = null;
-                    assignedHostels = [];
-                } else if (roles.length === 0) {
-                    roles = ['store_manager'];
+                cache.invalidateAvailability();
+                cache.delete(`availability:record:${key}`);
+                if (key.startsWith('store_')) {
+                    const sub = key.slice(6);
+                    const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
+                    if (altSub) cache.delete(`availability:record:store_${altSub}`);
                 }
 
                 return {
-                    id: a.id,
-                    name: a.name || 'Staff Member',
-                    email: a.email,
-                    phone: a.phone || '',
-                    roles,
-                    permissions,
-                    is_owner: isOwner,
-                    assigned_hostel_id: isOwner ? null : (assignedHostelId || null),
-                    assigned_hostels: isOwner ? [] : assignedHostels,
-                    account_status: a.account_status || 'ACTIVE',
-                    last_login: lastLogin,
-                    created_at: a.created_at
+                    ...this._enrichAvailability(fullRecord),
+                    target_hostel: canonicalHostel
                 };
-            });
+            },
+
+            async unlock(adminId = 'admin', hostelId = 'ALL', adminName = null) {
+                const supabase = getSupabaseClient();
+                const canonicalHostel = this._normalizeHostelId(hostelId);
+                const key = this._normalizeKey(canonicalHostel);
+                const isMaster = key === 'store_main';
+
+                const fullRecord = {
+                    id: key,
+                    is_locked: false,
+                    lock_type: 'NONE',
+                    message: null,
+                    start_at: null,
+                    end_at: null,
+                    created_by: adminId,
+                    opened_by_name: adminName || null,
+                    updated_at: new Date().toISOString()
+                };
+
+                // Save persistent attribution metadata
+                this._saveLockMeta(key, {
+                    opened_by: adminId,
+                    opened_by_name: fullRecord.opened_by_name,
+                    opened_at: fullRecord.updated_at
+                });
+
+                this._memoryHostelAvailability.set(key, fullRecord);
+                if (isMaster) {
+                    this._memoryAvailability = { ...this._memoryAvailability, ...fullRecord };
+                }
+
+                // Only valid PostgreSQL columns for Supabase app_availability table
+                const dbRecord = {
+                    id: key,
+                    is_locked: false,
+                    lock_type: 'NONE',
+                    message: null,
+                    start_at: null,
+                    end_at: null,
+                    created_by: adminId,
+                    updated_at: fullRecord.updated_at
+                };
+
+                if (supabase) {
+                    try {
+                        await supabase
+                            .from('app_availability')
+                            .upsert([dbRecord]);
+                    } catch (err) {
+                        console.warn(`[app_availability unlock upsert error for ${key}]:`, err.message);
+                    }
+
+                    if (key.startsWith('store_')) {
+                        const sub = key.slice(6);
+                        const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
+                        if (altSub) {
+                            try {
+                                await supabase
+                                    .from('app_availability')
+                                    .upsert([{ ...dbRecord, id: `store_${altSub}` }]);
+                            } catch (err) { }
+                        }
+                    }
+
+                    if (isMaster) {
+                        try {
+                            await supabase.from('users').upsert([{
+                                id: '__system_store_availability__',
+                                name: 'System Store State',
+                                email: 'system_availability@lpuquick.internal',
+                                password_hash: JSON.stringify(dbRecord),
+                                dob: 'System Config',
+                                role: 'student'
+                            }]);
+                        } catch (userFallbackErr) { }
+                    }
+                }
+
+                cache.invalidateAvailability();
+                cache.delete(`availability:record:${key}`);
+                if (key.startsWith('store_')) {
+                    const sub = key.slice(6);
+                    const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
+                    if (altSub) cache.delete(`availability:record:store_${altSub}`);
+                }
+
+                return {
+                    ...this._enrichAvailability(fullRecord),
+                    target_hostel: canonicalHostel
+                };
+            }
         },
 
-        async createStaff({ name, email, phone, password, roles, assigned_hostel_id, assigned_hostels, permissions }) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
+        // ==========================================
+        // SECURITY BLACKLIST
+        // ==========================================
+        blacklist: {
+            _memoryBlacklist: new Map(),
 
-            const cleanEmail = email.trim().toLowerCase();
-            const cleanPhone = phone ? phone.trim() : null;
-            const assignedRoles = Array.isArray(roles) && roles.length > 0 ? roles : ['store_manager'];
+            async isUserBlacklisted(userId) {
+                if (!userId) return { isBlacklisted: false };
 
-            let cleanHostels = [];
-            if (Array.isArray(assigned_hostels)) {
-                cleanHostels = assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(h => h && h !== 'ALL');
-            } else if (typeof assigned_hostels === 'string') {
-                cleanHostels = assigned_hostels.split(',').map(h => h.trim().toUpperCase()).filter(h => h && h !== 'ALL');
-            }
-            let cleanHostel = (assigned_hostel_id && assigned_hostel_id !== 'ALL') ? assigned_hostel_id.trim().toUpperCase() : null;
-            if (cleanHostel && !cleanHostels.includes(cleanHostel)) {
-                cleanHostels.unshift(cleanHostel);
-            }
-            if (!cleanHostel && cleanHostels.length > 0) {
-                cleanHostel = cleanHostels[0];
-            }
-
-            const dobMeta = JSON.stringify({
-                roles: assignedRoles,
-                assigned_hostel_id: cleanHostel,
-                assigned_hostels: cleanHostels,
-                permissions: permissions || {},
-                last_login: null
-            });
-
-            // 1. Check if a user with this email OR phone already exists in PostgreSQL
-            let existingUser = null;
-            const { data: byEmail } = await supabase.from('users').select('*').eq('email', cleanEmail).maybeSingle();
-            if (byEmail) {
-                existingUser = byEmail;
-            } else if (cleanPhone) {
-                const { data: byPhone } = await supabase.from('users').select('*').eq('phone', cleanPhone).maybeSingle();
-                if (byPhone) {
-                    existingUser = byPhone;
-                }
-            }
-
-            if (existingUser) {
-                // Protect primary owner account
-                let existingMeta = {};
-                try { existingMeta = JSON.parse(existingUser.dob || '{}'); } catch (e) { }
-                const existingIsOwner = existingUser.role === 'owner' || (Array.isArray(existingMeta.roles) && existingMeta.roles.includes('owner'));
-                if (existingIsOwner) {
-                    throw new Error('Owner account credentials cannot be overwritten via staff creation.');
+                // 1. Short-TTL (15s) cache so cross-instance unblocks propagate cleanly
+                const cached = this._memoryBlacklist.get(userId);
+                if (cached) {
+                    if (cached.expiresAt && cached.expiresAt > Date.now()) {
+                        return cached.result;
+                    }
+                    this._memoryBlacklist.delete(userId);
                 }
 
-                // Seamlessly promote student to admin or update existing staff permissions
+                const supabase = getSupabaseClient();
+                if (!supabase) return { isBlacklisted: false };
+
+                // 2. Check blacklisted_users table for active BLOCKED status
+                let blacklistQueryFailed = false;
+                try {
+                    const { data, error } = await supabase
+                        .from('blacklisted_users')
+                        .select('*')
+                        .eq('user_id', userId)
+                        .eq('status', 'BLOCKED')
+                        .maybeSingle();
+
+                    if (error) {
+                        blacklistQueryFailed = true;
+                        console.warn('[Blacklist isUserBlacklisted DB error]:', error.message);
+                    } else if (data) {
+                        const res = {
+                            isBlacklisted: true,
+                            reason: data.reason || 'Fake Orders',
+                            blocked_at: data.blocked_at || data.created_at,
+                            blocked_by: data.blocked_by || 'Admin',
+                            record: data
+                        };
+                        this._memoryBlacklist.set(userId, { result: res, expiresAt: Date.now() + 15000 });
+                        return res;
+                    }
+                } catch (e) {
+                    blacklistQueryFailed = true;
+                    console.warn('[Blacklist isUserBlacklisted DB error]:', e.message);
+                }
+
+                // 3. Fallback / verify users table account_status
+                try {
+                    const { data: u, error: uErr } = await supabase
+                        .from('users')
+                        .select('id, name, email, phone, account_status, block_reason, blocked_at, blocked_by')
+                        .eq('id', userId)
+                        .maybeSingle();
+
+                    if (uErr) {
+                        console.warn('[Blacklist users fallback error]:', uErr.message);
+                        return { isBlacklisted: true, reason: 'Security verification temporarily unavailable', isFailClosedError: true };
+                    }
+
+                    if (u && u.account_status === 'BLOCKED') {
+                        const res = {
+                            isBlacklisted: true,
+                            reason: u.block_reason || 'Fake Orders',
+                            blocked_at: u.blocked_at || new Date().toISOString(),
+                            blocked_by: u.blocked_by || 'Admin',
+                            record: u
+                        };
+                        this._memoryBlacklist.set(userId, { result: res, expiresAt: Date.now() + 15000 });
+                        return res;
+                    }
+
+                    if (blacklistQueryFailed) {
+                        return { isBlacklisted: true, reason: 'Security verification temporarily unavailable', isFailClosedError: true };
+                    }
+                } catch (e) {
+                    console.warn('[Blacklist users fallback error]:', e.message);
+                    return { isBlacklisted: true, reason: 'Security verification temporarily unavailable', isFailClosedError: true };
+                }
+
+                return { isBlacklisted: false };
+            },
+
+            async isBlacklisted(userId) {
+                return this.isUserBlacklisted(userId);
+            },
+
+            async blockUser({ userId, reason = 'Fake Orders', notes = '', blockedBy = 'Admin' }) {
+                if (!userId) throw new Error('userId is required');
+
+                const cleanReason = reason ? reason.trim() : 'Fake Orders';
+                const cleanNotes = notes ? notes.trim() : '';
+                const now = new Date().toISOString();
+
+                const record = {
+                    id: `bl_${userId}`,
+                    user_id: userId,
+                    reason: cleanReason,
+                    notes: cleanNotes,
+                    status: 'BLOCKED',
+                    blocked_by: blockedBy || 'Admin',
+                    blocked_at: now,
+                    unblocked_by: null,
+                    unblocked_at: null,
+                    updated_at: now
+                };
+
+                this._memoryBlacklist.set(userId, {
+                    isBlacklisted: true,
+                    reason: cleanReason,
+                    blocked_at: now,
+                    blocked_by: blockedBy || 'Admin',
+                    record
+                });
+
+                const supabase = getSupabaseClient();
+                if (supabase) {
+                    try {
+                        // Ensure user exists in users table to satisfy foreign key constraint
+                        const { data: existingUser } = await supabase
+                            .from('users')
+                            .select('id')
+                            .eq('id', userId)
+                            .maybeSingle();
+
+                        if (!existingUser) {
+                            await supabase
+                                .from('users')
+                                .insert([{
+                                    id: userId,
+                                    name: 'Student',
+                                    role: 'student',
+                                    account_status: 'BLOCKED',
+                                    block_reason: cleanReason,
+                                    blocked_at: now,
+                                    blocked_by: blockedBy || 'Admin',
+                                    password_hash: 'none'
+                                }]);
+                        } else {
+                            await supabase
+                                .from('users')
+                                .update({
+                                    account_status: 'BLOCKED',
+                                    block_reason: cleanReason,
+                                    blocked_at: now,
+                                    blocked_by: blockedBy || 'Admin'
+                                })
+                                .eq('id', userId);
+                        }
+
+                        await supabase
+                            .from('blacklisted_users')
+                            .upsert([record]);
+                    } catch (e) {
+                        console.warn('[Blacklist blockUser DB warning]:', e.message);
+                    }
+                }
+
+                if (userId) {
+                    cache.delete(`user:id:${userId}`);
+                    cache.clearByPrefix('user:');
+                }
+
+                return {
+                    id: record.id,
+                    user_id: userId,
+                    reason: cleanReason,
+                    status: 'BLOCKED',
+                    blocked_by: blockedBy || 'Admin',
+                    blocked_at: now,
+                    notes: cleanNotes
+                };
+            },
+
+            async blacklistUser(userId, reason = 'Fake Orders', adminId = 'Admin') {
+                return this.blockUser({ userId, reason, blockedBy: adminId });
+            },
+
+            async unblockUser({ userId, unblockedBy = 'Admin' }) {
+                if (!userId) throw new Error('userId is required');
+
+                this._memoryBlacklist.delete(userId);
+                const now = new Date().toISOString();
+                const supabase = getSupabaseClient();
+
+                if (supabase) {
+                    try {
+                        await supabase
+                            .from('blacklisted_users')
+                            .update({
+                                status: 'RESOLVED',
+                                unblocked_by: unblockedBy || 'Admin',
+                                unblocked_at: now,
+                                updated_at: now
+                            })
+                            .eq('user_id', userId);
+                    } catch (e) {
+                        console.warn('[Blacklist unblockUser DB warning]:', e.message);
+                    }
+
+                    try {
+                        await supabase
+                            .from('users')
+                            .update({
+                                account_status: 'ACTIVE',
+                                block_reason: null,
+                                blocked_at: null,
+                                blocked_by: null
+                            })
+                            .eq('id', userId);
+                    } catch (e) {
+                        console.warn('[Blacklist unblockUser user-update warning]:', e.message);
+                    }
+                }
+
+                if (userId) {
+                    cache.delete(`user:id:${userId}`);
+                    cache.clearByPrefix('user:');
+                }
+
+                return { success: true, userId, unblockedBy: unblockedBy || 'Admin' };
+            },
+
+            async unblacklistUser(userId) {
+                return this.unblockUser({ userId });
+            },
+
+            async getAll() {
+                const supabase = getSupabaseClient();
+                if (!supabase) return [];
+
+                const recordsMap = new Map();
+
+                // 1. Fetch from blacklisted_users table with joined users relation
+                try {
+                    const { data, error } = await supabase
+                        .from('blacklisted_users')
+                        .select('*, users(id, name, email, phone)')
+                        .order('created_at', { ascending: false });
+
+                    if (!error && Array.isArray(data)) {
+                        data.forEach(b => {
+                            const u = b.users || {};
+                            const item = {
+                                id: b.id || `bl_${b.user_id}`,
+                                user_id: b.user_id,
+                                customer_name: u.name || 'Student',
+                                customer_email: u.email || '',
+                                customer_phone: u.phone || '',
+                                reason: b.reason || 'Fake Orders',
+                                status: b.status || 'BLOCKED',
+                                blocked_by: b.blocked_by || 'Admin',
+                                blocked_at: b.blocked_at || b.created_at || new Date().toISOString(),
+                                unblocked_by: b.unblocked_by || null,
+                                unblocked_at: b.unblocked_at || null,
+                                notes: b.notes || '',
+                                created_at: b.created_at,
+                                // Aliases for compatibility
+                                name: u.name || 'Student',
+                                email: u.email || '',
+                                phone: u.phone || ''
+                            };
+                            recordsMap.set(b.user_id, item);
+                        });
+                    }
+                } catch (e) {
+                    console.warn('[Blacklist getAll join query warning]:', e.message);
+                }
+
+                // 2. Also ensure any users with account_status = 'BLOCKED' in users table are included
+                try {
+                    const { data: blockedUsers } = await supabase
+                        .from('users')
+                        .select('id, name, email, phone, account_status, block_reason, blocked_at, blocked_by, created_at')
+                        .eq('account_status', 'BLOCKED');
+
+                    if (Array.isArray(blockedUsers)) {
+                        blockedUsers.forEach(u => {
+                            if (!recordsMap.has(u.id)) {
+                                recordsMap.set(u.id, {
+                                    id: `bl_${u.id}`,
+                                    user_id: u.id,
+                                    customer_name: u.name || 'Student',
+                                    customer_email: u.email || '',
+                                    customer_phone: u.phone || '',
+                                    reason: u.block_reason || 'Fake Orders',
+                                    status: 'BLOCKED',
+                                    blocked_by: u.blocked_by || 'Admin',
+                                    blocked_at: u.blocked_at || u.created_at || new Date().toISOString(),
+                                    unblocked_by: null,
+                                    unblocked_at: null,
+                                    notes: '',
+                                    created_at: u.created_at,
+                                    name: u.name || 'Student',
+                                    email: u.email || '',
+                                    phone: u.phone || ''
+                                });
+                            }
+                        });
+                    }
+                } catch (e) {
+                    console.warn('[Blacklist getAll fallback warning]:', e.message);
+                }
+
+                // 3. Merge any in-memory active blocked records
+                this._memoryBlacklist.forEach((rec, uId) => {
+                    if (rec && (rec.status === 'BLOCKED' || rec.isBlacklisted) && !recordsMap.has(uId)) {
+                        recordsMap.set(uId, {
+                            id: `bl_${uId}`,
+                            user_id: uId,
+                            customer_name: rec.record?.customer_name || rec.record?.name || 'Student',
+                            customer_email: rec.record?.customer_email || rec.record?.email || '',
+                            customer_phone: rec.record?.customer_phone || rec.record?.phone || '',
+                            reason: rec.reason || 'Fake Orders',
+                            status: 'BLOCKED',
+                            blocked_by: rec.blocked_by || 'Admin',
+                            blocked_at: rec.blocked_at || new Date().toISOString(),
+                            unblocked_by: null,
+                            unblocked_at: null,
+                            notes: rec.notes || '',
+                            created_at: rec.blocked_at || new Date().toISOString(),
+                            name: rec.record?.customer_name || rec.record?.name || 'Student',
+                            email: rec.record?.customer_email || rec.record?.email || '',
+                            phone: rec.record?.customer_phone || rec.record?.phone || ''
+                        });
+                    }
+                });
+
+                const list = Array.from(recordsMap.values());
+                // Sort by blocked_at descending
+                list.sort((a, b) => new Date(b.blocked_at || b.created_at || 0) - new Date(a.blocked_at || a.created_at || 0));
+                return list;
+            },
+
+            async getAllBlacklisted() {
+                return this.getAll();
+            }
+        },
+
+        // ==========================================
+        // AUDIT LOGS
+        // ==========================================
+        audit: {
+            _memoryLogs: [],
+
+            async logAction({ adminId, targetUserId = null, action, reason = null, metadata = {} }) {
+                const id = `audit_${uuidv4().slice(0, 8)}`;
+                const payload = {
+                    id,
+                    admin_id: adminId || 'admin',
+                    target_user_id: targetUserId,
+                    action,
+                    reason,
+                    metadata: metadata ? (typeof metadata === 'object' ? metadata : { note: metadata }) : {},
+                    created_at: new Date().toISOString()
+                };
+
+                this._memoryLogs.unshift(payload);
+                if (this._memoryLogs.length > 200) this._memoryLogs.pop();
+
+                const supabase = getSupabaseClient();
+                if (supabase) {
+                    try {
+                        await supabase.from('audit_logs').insert([payload]);
+                    } catch (e) {
+                        console.warn('[Audit Log Insert Warning]:', e.message);
+                    }
+                }
+
+                return payload;
+            },
+
+            async getLogs(limit = 50) {
+                const supabase = getSupabaseClient();
+                if (supabase) {
+                    try {
+                        const { data, error } = await supabase
+                            .from('audit_logs')
+                            .select('*')
+                            .order('created_at', { ascending: false })
+                            .limit(limit);
+
+                        if (!error && data && data.length > 0) return data;
+                    } catch (e) {
+                        console.warn('[Audit Log Fetch Warning]:', e.message);
+                    }
+                }
+
+                return this._memoryLogs.slice(0, limit);
+            }
+        },
+
+        // ==========================================
+        // STAFF & MULTI-LEVEL ADMIN MANAGEMENT
+        // ==========================================
+        staff: {
+            async getAllStaff() {
+                const supabase = getSupabaseClient();
+                if (!supabase) return [];
+
+                const { data: admins, error } = await supabase
+                    .from('users')
+                    .select('id, name, email, phone, role, dob, account_status, created_at')
+                    .or('role.eq.admin,role.eq.owner')
+                    .order('created_at', { ascending: true });
+
+                if (error || !admins) return [];
+
+                let hostels = [];
+                try {
+                    hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
+                } catch (hErr) { }
+
+                return admins.map(a => {
+                    let roles = [];
+                    let lastLogin = null;
+                    let assignedHostelId = null;
+                    let assignedHostels = [];
+
+                    let permissions = {};
+                    if (a.dob && typeof a.dob === 'string' && a.dob.startsWith('{')) {
+                        try {
+                            const meta = JSON.parse(a.dob);
+                            if (Array.isArray(meta.roles)) roles = meta.roles;
+                            if (meta.assigned_hostel_id) assignedHostelId = meta.assigned_hostel_id;
+                            if (Array.isArray(meta.assigned_hostels)) {
+                                assignedHostels = meta.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(Boolean);
+                            }
+                            if (meta.permissions && typeof meta.permissions === 'object') permissions = meta.permissions;
+                            lastLogin = meta.last_login || null;
+                        } catch (e) { }
+                    }
+
+                    const isOwner = a.role === 'owner' || (Array.isArray(roles) && roles.includes('owner'));
+
+                    if (hostels.length > 0) {
+                        const managedHostels = hostels.filter(h => h.manager_user_id === a.id).map(h => h.id);
+                        managedHostels.forEach(hId => {
+                            if (!assignedHostels.includes(hId)) assignedHostels.push(hId);
+                        });
+                    }
+                    if (assignedHostelId && !assignedHostels.includes(assignedHostelId)) {
+                        assignedHostels.unshift(assignedHostelId);
+                    }
+                    if (!assignedHostelId && assignedHostels.length > 0) {
+                        assignedHostelId = assignedHostels[0];
+                    }
+
+                    if (isOwner) {
+                        if (!roles.includes('owner')) roles.unshift('owner');
+                        assignedHostelId = null;
+                        assignedHostels = [];
+                    } else if (roles.length === 0) {
+                        roles = ['store_manager'];
+                    }
+
+                    return {
+                        id: a.id,
+                        name: a.name || 'Staff Member',
+                        email: a.email,
+                        phone: a.phone || '',
+                        roles,
+                        permissions,
+                        is_owner: isOwner,
+                        assigned_hostel_id: isOwner ? null : (assignedHostelId || null),
+                        assigned_hostels: isOwner ? [] : assignedHostels,
+                        account_status: a.account_status || 'ACTIVE',
+                        last_login: lastLogin,
+                        created_at: a.created_at
+                    };
+                });
+            },
+
+            async createStaff({ name, email, phone, password, roles, assigned_hostel_id, assigned_hostels, permissions }) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
+
+                const cleanEmail = email.trim().toLowerCase();
+                const cleanPhone = phone ? phone.trim() : null;
+                const assignedRoles = Array.isArray(roles) && roles.length > 0 ? roles : ['store_manager'];
+
+                let cleanHostels = [];
+                if (Array.isArray(assigned_hostels)) {
+                    cleanHostels = assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(h => h && h !== 'ALL');
+                } else if (typeof assigned_hostels === 'string') {
+                    cleanHostels = assigned_hostels.split(',').map(h => h.trim().toUpperCase()).filter(h => h && h !== 'ALL');
+                }
+                let cleanHostel = (assigned_hostel_id && assigned_hostel_id !== 'ALL') ? assigned_hostel_id.trim().toUpperCase() : null;
+                if (cleanHostel && !cleanHostels.includes(cleanHostel)) {
+                    cleanHostels.unshift(cleanHostel);
+                }
+                if (!cleanHostel && cleanHostels.length > 0) {
+                    cleanHostel = cleanHostels[0];
+                }
+
+                const dobMeta = JSON.stringify({
+                    roles: assignedRoles,
+                    assigned_hostel_id: cleanHostel,
+                    assigned_hostels: cleanHostels,
+                    permissions: permissions || {},
+                    last_login: null
+                });
+
+                // 1. Check if a user with this email OR phone already exists in PostgreSQL
+                let existingUser = null;
+                const { data: byEmail } = await supabase.from('users').select('*').eq('email', cleanEmail).maybeSingle();
+                if (byEmail) {
+                    existingUser = byEmail;
+                } else if (cleanPhone) {
+                    const { data: byPhone } = await supabase.from('users').select('*').eq('phone', cleanPhone).maybeSingle();
+                    if (byPhone) {
+                        existingUser = byPhone;
+                    }
+                }
+
+                if (existingUser) {
+                    // Protect primary owner account
+                    let existingMeta = {};
+                    try { existingMeta = JSON.parse(existingUser.dob || '{}'); } catch (e) { }
+                    const existingIsOwner = existingUser.role === 'owner' || (Array.isArray(existingMeta.roles) && existingMeta.roles.includes('owner'));
+                    if (existingIsOwner) {
+                        throw new Error('Owner account credentials cannot be overwritten via staff creation.');
+                    }
+
+                    // Seamlessly promote student to admin or update existing staff permissions
+                    const { hashPassword } = require('../services/securityService');
+                    const updatePayload = {
+                        name: name.trim(),
+                        email: cleanEmail,
+                        phone: cleanPhone,
+                        password_hash: hashPassword(password),
+                        role: 'admin',
+                        dob: dobMeta,
+                        account_status: 'ACTIVE'
+                    };
+
+                    const { data, error } = await supabase
+                        .from('users')
+                        .update(updatePayload)
+                        .eq('id', existingUser.id)
+                        .select()
+                        .single();
+
+                    if (error) throw new Error(`Staff profile promotion failed: ${error.message}`);
+
+                    if (cleanHostels.length > 0 && assignedRoles.includes('store_manager')) {
+                        for (const hId of cleanHostels) {
+                            try { await supabaseDb.hostels.assignManager(hId, data.id); } catch (e) { }
+                        }
+                    }
+
+                    return {
+                        id: data.id,
+                        name: data.name,
+                        email: data.email,
+                        phone: data.phone,
+                        roles: assignedRoles,
+                        assigned_hostel_id: cleanHostel,
+                        assigned_hostels: cleanHostels,
+                        account_status: data.account_status,
+                        created_at: data.created_at
+                    };
+                }
+
+                // 2. Fresh new administrator record
                 const { hashPassword } = require('../services/securityService');
-                const updatePayload = {
+                const staffId = `admin_${uuidv4().replace(/-/g, '').slice(0, 10)}`;
+                const record = {
+                    id: staffId,
                     name: name.trim(),
                     email: cleanEmail,
                     phone: cleanPhone,
@@ -5287,12 +5361,13 @@ const supabaseDb = {
 
                 const { data, error } = await supabase
                     .from('users')
-                    .update(updatePayload)
-                    .eq('id', existingUser.id)
+                    .insert([record])
                     .select()
                     .single();
 
-                if (error) throw new Error(`Staff profile promotion failed: ${error.message}`);
+                if (error) throw new Error(`Staff creation failed: ${error.message}`);
+                if (data?.id) cache.delete(`user:id:${data.id}`);
+                cache.clearByPrefix('staff:');
 
                 if (cleanHostels.length > 0 && assignedRoles.includes('store_manager')) {
                     for (const hId of cleanHostels) {
@@ -5311,236 +5386,189 @@ const supabaseDb = {
                     account_status: data.account_status,
                     created_at: data.created_at
                 };
-            }
+            },
 
-            // 2. Fresh new administrator record
-            const { hashPassword } = require('../services/securityService');
-            const staffId = `admin_${uuidv4().replace(/-/g, '').slice(0, 10)}`;
-            const record = {
-                id: staffId,
-                name: name.trim(),
-                email: cleanEmail,
-                phone: cleanPhone,
-                password_hash: hashPassword(password),
-                role: 'admin',
-                dob: dobMeta,
-                account_status: 'ACTIVE'
-            };
+            async updateStaff(id, updates) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
 
-            const { data, error } = await supabase
-                .from('users')
-                .insert([record])
-                .select()
-                .single();
+                const { data: current, error: fetchErr } = await supabase
+                    .from('users')
+                    .select('*')
+                    .eq('id', id)
+                    .single();
 
-            if (error) throw new Error(`Staff creation failed: ${error.message}`);
-            if (data?.id) cache.delete(`user:id:${data.id}`);
-            cache.clearByPrefix('staff:');
+                if (fetchErr || !current) throw new Error('Staff member not found');
 
-            if (cleanHostels.length > 0 && assignedRoles.includes('store_manager')) {
-                for (const hId of cleanHostels) {
-                    try { await supabaseDb.hostels.assignManager(hId, data.id); } catch (e) { }
+                let curMeta = {};
+                try { curMeta = JSON.parse(current.dob || '{}'); } catch (e) { }
+                const isOwner = current.role === 'owner' || (Array.isArray(curMeta.roles) && curMeta.roles.includes('owner'));
+                const payload = {};
+
+                if (updates.name) payload.name = updates.name.trim();
+                if (updates.phone !== undefined) payload.phone = updates.phone ? updates.phone.trim() : null;
+                if (updates.password) {
+                    const { hashPassword } = require('../services/securityService');
+                    payload.password_hash = hashPassword(updates.password);
                 }
-            }
+                if (updates.account_status && !isOwner) payload.account_status = updates.account_status;
 
-            return {
-                id: data.id,
-                name: data.name,
-                email: data.email,
-                phone: data.phone,
-                roles: assignedRoles,
-                assigned_hostel_id: cleanHostel,
-                assigned_hostels: cleanHostels,
-                account_status: data.account_status,
-                created_at: data.created_at
-            };
-        },
-
-        async updateStaff(id, updates) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
-
-            const { data: current, error: fetchErr } = await supabase
-                .from('users')
-                .select('*')
-                .eq('id', id)
-                .single();
-
-            if (fetchErr || !current) throw new Error('Staff member not found');
-
-            let curMeta = {};
-            try { curMeta = JSON.parse(current.dob || '{}'); } catch (e) { }
-            const isOwner = current.role === 'owner' || (Array.isArray(curMeta.roles) && curMeta.roles.includes('owner'));
-            const payload = {};
-
-            if (updates.name) payload.name = updates.name.trim();
-            if (updates.phone !== undefined) payload.phone = updates.phone ? updates.phone.trim() : null;
-            if (updates.password) {
-                const { hashPassword } = require('../services/securityService');
-                payload.password_hash = hashPassword(updates.password);
-            }
-            if (updates.account_status && !isOwner) payload.account_status = updates.account_status;
-
-            let finalHostel = null;
-            let finalHostels = [];
-            const hasHostelUpdate = updates.assigned_hostels !== undefined || updates.assigned_hostel_id !== undefined;
-            if ((updates.roles && Array.isArray(updates.roles)) || hasHostelUpdate || updates.permissions !== undefined) {
-                let currentMeta = {};
-                if (current.dob && current.dob.startsWith('{')) {
-                    try { currentMeta = JSON.parse(current.dob); } catch (e) { }
-                } else if (current.dob) {
-                    currentMeta.address = current.dob;
-                }
-                const newRoles = updates.roles && Array.isArray(updates.roles) ? [...updates.roles] : (currentMeta.roles || []);
-                if (isOwner && !newRoles.includes('owner')) newRoles.unshift('owner');
-
-                finalHostel = currentMeta.assigned_hostel_id || null;
-                finalHostels = Array.isArray(currentMeta.assigned_hostels) ? [...currentMeta.assigned_hostels] : (finalHostel ? [finalHostel] : []);
-
-                if (updates.assigned_hostels !== undefined) {
-                    if (Array.isArray(updates.assigned_hostels)) {
-                        finalHostels = updates.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(h => h && h !== 'ALL');
-                    } else if (typeof updates.assigned_hostels === 'string') {
-                        finalHostels = updates.assigned_hostels.split(',').map(h => h.trim().toUpperCase()).filter(h => h && h !== 'ALL');
+                let finalHostel = null;
+                let finalHostels = [];
+                const hasHostelUpdate = updates.assigned_hostels !== undefined || updates.assigned_hostel_id !== undefined;
+                if ((updates.roles && Array.isArray(updates.roles)) || hasHostelUpdate || updates.permissions !== undefined) {
+                    let currentMeta = {};
+                    if (current.dob && current.dob.startsWith('{')) {
+                        try { currentMeta = JSON.parse(current.dob); } catch (e) { }
+                    } else if (current.dob) {
+                        currentMeta.address = current.dob;
                     }
-                    finalHostel = finalHostels[0] || null;
-                } else if (updates.assigned_hostel_id !== undefined) {
-                    finalHostel = (updates.assigned_hostel_id && updates.assigned_hostel_id !== 'ALL') ? updates.assigned_hostel_id.trim().toUpperCase() : null;
-                    if (finalHostel) {
-                        finalHostels = [finalHostel];
-                    } else {
-                        finalHostels = [];
-                    }
-                }
+                    const newRoles = updates.roles && Array.isArray(updates.roles) ? [...updates.roles] : (currentMeta.roles || []);
+                    if (isOwner && !newRoles.includes('owner')) newRoles.unshift('owner');
 
-                const updatedPermissions = updates.permissions !== undefined ? updates.permissions : (currentMeta.permissions || {});
-                payload.dob = JSON.stringify({
-                    ...currentMeta,
-                    roles: newRoles,
-                    assigned_hostel_id: isOwner ? null : finalHostel,
-                    assigned_hostels: isOwner ? [] : finalHostels,
-                    permissions: updatedPermissions
-                });
+                    finalHostel = currentMeta.assigned_hostel_id || null;
+                    finalHostels = Array.isArray(currentMeta.assigned_hostels) ? [...currentMeta.assigned_hostels] : (finalHostel ? [finalHostel] : []);
 
-                if (newRoles.includes('store_manager') && finalHostels.length > 0) {
-                    for (const hId of finalHostels) {
-                        try { await supabaseDb.hostels.assignManager(hId, id); } catch (e) { }
-                    }
-                }
-
-                // If user was removed as store manager or unassigned from specific hostels, clean old manager assignments
-                try {
-                    const allHostels = await supabaseDb.hostels.getAll({ includeInactive: true });
-                    for (const h of (allHostels || [])) {
-                        if (h.manager_user_id === id && (!newRoles.includes('store_manager') || !finalHostels.includes(h.id))) {
-                            await supabaseDb.hostels.removeManager(h.id);
+                    if (updates.assigned_hostels !== undefined) {
+                        if (Array.isArray(updates.assigned_hostels)) {
+                            finalHostels = updates.assigned_hostels.map(h => String(h).trim().toUpperCase()).filter(h => h && h !== 'ALL');
+                        } else if (typeof updates.assigned_hostels === 'string') {
+                            finalHostels = updates.assigned_hostels.split(',').map(h => h.trim().toUpperCase()).filter(h => h && h !== 'ALL');
+                        }
+                        finalHostel = finalHostels[0] || null;
+                    } else if (updates.assigned_hostel_id !== undefined) {
+                        finalHostel = (updates.assigned_hostel_id && updates.assigned_hostel_id !== 'ALL') ? updates.assigned_hostel_id.trim().toUpperCase() : null;
+                        if (finalHostel) {
+                            finalHostels = [finalHostel];
+                        } else {
+                            finalHostels = [];
                         }
                     }
-                } catch (e) { }
-            }
 
-            const { data, error } = await supabase
-                .from('users')
-                .update(payload)
-                .eq('id', id)
-                .select()
-                .single();
+                    const updatedPermissions = updates.permissions !== undefined ? updates.permissions : (currentMeta.permissions || {});
+                    payload.dob = JSON.stringify({
+                        ...currentMeta,
+                        roles: newRoles,
+                        assigned_hostel_id: isOwner ? null : finalHostel,
+                        assigned_hostels: isOwner ? [] : finalHostels,
+                        permissions: updatedPermissions
+                    });
 
-            if (error) throw new Error(`Staff update failed: ${error.message}`);
-            if (id) {
-                cache.delete(`user:id:${id}`);
-                try {
-                    const { staffUserCache, KNOWN_STAFF_FALLBACKS } = require('../middleware/adminAuth');
-                    if (staffUserCache) staffUserCache.delete(id);
-                    if (KNOWN_STAFF_FALLBACKS && KNOWN_STAFF_FALLBACKS[id]) {
-                        if (payload.dob) KNOWN_STAFF_FALLBACKS[id].dob = payload.dob;
-                        if (payload.phone) KNOWN_STAFF_FALLBACKS[id].phone = payload.phone;
+                    if (newRoles.includes('store_manager') && finalHostels.length > 0) {
+                        for (const hId of finalHostels) {
+                            try { await supabaseDb.hostels.assignManager(hId, id); } catch (e) { }
+                        }
                     }
-                } catch (e) { }
-            }
-            cache.clearByPrefix('staff:');
 
-            let roles = [];
-            let assignedHostelId = null;
-            let assignedHostels = [];
-            if (data.dob && data.dob.startsWith('{')) {
-                try {
-                    const parsed = JSON.parse(data.dob);
-                    roles = parsed.roles || [];
-                    assignedHostelId = parsed.assigned_hostel_id || null;
-                    if (Array.isArray(parsed.assigned_hostels)) {
-                        assignedHostels = parsed.assigned_hostels;
+                    // If user was removed as store manager or unassigned from specific hostels, clean old manager assignments
+                    try {
+                        const allHostels = await supabaseDb.hostels.getAll({ includeInactive: true });
+                        for (const h of (allHostels || [])) {
+                            if (h.manager_user_id === id && (!newRoles.includes('store_manager') || !finalHostels.includes(h.id))) {
+                                await supabaseDb.hostels.removeManager(h.id);
+                            }
+                        }
+                    } catch (e) { }
+                }
+
+                const { data, error } = await supabase
+                    .from('users')
+                    .update(payload)
+                    .eq('id', id)
+                    .select()
+                    .single();
+
+                if (error) throw new Error(`Staff update failed: ${error.message}`);
+                if (id) {
+                    cache.delete(`user:id:${id}`);
+                    try {
+                        const { staffUserCache } = require('../middleware/adminAuth');
+                        if (staffUserCache) staffUserCache.delete(id);
+                    } catch (e) { }
+                }
+                cache.clearByPrefix('staff:');
+
+                let roles = [];
+                let assignedHostelId = null;
+                let assignedHostels = [];
+                if (data.dob && data.dob.startsWith('{')) {
+                    try {
+                        const parsed = JSON.parse(data.dob);
+                        roles = parsed.roles || [];
+                        assignedHostelId = parsed.assigned_hostel_id || null;
+                        if (Array.isArray(parsed.assigned_hostels)) {
+                            assignedHostels = parsed.assigned_hostels;
+                        }
+                    } catch (e) { }
+                }
+                if (!assignedHostelId && assignedHostels.length > 0) {
+                    assignedHostelId = assignedHostels[0];
+                }
+                if (isOwner && !roles.includes('owner')) {
+                    roles.unshift('owner');
+                }
+
+                return {
+                    id: data.id,
+                    name: data.name,
+                    email: data.email,
+                    phone: data.phone,
+                    account_status: data.account_status,
+                    roles,
+                    assigned_hostel_id: isOwner ? null : assignedHostelId,
+                    assigned_hostels: isOwner ? [] : assignedHostels,
+                    is_owner: isOwner
+                };
+            },
+
+            async deleteStaff(id) {
+                const supabase = getSupabaseClient();
+                if (!supabase) throw new Error('Database client unavailable');
+
+                const { data: targetUser } = await supabase.from('users').select('id, role, dob').eq('id', id).maybeSingle();
+                if (targetUser) {
+                    let tMeta = {};
+                    try { tMeta = JSON.parse(targetUser.dob || '{}'); } catch (e) { }
+                    if (targetUser.role === 'owner' || (Array.isArray(tMeta.roles) && tMeta.roles.includes('owner'))) {
+                        throw new Error('Owner account cannot be deleted or deactivated.');
                     }
+                }
+
+                const { error } = await supabase
+                    .from('users')
+                    .delete()
+                    .eq('id', id);
+
+                if (error) throw new Error(`Staff deletion failed: ${error.message}`);
+                if (id) cache.delete(`user:id:${id}`);
+                cache.clearByPrefix('staff:');
+                return { success: true };
+            },
+
+            async recordAdminLogin(id) {
+                const supabase = getSupabaseClient();
+                if (!supabase || !id) return;
+                try {
+                    const { data: u } = await supabase.from('users').select('dob, role').eq('id', id).single();
+                    let meta = {};
+                    if (u?.dob && u.dob.startsWith('{')) {
+                        try { meta = JSON.parse(u.dob); } catch (e) { }
+                    } else if (u?.dob) {
+                        meta.address = u.dob;
+                    }
+                    meta.last_login = new Date().toISOString();
+                    await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', id);
                 } catch (e) { }
             }
-            if (!assignedHostelId && assignedHostels.length > 0) {
-                assignedHostelId = assignedHostels[0];
-            }
-            if (isOwner && !roles.includes('owner')) {
-                roles.unshift('owner');
-            }
-
-            return {
-                id: data.id,
-                name: data.name,
-                email: data.email,
-                phone: data.phone,
-                account_status: data.account_status,
-                roles,
-                assigned_hostel_id: isOwner ? null : assignedHostelId,
-                assigned_hostels: isOwner ? [] : assignedHostels,
-                is_owner: isOwner
-            };
-        },
-
-        async deleteStaff(id) {
-            const supabase = getSupabaseClient();
-            if (!supabase) throw new Error('Database client unavailable');
-
-            const { data: targetUser } = await supabase.from('users').select('id, role, dob').eq('id', id).maybeSingle();
-            if (targetUser) {
-                let tMeta = {};
-                try { tMeta = JSON.parse(targetUser.dob || '{}'); } catch (e) { }
-                if (targetUser.role === 'owner' || (Array.isArray(tMeta.roles) && tMeta.roles.includes('owner'))) {
-                    throw new Error('Owner account cannot be deleted or deactivated.');
-                }
-            }
-
-            const { error } = await supabase
-                .from('users')
-                .delete()
-                .eq('id', id);
-
-            if (error) throw new Error(`Staff deletion failed: ${error.message}`);
-            if (id) cache.delete(`user:id:${id}`);
-            cache.clearByPrefix('staff:');
-            return { success: true };
-        },
-
-        async recordAdminLogin(id) {
-            const supabase = getSupabaseClient();
-            if (!supabase || !id) return;
-            try {
-                const { data: u } = await supabase.from('users').select('dob, role').eq('id', id).single();
-                let meta = {};
-                if (u?.dob && u.dob.startsWith('{')) {
-                    try { meta = JSON.parse(u.dob); } catch (e) { }
-                } else if (u?.dob) {
-                    meta.address = u.dob;
-                }
-                meta.last_login = new Date().toISOString();
-                await supabase.from('users').update({ dob: JSON.stringify(meta) }).eq('id', id);
-            } catch (e) { }
         }
-    }
-};
+    };
 
-if (typeof cache.on === 'function') {
-    cache.on('invalidateProducts', () => {
-        if (supabaseDb.inventory && supabaseDb.inventory._memoryHostelInventory) {
-            supabaseDb.inventory._memoryHostelInventory.clear();
-        }
-    });
+    if(typeof cache.on === 'function') {
+        cache.on('invalidateProducts', () => {
+            if (supabaseDb.inventory && supabaseDb.inventory._memoryHostelInventory) {
+                supabaseDb.inventory._memoryHostelInventory.clear();
+            }
+        });
 }
 
 module.exports = supabaseDb;

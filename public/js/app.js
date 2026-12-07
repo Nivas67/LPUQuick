@@ -747,32 +747,46 @@ window.handleBannerTargetClick = window.handleBannerTargetClick || function (tar
     if (isTelOrMail) { window.location.href = url; return; }
     if (isExternalHttp) {
         try {
-            const win = window.open(url, '_blank', 'noopener,noreferrer');
-            if (!win || win.closed || typeof win.closed === 'undefined') window.location.href = url;
-        } catch (e) { window.location.href = url; }
-        return;
-    }
+        const parsedUrl = new URL(url, window.location.origin);
+        if (!['https:', 'http:'].includes(parsedUrl.protocol)) return;
+        const hostLower = parsedUrl.hostname.toLowerCase();
+        const isAllowedExternalHost = (
+            parsedUrl.origin === window.location.origin ||
+            hostLower === 'wa.me' ||
+            hostLower.endsWith('.whatsapp.com') ||
+            hostLower === 'lpuquick.in' ||
+            hostLower.endsWith('.lpuquick.in') ||
+            hostLower.endsWith('.lpuquick.vercel.app') ||
+            hostLower === 'maps.google.com' ||
+            hostLower === 'maps.app.goo.gl'
+        );
+        if (!isAllowedExternalHost) return;
+        const win = window.open(parsedUrl.toString(), '_blank', 'noopener,noreferrer');
+        if (!win || win.closed || typeof win.closed === 'undefined') window.location.href = parsedUrl.toString();
+    } catch (e) { }
+    return;
+}
 
-    const cleanAnchorId = url.replace(/^[#/]+/, '');
-    const isAnchorRequest = url.startsWith('#') && !url.startsWith('#/');
-    const targetEl = document.getElementById(cleanAnchorId) || (isAnchorRequest ? document.querySelector(url) : null);
-    if (targetEl) {
-        const headerOffset = 76;
-        const offsetPos = targetEl.getBoundingClientRect().top + window.pageYOffset - headerOffset;
-        window.scrollTo({ top: Math.max(0, offsetPos), behavior: 'smooth' });
-        targetEl.classList.add('ring-2', 'ring-emerald-500/60', 'transition-all');
-        setTimeout(() => targetEl.classList.remove('ring-2', 'ring-emerald-500/60'), 1500);
-        return;
-    }
+const cleanAnchorId = url.replace(/^[#/]+/, '');
+const isAnchorRequest = url.startsWith('#') && !url.startsWith('#/');
+const targetEl = document.getElementById(cleanAnchorId) || (isAnchorRequest ? document.querySelector(url) : null);
+if (targetEl) {
+    const headerOffset = 76;
+    const offsetPos = targetEl.getBoundingClientRect().top + window.pageYOffset - headerOffset;
+    window.scrollTo({ top: Math.max(0, offsetPos), behavior: 'smooth' });
+    targetEl.classList.add('ring-2', 'ring-emerald-500/60', 'transition-all');
+    setTimeout(() => targetEl.classList.remove('ring-2', 'ring-emerald-500/60'), 1500);
+    return;
+}
 
-    if (cleanAnchorId === 'shop-catalog-section' || cleanAnchorId === 'home-main-products-grid') {
-        sessionStorage.setItem('lpuquick_pending_scroll', cleanAnchorId);
-        window.location.hash = '#/';
-        return;
-    }
+if (cleanAnchorId === 'shop-catalog-section' || cleanAnchorId === 'home-main-products-grid') {
+    sessionStorage.setItem('lpuquick_pending_scroll', cleanAnchorId);
+    window.location.hash = '#/';
+    return;
+}
 
-    let routePath = url.replace(/^[#/]+/, '');
-    window.location.hash = '#/' + (routePath || '');
+let routePath = url.replace(/^[#/]+/, '');
+window.location.hash = '#/' + (routePath || '');
 };
 
 function getCurrentRoute() {
@@ -1046,14 +1060,14 @@ window.openAddressModal = function (isMandatorySetup = false, onComplete = null)
                 <!-- Notice Banner -->
                 <div class="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
                     <span class="material-symbols-outlined text-base text-emerald">bolt</span>
-                    <span>Express 3-min delivery live at <b>${liveDisplayNames}</b>! Direct room drop.</span>
+                    <span>Express 3-min delivery live at <b>${window.escapeClientHtml(liveDisplayNames)}</b>! Direct room drop.</span>
                 </div>
 
                 <!-- Hostel Selector Grid -->
                 <div class="space-y-2">
                     <div class="flex justify-between items-center text-xs">
                         <label class="font-bold text-slate-700 dark:text-slate-300">Hostel</label>
-                        <span class="text-[10px] text-emerald-500 font-bold" id="selected-hostel-active-label">${selectedHostel} Selected</span>
+                        <span class="text-[10px] text-emerald-500 font-bold" id="selected-hostel-active-label">${window.escapeClientHtml(selectedHostel)} Selected</span>
                     </div>
                     <div class="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-36 overflow-y-auto p-0.5 no-scrollbar" id="hostels-container">
                         ${allLocations.map(h => {
@@ -1062,8 +1076,8 @@ window.openAddressModal = function (isMandatorySetup = false, onComplete = null)
             ? (isSelected ? 'clay-pill text-emerald-600 dark:text-emerald-400 border border-emerald-500/40 bg-emerald-500/15' : 'clay-card text-slate-700 dark:text-slate-300 hover:border-emerald')
             : 'clay-card text-slate-400 dark:text-slate-500 opacity-60 hover:border-amber-400/50';
         return `
-                            <button type="button" class="p-2 rounded-xl text-xs font-bold transition-all relative flex flex-col items-center justify-center gap-1 hostel-pick-btn cursor-pointer ${activeClass}" data-hostel="${h.name}" data-hostel-id="${h.id}" data-active="${h.active ? 'true' : 'false'}">
-                                <span>${h.name}</span>
+                            <button type="button" class="p-2 rounded-xl text-xs font-bold transition-all relative flex flex-col items-center justify-center gap-1 hostel-pick-btn cursor-pointer ${activeClass}" data-hostel="${window.escapeClientHtml(h.name)}" data-hostel-id="${window.escapeClientHtml(h.id)}" data-active="${h.active ? 'true' : 'false'}">
+                                <span>${window.escapeClientHtml(h.name)}</span>
                                 <span class="${h.active ? 'bg-emerald text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'} text-[8px] px-1.5 py-0.2 rounded-full font-black">${h.active ? 'Live' : 'Soon'}</span>
                             </button>
                             `;
@@ -1111,12 +1125,12 @@ window.openAddressModal = function (isMandatorySetup = false, onComplete = null)
                 <!-- Inline Alert for Blocked Hostels -->
                 <div id="blocked-hostel-alert" class="hidden p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-600 dark:text-amber-400 text-xs font-medium flex items-center gap-1.5">
                     <span class="material-symbols-outlined text-sm">info</span>
-                    <span id="blocked-hostel-msg">This hostel is opening soon. Delivering to ${liveDisplayNames} right now.</span>
+                    <span id="blocked-hostel-msg">This hostel is opening soon. Delivering to ${window.escapeClientHtml(liveDisplayNames)} right now.</span>
                 </div>
 
                 <!-- Save / Verify Button -->
                 <button type="button" id="save-address-btn" class="clay-btn clay-btn-primary w-full py-3 rounded-2xl text-xs font-black shadow-md active:scale-95 transition-transform cursor-pointer">
-                    Confirm Address & Deliver to ${selectedHostel} (<span id="btn-block-label">${selectedBlock}</span>)
+                    Confirm Address & Deliver to ${window.escapeClientHtml(selectedHostel)} (<span id="btn-block-label">${window.escapeClientHtml(selectedBlock)}</span>)
                 </button>
             </div>
 
@@ -1972,7 +1986,7 @@ window.openProductModal = async function (productId) {
                 <!-- Modal Top -->
                 <div class="flex justify-between items-center pb-2.5 border-b border-[var(--glass-border)]">
                     <span class="clay-pill text-[11px] font-bold text-emerald-600 dark:text-emerald-400 px-3 py-0.5 border border-emerald-500/25">
-                        ${pCategory}
+                        ${window.escapeClientHtml(pCategory)}
                     </span>
                     <button type="button" class="clay-pill w-8 h-8 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 flex items-center justify-center transition-transform active:scale-95 cursor-pointer" onclick="document.getElementById('product-modal').remove()">
                         <span class="material-symbols-outlined text-base">close</span>
@@ -1981,7 +1995,7 @@ window.openProductModal = async function (productId) {
 
                 <!-- Product Image Frame -->
                 <div class="h-48 clay-card rounded-2xl overflow-hidden flex items-center justify-center p-3 relative border border-[var(--glass-border)]">
-                    <img class="max-h-full max-w-full object-contain" src="${pImg}" alt="${pName}" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'">
+                    <img class="max-h-full max-w-full object-contain" src="${window.safeClientImageUrl(pImg, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400')}" alt="${window.escapeClientHtml(pName)}" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400'">
                     ${pDiscount > 0 ? `
                     <div class="liquid-badge absolute top-3 left-3 text-[10px] font-black px-2.5 py-0.5 shadow-sm">
                         ${pDiscount}% OFF
@@ -2000,8 +2014,8 @@ window.openProductModal = async function (productId) {
 
                 <!-- Title & Price -->
                 <div class="space-y-1">
-                    <h2 class="text-base font-black text-slate-900 dark:text-white leading-snug tracking-tight">${pName}</h2>
-                    <p class="text-xs text-slate-500 dark:text-slate-400 font-semibold">${pSize}</p>
+                    <h2 class="text-base font-black text-slate-900 dark:text-white leading-snug tracking-tight">${window.escapeClientHtml(pName)}</h2>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 font-semibold">${window.escapeClientHtml(pSize)}</p>
                     <div class="flex items-baseline gap-2 pt-1">
                         <span class="text-2xl font-black text-slate-900 dark:text-white tracking-tight">₹${pPrice}</span>
                         ${pMrp > pPrice ? `<span class="text-xs text-slate-400 font-medium line-through">₹${pMrp}</span>` : ''}
@@ -2010,15 +2024,15 @@ window.openProductModal = async function (productId) {
 
                 <!-- Highlights & Description -->
                 <div class="space-y-2.5 border-t border-[var(--glass-border)] pt-3 text-xs">
-                    <p class="text-slate-600 dark:text-slate-300 leading-relaxed text-[11px] font-medium">${pDesc}</p>
+                    <p class="text-slate-600 dark:text-slate-300 leading-relaxed text-[11px] font-medium">${window.escapeClientHtml(pDesc)}</p>
                     <div class="grid grid-cols-2 gap-2.5 text-[11px]">
                         <div class="clay-card p-2.5 rounded-xl">
                             <span class="text-slate-400 block text-[10px] font-medium">Shelf Life</span>
-                            <span class="font-bold text-slate-800 dark:text-slate-200">${pShelfLife}</span>
+                            <span class="font-bold text-slate-800 dark:text-slate-200">${window.escapeClientHtml(pShelfLife)}</span>
                         </div>
                         <div class="clay-card p-2.5 rounded-xl">
                             <span class="text-slate-400 block text-[10px] font-medium">Campus Delivery</span>
-                            <span class="font-bold text-emerald-500">3 mins to ${window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus')}</span>
+                            <span class="font-bold text-emerald-500">3 mins to ${window.escapeClientHtml(window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus'))}</span>
                         </div>
                     </div>
                 </div>
@@ -2252,7 +2266,7 @@ window.updateFloatingCartBar = function () {
             const pName = p?.name || cartItem?.name || 'Item';
             thumbsHTML += `
                 <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-full border-2 border-white dark:border-slate-800 bg-white shadow-md overflow-hidden flex-shrink-0 flex items-center justify-center relative transition-transform" style="z-index: ${10 - index};">
-                    <img src="${imgUrl}" alt="${pName}" class="w-full h-full object-contain p-0.5" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120'">
+                    <img src="${window.safeClientImageUrl(imgUrl, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120')}" alt="${window.escapeClientHtml(pName)}" class="w-full h-full object-contain p-0.5" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120'">
                 </div>
             `;
         });
@@ -2590,7 +2604,7 @@ window.renderStoreClosedBannerOrOverlay = function () {
                 <div class="flex items-center gap-2">
                     <span class="w-2 h-2 rounded-full bg-[#ea4335] animate-ping"></span>
                     <span class="font-bold text-[#ea4335] uppercase text-[10px] tracking-wider">Store Closed:</span>
-                    <span class="font-medium truncate max-w-[200px] sm:max-w-md">${reopenHeadline}</span>
+                    <span class="font-medium truncate max-w-[200px] sm:max-w-md">${window.escapeClientHtml(reopenHeadline)}</span>
                 </div>
                 <div class="flex items-center gap-2">
                     <span class="material-symbols-outlined text-sm text-[#ea4335]">timer</span>
@@ -2625,12 +2639,12 @@ window.renderStoreClosedBannerOrOverlay = function () {
 
                         <!-- Reopen Headline -->
                         <h1 class="text-2xl sm:text-4xl font-black text-white tracking-tight leading-tight" id="client-closed-headline">
-                            ${reopenHeadline}
+                            ${window.escapeClientHtml(reopenHeadline)}
                         </h1>
 
                         <!-- Subtitle -->
                         <p class="text-xs sm:text-sm text-amber-200/90 font-bold uppercase tracking-wider" id="client-closed-subtitle">
-                            ${secondaryText || 'RESTOCKING MY LOVELY CUSTOMER'}
+                            ${window.escapeClientHtml(secondaryText || 'RESTOCKING MY LOVELY CUSTOMER')}
                         </p>
 
                         <!-- Live Ticking Countdown Capsule with Neon Amber Border -->
@@ -2862,7 +2876,7 @@ function updateBlockedUI(isBlocked, reason = 'Fake Orders') {
             <div class="flex items-center gap-2 max-w-5xl mx-auto w-full justify-between">
                 <div class="flex items-center gap-2">
                     <span class="material-symbols-outlined text-base animate-pulse">block</span>
-                    <span>Account Suspended: You are blocked due to ${(reason).toLowerCase()}.</span>
+                    <span>Account Suspended: You are blocked due to ${window.escapeClientHtml(String(reason || 'policy violation').toLowerCase())}.</span>
                 </div>
                 <a href="#/blocked" class="bg-white text-[#ba1a1a] px-3 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider hover:bg-white/90">Details</a>
             </div>
@@ -2894,7 +2908,7 @@ window.pages.blocked = async function () {
                 </span>
                 <h1 class="text-2xl font-black text-slate-900 dark:text-white tracking-tight mt-3">Account Blocked</h1>
                 <p class="text-sm font-bold text-rose-600 mt-1">
-                    "You are blocked due to ${(reason).toLowerCase()}."
+                    "You are blocked due to ${window.escapeClientHtml(String(reason || 'policy violation').toLowerCase())}."
                 </p>
             </div>
             <div class="clay-card p-4 rounded-2xl text-xs text-slate-700 dark:text-slate-300 leading-relaxed text-left space-y-2">

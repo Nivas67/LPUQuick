@@ -3,7 +3,7 @@ const router = express.Router();
 const { requireAdmin, requireRole } = require('../middleware/adminAuth');
 const broadcastService = require('../services/broadcastNotificationService');
 const pushService = require('../notifications/pushService');
-const { validateBase64Image, sanitizeFileName } = require('../services/securityService');
+const { validateBase64Image, sanitizeFileName, sanitizeSafeImageUrl, sanitizeSafeLinkUrl } = require('../services/securityService');
 
 // All endpoints in this router STRICTLY REQUIRE SUPER ADMIN (OWNER) ROLE
 router.use(requireAdmin);
@@ -58,6 +58,15 @@ router.post('/send', async (req, res) => {
             return res.status(400).json({ success: false, error: 'Notification message body is required.' });
         }
 
+        const cleanImageUrl = imageUrl && imageUrl.trim() ? sanitizeSafeImageUrl(imageUrl.trim()) : '';
+        if (imageUrl && imageUrl.trim() && !cleanImageUrl) {
+            return res.status(400).json({ success: false, error: 'Invalid imageUrl. Only https/http or uploaded image paths are allowed.' });
+        }
+        const cleanActionUrl = actionUrl && actionUrl.trim() ? sanitizeSafeLinkUrl(actionUrl.trim()) : '/#/';
+        if (actionUrl && actionUrl.trim() && !cleanActionUrl) {
+            return res.status(400).json({ success: false, error: 'Invalid actionUrl scheme.' });
+        }
+
         const adminName = req.admin?.name ? `${req.admin.name} (Super Admin)` : 'Super Admin';
 
         const campaign = await broadcastService.createCampaign({
@@ -66,9 +75,9 @@ router.post('/send', async (req, res) => {
             category: category || 'general',
             targetHostel: targetHostel || 'all',
             targetHostelName: targetHostelName || (targetHostel === 'all' ? 'All Hostels' : targetHostel),
-            imageUrl: imageUrl ? imageUrl.trim() : '',
+            imageUrl: cleanImageUrl,
             actionText: actionText ? actionText.trim() : '',
-            actionUrl: actionUrl ? actionUrl.trim() : '/#/',
+            actionUrl: cleanActionUrl,
             scheduledAt: null,
             createdBy: adminName
         });
@@ -80,7 +89,7 @@ router.post('/send', async (req, res) => {
         });
     } catch (err) {
         console.error('[Broadcast Send Error]:', err.message);
-        res.status(500).json({ success: false, error: err.message || 'Failed to dispatch broadcast notification.' });
+        res.status(500).json({ success: false, error: 'Failed to dispatch broadcast notification.' });
     }
 });
 
@@ -110,6 +119,15 @@ router.post('/schedule', async (req, res) => {
             return res.status(400).json({ success: false, error: 'A valid future date and time is required for scheduling.' });
         }
 
+        const cleanImageUrl = imageUrl && imageUrl.trim() ? sanitizeSafeImageUrl(imageUrl.trim()) : '';
+        if (imageUrl && imageUrl.trim() && !cleanImageUrl) {
+            return res.status(400).json({ success: false, error: 'Invalid imageUrl. Only https/http or uploaded image paths are allowed.' });
+        }
+        const cleanActionUrl = actionUrl && actionUrl.trim() ? sanitizeSafeLinkUrl(actionUrl.trim()) : '/#/';
+        if (actionUrl && actionUrl.trim() && !cleanActionUrl) {
+            return res.status(400).json({ success: false, error: 'Invalid actionUrl scheme.' });
+        }
+
         const adminName = req.admin?.name ? `${req.admin.name} (Super Admin)` : 'Super Admin';
 
         const campaign = await broadcastService.createCampaign({
@@ -118,9 +136,9 @@ router.post('/schedule', async (req, res) => {
             category: category || 'general',
             targetHostel: targetHostel || 'all',
             targetHostelName: targetHostelName || (targetHostel === 'all' ? 'All Hostels' : targetHostel),
-            imageUrl: imageUrl ? imageUrl.trim() : '',
+            imageUrl: cleanImageUrl,
             actionText: actionText ? actionText.trim() : '',
-            actionUrl: actionUrl ? actionUrl.trim() : '/#/',
+            actionUrl: cleanActionUrl,
             scheduledAt: scheduledAt,
             createdBy: adminName
         });
@@ -132,7 +150,7 @@ router.post('/schedule', async (req, res) => {
         });
     } catch (err) {
         console.error('[Broadcast Schedule Error]:', err.message);
-        res.status(500).json({ success: false, error: err.message || 'Failed to schedule broadcast notification.' });
+        res.status(500).json({ success: false, error: 'Failed to schedule broadcast notification.' });
     }
 });
 

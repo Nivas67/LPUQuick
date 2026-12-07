@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const partnerService = require('../services/partnerService');
-const { generatePartnerToken, requirePartnerAuth } = require('../middleware/partnerAuth');
+const { generatePartnerToken, revokePartnerToken, requirePartnerAuth } = require('../middleware/partnerAuth');
 const {
     verifyPassword,
     checkLoginRateLimitPersistent,
@@ -86,6 +86,17 @@ router.post('/login', async (req, res) => {
             code: 'SERVER_ERROR',
             error: 'Authentication service temporarily unavailable.'
         });
+    }
+});
+
+// Logout (revokes current partner JTI server-side)
+router.post('/logout', async (req, res) => {
+    try {
+        const rawTok = req.headers['authorization'] || req.headers['x-partner-token'] || '';
+        await revokePartnerToken(rawTok);
+        res.json({ success: true, message: 'Signed out successfully.' });
+    } catch (err) {
+        res.status(500).json({ success: false, error: 'Failed to sign out.' });
     }
 });
 

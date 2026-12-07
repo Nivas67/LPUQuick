@@ -60,40 +60,40 @@ window.pages.settings = async function () {
                 <div class="flex items-center gap-3.5">
                     ${userPicture ? `
                     <div class="relative">
-                        <img src="${userPicture}" alt="${userName}" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border-2 border-emerald-500 shadow-xl">
+                        <img src="${window.safeClientImageUrl(userPicture, '')}" alt="${window.escapeClientHtml(userName)}" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border-2 border-emerald-500 shadow-xl" onerror="this.style.display='none'">
                         <div class="absolute -bottom-1 -right-1 w-5 h-5 bg-emerald-500 rounded-full border-2 border-white dark:border-slate-900 flex items-center justify-center text-white">
                             <span class="material-symbols-outlined text-[10px]">check</span>
                         </div>
                     </div>
                     ` : `
                     <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-emerald-600 dark:bg-emerald-500/30 border border-emerald-500/40 text-white text-2xl font-black flex items-center justify-center shadow-xl">
-                        ${initial}
+                        ${window.escapeClientHtml(initial)}
                     </div>
                     `}
                     <div>
                         <div class="flex items-center gap-2">
-                            <h2 class="text-base sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">${userName}</h2>
+                            <h2 class="text-base sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">${window.escapeClientHtml(userName)}</h2>
                             ${isLoggedIn ? `
                             <span class="liquid-badge text-[10px] font-black text-emerald-800 dark:text-emerald-300 bg-emerald-100/90 dark:bg-emerald-950/60 px-2 py-0.5 border border-emerald-400/40">Verified</span>
                             ` : ''}
                         </div>
                         <p class="text-xs text-slate-600 dark:text-slate-300 font-semibold mt-0.5 flex items-center gap-1">
                             <span class="material-symbols-outlined text-sm text-emerald-600 dark:text-emerald-400">mail</span>
-                            <span>${userEmail}</span>
+                            <span>${window.escapeClientHtml(userEmail)}</span>
                         </p>
                     </div>
                 </div>
 
                 <div class="text-right">
                     <span class="text-[9px] uppercase tracking-widest text-emerald-700 dark:text-emerald-400 font-black block">Campus Pass</span>
-                    <span class="text-xs font-mono font-bold text-slate-800 dark:text-slate-200">LPU-${(window.currentAddress || 'CAMPUS').toUpperCase()}</span>
+                    <span class="text-xs font-mono font-bold text-slate-800 dark:text-slate-200">LPU-${window.escapeClientHtml((window.currentAddress || 'CAMPUS').toUpperCase())}</span>
                 </div>
             </div>
 
             <div class="pt-4 mt-4 border-t border-slate-200/90 dark:border-white/15 relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div class="flex items-center gap-2 text-xs text-slate-800 dark:text-slate-200 font-bold" id="profile-address-line">
                     <span class="material-symbols-outlined text-base text-emerald-600 dark:text-emerald-400">location_on</span>
-                    <span>${currentDetail}</span>
+                    <span>${window.escapeClientHtml(currentDetail)}</span>
                 </div>
                 <div class="text-[10px] text-emerald-800 dark:text-emerald-300 font-mono font-bold">
                     Corridor Dispatch · 3 Min Delivery
@@ -117,8 +117,8 @@ window.pages.settings = async function () {
                 <div class="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-2 group-hover:bg-blue-600 group-hover:text-white transition-all shadow-xs">
                     <span class="material-symbols-outlined text-2xl">location_on</span>
                 </div>
-                <span class="font-black text-xs text-slate-900 dark:text-white truncate max-w-[110px] tracking-tight" id="settings-hostel-name">${currentHostel} (${currentBlock})</span>
-                <span class="text-[10px] text-slate-500 dark:text-slate-400 font-semibold truncate max-w-[110px]" id="settings-room-label">Room ${currentRoom || 'Not set'}</span>
+                <span class="font-black text-xs text-slate-900 dark:text-white truncate max-w-[110px] tracking-tight" id="settings-hostel-name">${window.escapeClientHtml(currentHostel)} (${window.escapeClientHtml(currentBlock)})</span>
+                <span class="text-[10px] text-slate-500 dark:text-slate-400 font-semibold truncate max-w-[110px]" id="settings-room-label">Room ${window.escapeClientHtml(currentRoom || 'Not set')}</span>
             </button>
 
             <!-- 3. Coupons Modal -->

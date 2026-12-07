@@ -13,10 +13,10 @@ const SUBS_FILE = path.join(DATA_DIR, 'push_subscriptions.json');
 // Ensure directories exist safely without throwing on read-only serverless filesystems
 try {
     if (!fs.existsSync(CONFIG_DIR)) fs.mkdirSync(CONFIG_DIR, { recursive: true });
-} catch (e) {}
+} catch (e) { }
 try {
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-} catch (e) {}
+} catch (e) { }
 
 // Resolve VAPID credentials lazily from runtime environment (or local unversioned dev config)
 // Never ships hardcoded private keys in source control.
@@ -43,7 +43,7 @@ function resolveVapidConfig() {
                     };
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     return null;
@@ -79,18 +79,22 @@ try {
     subscriptions = [];
 }
 
+const subscriptionsHydrationPromise = hydrateSubscriptionsFromCloud().catch(() => { });
+
 function syncSubscriptionsToCloud() {
-    try {
-        const supabase = getSupabaseClient();
-        if (!supabase) return;
-        supabase.from('app_availability').upsert([{
-            id: 'push_subscriptions_registry',
-            is_locked: false,
-            lock_type: 'PUSH_SUBSCRIPTIONS',
-            message: JSON.stringify(subscriptions),
-            updated_at: new Date().toISOString()
-        }]).then(() => {}).catch(() => {});
-    } catch (e) {}
+    subscriptionsHydrationPromise.then(() => {
+        try {
+            const supabase = getSupabaseClient();
+            if (!supabase) return;
+            supabase.from('app_availability').upsert([{
+                id: 'push_subscriptions_registry',
+                is_locked: false,
+                lock_type: 'PUSH_SUBSCRIPTIONS',
+                message: JSON.stringify(subscriptions),
+                updated_at: new Date().toISOString()
+            }]).then(() => { }).catch(() => { });
+        } catch (e) { }
+    }).catch(() => { });
 }
 
 async function hydrateSubscriptionsFromCloud() {
@@ -105,14 +109,13 @@ async function hydrateSubscriptionsFromCloud() {
         if (!error && data && data.message) {
             const parsed = JSON.parse(data.message);
             if (Array.isArray(parsed)) {
-                const byEndpoint = new Map(subscriptions.map(s => [s.endpoint, s]));
-                parsed.forEach(s => { if (s && s.endpoint && !byEndpoint.has(s.endpoint)) byEndpoint.set(s.endpoint, s); });
+                const byEndpoint = new Map(parsed.filter(s => s && s.endpoint).map(s => [s.endpoint, s]));
+                subscriptions.forEach(s => { if (s && s.endpoint) byEndpoint.set(s.endpoint, s); });
                 subscriptions = Array.from(byEndpoint.values());
             }
         }
-    } catch (e) {}
+    } catch (e) { }
 }
-hydrateSubscriptionsFromCloud().catch(() => {});
 
 function persistSubscriptions() {
     syncSubscriptionsToCloud();
@@ -120,7 +123,7 @@ function persistSubscriptions() {
         try {
             const tmpFile = path.join(require('os').tmpdir(), 'push_subscriptions.json');
             fs.writeFileSync(tmpFile, JSON.stringify(subscriptions, null, 2));
-        } catch (tmpErr) {}
+        } catch (tmpErr) { }
         return;
     }
     try {
@@ -129,7 +132,7 @@ function persistSubscriptions() {
         try {
             const tmpFile = path.join(require('os').tmpdir(), 'push_subscriptions.json');
             fs.writeFileSync(tmpFile, JSON.stringify(subscriptions, null, 2));
-        } catch (tmpErr) {}
+        } catch (tmpErr) { }
     }
 }
 
@@ -150,6 +153,10 @@ function isValidPushEndpoint(endpoint) {
 }
 
 class PushNotificationService {
+    async ensureReady() {
+        await subscriptionsHydrationPromise;
+    }
+
     isValidEndpoint(endpoint) {
         return isValidPushEndpoint(endpoint);
     }
@@ -418,7 +425,7 @@ class PushNotificationService {
         return { delivered, total: targets.length };
     }
 
-    async notifyOrderClaimed(orderId, adminName, excludeAdminId = null) {
+    async notifyOrderClaimed(orderId, adminName, excludeAdminId = null, hostelId = null) {
         const orderShortId = (orderId || '').replace('order_', '').slice(0, 8).toUpperCase();
         const payload = {
             title: `✅ Order #${orderShortId} Accepted`,
@@ -433,7 +440,21 @@ class PushNotificationService {
             }
         };
 
-        const targets = subscriptions.filter(s => s.adminId !== excludeAdminId);
+        const normHostel = hostelId ? String(hostelId).toUpperCase().replace(/[^A-Z0-9]/g, '') : null;
+        const targets = subscriptions.filter(s => {
+            if (s.userType !== 'admin') return false;
+            if (s.adminId === excludeAdminId) return false;
+            if (s.is_owner || (Array.isArray(s.roles) && s.roles.includes('owner'))) return true;
+            const roles = Array.isArray(s.roles) ? s.roles : [];
+            const canViewOrders = roles.some(r => ['store_manager', 'delivery_person'].includes(r));
+            if (!canViewOrders) return false;
+            if (!normHostel) return false;
+            const myHostels = Array.isArray(s.assigned_hostels) && s.assigned_hostels.length > 0
+                ? s.assigned_hostels
+                : (s.hostelId ? [s.hostelId] : []);
+            const myHostelsNorm = myHostels.map(h => String(h).toUpperCase().replace(/[^A-Z0-9]/g, ''));
+            return myHostelsNorm.includes(normHostel) || myHostelsNorm.includes('ALL');
+        });
         let delivered = 0;
         await Promise.all(targets.map(async sub => {
             const ok = await this.sendPush(sub, payload);
@@ -474,7 +495,7 @@ class PushNotificationService {
         const orderShortId = (orderId || '').replace('order_', '').slice(0, 8).toUpperCase();
         const payload = {
             title: accepted ? `✅ Transfer Accepted!` : `❌ Transfer Declined`,
-            body: accepted 
+            body: accepted
                 ? `${resolvedByName} accepted Order #${orderShortId}. They are now delivering.`
                 : `${resolvedByName} declined the transfer for Order #${orderShortId}.`,
             icon: '/icon-192.png',

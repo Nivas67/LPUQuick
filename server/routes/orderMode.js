@@ -38,7 +38,7 @@ router.get('/status', async (req, res) => {
         console.error('[OrderMode Status Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to retrieve order mode status'
+            error: 'Failed to retrieve order mode status'
         });
     }
 });
@@ -47,7 +47,7 @@ router.get('/status', async (req, res) => {
  * 2. ADMIN ENDPOINT: Get full global & store-level settings
  * GET /api/order-mode/admin
  */
-router.get('/admin', requireAdmin, async (req, res) => {
+router.get('/admin', requireAdmin, requireRole('owner', 'store_manager'), async (req, res) => {
     try {
         const settings = await orderModeService.getSettings();
         res.json({
@@ -58,7 +58,7 @@ router.get('/admin', requireAdmin, async (req, res) => {
         console.error('[OrderMode Admin Get Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to retrieve settings'
+            error: 'Failed to retrieve settings'
         });
     }
 });
@@ -69,7 +69,7 @@ router.get('/admin', requireAdmin, async (req, res) => {
  */
 router.put('/admin/global', requireAdmin, requireOwner, async (req, res) => {
     try {
-        const updated = await orderModeService.updateGlobalSettings(req.adminUser || req.user, req.body);
+        const updated = await orderModeService.updateGlobalSettings(req.admin, req.body);
         res.json({
             success: true,
             message: 'Global order mode settings updated successfully',
@@ -79,7 +79,7 @@ router.put('/admin/global', requireAdmin, requireOwner, async (req, res) => {
         console.error('[OrderMode Global Update Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to update global settings'
+            error: 'Failed to update global settings'
         });
     }
 });
@@ -91,7 +91,7 @@ router.put('/admin/global', requireAdmin, requireOwner, async (req, res) => {
 router.put('/admin/store/:hostel_id', requireAdmin, requireOwner, async (req, res) => {
     try {
         const hostelId = req.params.hostel_id;
-        const updatedStore = await orderModeService.updateStoreSettings(req.adminUser || req.user, hostelId, req.body);
+        const updatedStore = await orderModeService.updateStoreSettings(req.admin, hostelId, req.body);
         res.json({
             success: true,
             message: `Settings for ${hostelId} updated successfully`,

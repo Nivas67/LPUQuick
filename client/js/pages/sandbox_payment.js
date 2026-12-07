@@ -264,14 +264,23 @@ window.pageInits.sandbox_payment = function () {
                         <span class="material-symbols-outlined text-sm">sync</span>
                         <span>Refresh Verification</span>
                     </button>
-                    ${order.payment_url && ['Pending', 'Under review'].includes(order.status) ? `
-                    <a href="${escapeSandboxHtml(order.payment_url)}" class="clay-card flex-1 py-3 px-4 rounded-xl text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5 hover:bg-emerald-500/10 transition-colors">
+                    ${(() => {
+                        let safePayHref = '';
+                        try {
+                            const u = new URL(order.payment_url || '', window.location.origin);
+                            if (u.origin === window.location.origin && u.pathname.startsWith('/sandbox/pay/')) {
+                                safePayHref = escapeSandboxHtml(u.toString());
+                            }
+                        } catch (e) {}
+                        return (safePayHref && ['Pending', 'Under review'].includes(order.status)) ? `
+                    <a href="${safePayHref}" class="clay-card flex-1 py-3 px-4 rounded-xl text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5 hover:bg-emerald-500/10 transition-colors">
                         <span class="material-symbols-outlined text-sm">open_in_new</span>
                         <span>Open Simulated Checkout</span>
                     </a>` : `
                     <a href="#/checkout" class="clay-card flex-1 py-3 px-4 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
                         <span>Back to Checkout</span>
-                    </a>`}
+                    </a>`;
+                    })()}
                 </div>
             </div>
         `;

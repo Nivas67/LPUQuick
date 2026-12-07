@@ -26,13 +26,15 @@ async function hydrateNotificationsFromCloud() {
             .maybeSingle();
         if (!error && data && data.message) {
             const parsed = JSON.parse(data.message);
-            if (Array.isArray(parsed) && parsed.length > 0 && memoryNotifs.length === 0) {
-                memoryNotifs = parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                const byId = new Map(parsed.filter(n => n && n.id).map(n => [n.id, n]));
+                memoryNotifs.forEach(n => { if (n && n.id) byId.set(n.id, n); });
+                memoryNotifs = Array.from(byId.values()).slice(0, 150);
             }
         }
     } catch (e) {}
 }
-hydrateNotificationsFromCloud().catch(() => {});
+const notifsHydrationPromise = hydrateNotificationsFromCloud().catch(() => {});
 
 function loadNotifications() {
     try {
@@ -54,18 +56,20 @@ function loadNotifications() {
 loadNotifications();
 
 function persistNotifications() {
-    try {
-        const supabase = getSupabaseClient();
-        if (supabase) {
-            supabase.from('app_availability').upsert([{
-                id: 'admin_notifications_registry',
-                is_locked: false,
-                lock_type: 'ADMIN_NOTIFICATIONS',
-                message: JSON.stringify(memoryNotifs.slice(0, 150)),
-                updated_at: new Date().toISOString()
-            }]).then(() => {}).catch(() => {});
-        }
-    } catch (e) {}
+    notifsHydrationPromise.then(() => {
+        try {
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                supabase.from('app_availability').upsert([{
+                    id: 'admin_notifications_registry',
+                    is_locked: false,
+                    lock_type: 'ADMIN_NOTIFICATIONS',
+                    message: JSON.stringify(memoryNotifs.slice(0, 150)),
+                    updated_at: new Date().toISOString()
+                }]).then(() => {}).catch(() => {});
+            }
+        } catch (e) {}
+    }).catch(() => {});
     if (process.env.VERCEL) return;
     try {
         fs.writeFileSync(NOTIFS_FILE, JSON.stringify(memoryNotifs.slice(0, 150), null, 2));

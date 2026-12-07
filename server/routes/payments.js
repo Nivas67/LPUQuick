@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const {
     createSandboxPaymentService,
     GatewayError,
@@ -12,6 +13,7 @@ const {
     issueOrderStatusToken,
     setSandboxSessionCookie
 } = require('../services/sandboxAuth');
+const { resolveRequestActor } = require('../services/customerAuth');
 
 function isAllowedRedirectHostname(rawHost) {
     const cleanHost = String(rawHost || '').split(',')[0].trim();
@@ -164,10 +166,12 @@ function createPaymentsRouter(serviceOverrides = null, routerOptions = {}) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         try {
             const requestedUserId = String(req.body.userId || req.body.user_id || '').trim();
+            const cleanIdem = String(req.body.idempotencyKey || req.body.checkoutAttemptId || req.headers['x-idempotency-key'] || '').trim();
             const { verifiedTokens } = extractCandidateTokens(req, authOverrides);
             const activeSession = verifiedTokens.find(t => t.typ === 'session');
+            const actor = await resolveRequestActor(req).catch(() => null);
 
-            // Prevent session spoofing across different users when a session token is already bound
+            // Prevent session spoofing across different users when a session token or customer auth is already bound
             if (activeSession && requestedUserId && activeSession.uid !== requestedUserId) {
                 return res.status(403).json({
                     success: false,
@@ -175,25 +179,65 @@ function createPaymentsRouter(serviceOverrides = null, routerOptions = {}) {
                     error: 'Authenticated sandbox session does not match requested userId.'
                 });
             }
+            if (!activeSession && actor?.isCustomer && actor.userId && requestedUserId && requestedUserId !== actor.userId) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'USER_SESSION_MISMATCH',
+                    error: 'Authenticated customer account does not match requested userId.'
+                });
+            }
+
+            let resolvedOwnerUserId = '';
+            if (activeSession?.uid) {
+                resolvedOwnerUserId = activeSession.uid;
+            } else if (actor?.isCustomer && actor.userId) {
+                resolvedOwnerUserId = actor.userId;
+            } else {
+                if (requestedUserId && requestedUserId.startsWith('sbx_phone_')) {
+                    return res.status(401).json({
+                        success: false,
+                        code: 'AUTH_REQUIRED',
+                        error: 'Authentication required to bind sandbox order to a phone identity.'
+                    });
+                }
+                if (actor?.guestId) {
+                    resolvedOwnerUserId = actor.guestId;
+                } else if (cleanIdem) {
+                    const idemScopeSecret = String(
+                        authOverrides?.sessionSecret ||
+                        process.env.SANDBOX_SESSION_SECRET ||
+                        process.env.CUSTOMER_SESSION_SECRET ||
+                        process.env.JWT_SECRET ||
+                        'lpuquick-sbx-idem'
+                    );
+                    const idemDigest = crypto.createHmac('sha256', idemScopeSecret)
+                        .update(`${requestedUserId}:${cleanIdem}`)
+                        .digest('hex')
+                        .slice(0, 16);
+                    resolvedOwnerUserId = `sbx_guest_idem_${idemDigest}`;
+                } else {
+                    resolvedOwnerUserId = `sbx_guest_${crypto.randomBytes(8).toString('hex')}`;
+                }
+            }
 
             const safeRedirect = resolveValidatedRedirectUrl(req);
 
             const payload = {
-                userId: activeSession ? activeSession.uid : (req.body.userId || req.body.user_id),
+                userId: resolvedOwnerUserId,
                 guestUserId: req.body.guestUserId || req.body.guest_id,
                 hostel_id: req.body.hostel_id || req.body.hostel,
                 order_mode: req.body.order_mode || req.body.orderMode || 'DELIVERY',
                 customerName: req.body.customerName || req.body.name,
                 customerEmail: req.body.customerEmail || req.body.email,
                 customerPhone: req.body.customerPhone || req.body.phone,
-                idempotencyKey: req.body.idempotencyKey || req.body.checkoutAttemptId || req.headers['x-idempotency-key'],
+                idempotencyKey: cleanIdem || undefined,
                 redirectUrl: safeRedirect,
                 items: Array.isArray(req.body.items) ? req.body.items : undefined
             };
 
             const result = await service.createSandboxCheckoutOrder(payload);
 
-            const ownerUserId = result.user_id || payload.userId || 'sandbox_guest';
+            const ownerUserId = result.user_id || resolvedOwnerUserId;
             const sessionToken = issueSandboxSessionToken(ownerUserId, authOverrides);
             const statusToken = issueOrderStatusToken(result.client_order_id, ownerUserId, authOverrides);
             setSandboxSessionCookie(res, req, sessionToken);

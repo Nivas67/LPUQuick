@@ -175,7 +175,7 @@ function assertAuthorizedUserListAccess(req, requestedUserId, overrides = {}) {
     }
 
     const cleanRequested = String(requestedUserId || '').trim();
-    const matchesUser = verifiedTokens.some(tok => tok.uid === cleanRequested);
+    const matchesUser = verifiedTokens.some(tok => tok.typ === 'session' && tok.uid === cleanRequested);
     if (!matchesUser) {
         throw new SandboxAuthError('Cannot access sandbox orders belonging to a different user.', {
             code: 'FORBIDDEN_USER_SCOPE',

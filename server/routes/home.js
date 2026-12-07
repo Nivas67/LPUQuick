@@ -64,7 +64,7 @@ async function getActiveBannersData(forceRefresh = false) {
                 settings: parsed.settings || { autoplay_delay: 4500, autoplay_enabled: true }
             };
         }
-    } catch (e) {}
+    } catch (e) { }
 
     return { posters: [], settings: { autoplay_delay: 4500, autoplay_enabled: true } };
 }
@@ -91,6 +91,7 @@ function getTimeSection(hour) {
 
 const { getSupabaseClient } = require('../supabase');
 const { resolveRequestActor, isOwnerMatch } = require('../services/customerAuth');
+const { verifyAdminToken } = require('../middleware/adminAuth');
 
 // GET /api/home (High-Concurrency Scaled for 6,000+ Users)
 router.get('/', async (req, res) => {
@@ -101,7 +102,11 @@ router.get('/', async (req, res) => {
         const hostelId = (supabaseDb.products && typeof supabaseDb.products._normalizeHostelCode === 'function')
             ? supabaseDb.products._normalizeHostelCode(rawHostel)
             : rawHostel;
-        const forceFresh = req.query.force === 'true';
+        const rawTok = req.cookies?.lpuquick_admin_token || req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        const isAdminCaller = Boolean(rawTok && verifyAdminToken(rawTok)?.sub);
+        const wantsFresh = req.query.force === 'true';
+        const forceFresh = isAdminCaller && wantsFresh;
+        const homeCacheTtlMs = forceFresh ? 0 : (wantsFresh ? 3000 : 15000);
 
         if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
             await supabaseDb.products.ensureFreshCache(forceFresh);
@@ -198,45 +203,45 @@ router.get('/', async (req, res) => {
                     tag: 'INSTANT_FREE'
                 }
             };
-        }, forceFresh ? 0 : 15000);
+    }, homeCacheTtlMs);
 
-        const [baseFeed, bannerData, userPersonalized] = await Promise.all([
-            baseFeedPromise,
-            bannerPromise,
-            personalizedPromise
-        ]);
+const [baseFeed, bannerData, userPersonalized] = await Promise.all([
+    baseFeedPromise,
+    bannerPromise,
+    personalizedPromise
+]);
 
-        if (baseFeed.dbUnavailable) {
-            cache.delete(homeCacheKey);
-        }
+if (baseFeed.dbUnavailable) {
+    cache.delete(homeCacheKey);
+}
 
-        // 2. Compute personalized buy again ONLY for verified matching actor
-        let buyAgain = baseFeed.default_buy_again;
-        let isPersonalizedBuyAgain = false;
-        if (userPersonalized && userPersonalized.items) {
-            buyAgain = userPersonalized.items;
-            isPersonalizedBuyAgain = true;
-        }
+// 2. Compute personalized buy again ONLY for verified matching actor
+let buyAgain = baseFeed.default_buy_again;
+let isPersonalizedBuyAgain = false;
+if (userPersonalized && userPersonalized.items) {
+    buyAgain = userPersonalized.items;
+    isPersonalizedBuyAgain = true;
+}
 
-        // 3. Fast shallow merge and send
-        // Do not serve stale product prices/stock from Edge CDN or browser HTTP cache
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
-        res.setHeader('Pragma', 'no-cache');
-        res.setHeader('Expires', '0');
+// 3. Fast shallow merge and send
+// Do not serve stale product prices/stock from Edge CDN or browser HTTP cache
+res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+res.setHeader('Pragma', 'no-cache');
+res.setHeader('Expires', '0');
 
-        const { dbUnavailable: _omitDbFlag, ...publicBaseFeed } = baseFeed;
-        res.json({
-            ...publicBaseFeed,
-            database_unavailable: Boolean(baseFeed.dbUnavailable),
-            buy_again: buyAgain,
-            is_personalized_buy_again: isPersonalizedBuyAgain,
-            banners: bannerData.posters,
-            banner_settings: bannerData.settings
-        });
+const { dbUnavailable: _omitDbFlag, ...publicBaseFeed } = baseFeed;
+res.json({
+    ...publicBaseFeed,
+    database_unavailable: Boolean(baseFeed.dbUnavailable),
+    buy_again: buyAgain,
+    is_personalized_buy_again: isPersonalizedBuyAgain,
+    banners: bannerData.posters,
+    banner_settings: bannerData.settings
+});
     } catch (err) {
-        console.error('[Home Feed Error]:', err.message);
-        res.status(500).json({ error: 'Failed to load home feed. Please try again.' });
-    }
+    console.error('[Home Feed Error]:', err.message);
+    res.status(500).json({ error: 'Failed to load home feed. Please try again.' });
+}
 });
 
 /**
@@ -275,7 +280,7 @@ async function getUserPersonalizedBuyAgain(userId) {
                     }
                 }
             }
-        } catch (userErr) {}
+        } catch (userErr) { }
         return { items: null, isPersonalized: false };
     }, 300000);
 }

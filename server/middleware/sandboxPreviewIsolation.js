@@ -83,6 +83,14 @@ function getEffectiveSandboxUserId(req) {
     ).trim();
 }
 
+function safeDecodeURIComponent(value) {
+    try {
+        return decodeURIComponent(String(value || ''));
+    } catch (e) {
+        return null;
+    }
+}
+
 function formatCatalogProduct(item, hostelId = 'BH-13') {
     return {
         ...item,
@@ -100,11 +108,12 @@ function handleSandboxError(res, err) {
             error: err.message
         });
     }
+    console.error('[Sandbox Isolation Error]:', err?.message || err);
     return res.status(503).json({
         success: false,
         sandbox: true,
         code: 'SANDBOX_ISOLATION_ERROR',
-        error: err && err.message ? err.message : 'Sandbox database unavailable.'
+        error: 'Sandbox database temporarily unavailable.'
     });
 }
 
@@ -264,7 +273,8 @@ function createSandboxPreviewIsolationMiddleware(options = {}) {
             }
 
             if (p.startsWith('/api/categories/') && method === 'GET') {
-                const catName = decodeURIComponent(rawPath.slice('/api/categories/'.length));
+                const catName = safeDecodeURIComponent(rawPath.slice('/api/categories/'.length));
+                if (catName === null) return res.status(400).json({ success: false, sandbox: true, error: 'Malformed category parameter.' });
                 const hostelId = normalizeHostelParam(req.query.hostel_id || req.query.hostel);
                 const rows = await store.listCatalogItems({ category: catName });
                 return res.json({ success: true, sandbox: true, products: rows.map(r => formatCatalogProduct(r, hostelId)) });
@@ -277,7 +287,8 @@ function createSandboxPreviewIsolationMiddleware(options = {}) {
             }
 
             if (p.startsWith('/api/products/') && method === 'GET') {
-                const pid = decodeURIComponent(rawPath.slice('/api/products/'.length));
+                const pid = safeDecodeURIComponent(rawPath.slice('/api/products/'.length));
+                if (pid === null) return res.status(400).json({ success: false, sandbox: true, error: 'Malformed product id.' });
                 const hostelId = normalizeHostelParam(req.query.hostel_id || req.query.hostel);
                 const rows = await store.getCatalogItemsByIds([pid]);
                 if (!rows.length) {
@@ -299,20 +310,51 @@ function createSandboxPreviewIsolationMiddleware(options = {}) {
             if (p === '/api/cart' || p.startsWith('/api/cart/')) {
                 res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, private');
                 const hostelId = normalizeHostelParam(req.query.hostel_id || req.body?.hostel_id || req.headers['x-hostel-id']);
+                const { resolveRequestActor } = require('../services/customerAuth');
+                const { issueSandboxSessionToken, setSandboxSessionCookie, extractCandidateTokens } = require('../services/sandboxAuth');
+                const actor = await resolveRequestActor(req).catch(() => null);
+                const sbxSession = extractCandidateTokens(req).verifiedTokens.find(t => t.typ === 'session');
+                const resolveVerifiedSandboxUid = (candidateUid) => {
+                    const cleanUid = String(candidateUid || '').trim();
+                    if (sbxSession?.uid) {
+                        if (cleanUid && cleanUid !== sbxSession.uid) return { denied: true };
+                        return { uid: sbxSession.uid };
+                    }
+                    if (actor?.isCustomer && actor.userId) {
+                        if (cleanUid && cleanUid !== actor.userId) return { denied: true };
+                        return { uid: actor.userId };
+                    }
+                    if (actor?.guestId) {
+                        if (cleanUid && cleanUid !== actor.guestId) return { denied: true };
+                        return { uid: actor.guestId };
+                    }
+                    if (cleanUid) {
+                        return { denied: true, uid: '' };
+                    }
+                    const crypto = require('crypto');
+                    const generatedUid = `sbx_guest_${crypto.randomBytes(8).toString('hex')}`;
+                    const sbxToken = issueSandboxSessionToken(generatedUid);
+                    if (sbxToken) setSandboxSessionCookie(res, req, sbxToken);
+                    return { uid: generatedUid };
+                };
 
                 if (p === '/api/cart/check-conflict' && method === 'POST') {
                     return res.json({ conflict: false, sandbox: true });
                 }
 
                 if (p === '/api/cart/merge' && method === 'POST') {
-                    const targetUserId = req.body?.targetUserId;
-                    const items = targetUserId ? await store.getCartItems(targetUserId, hostelId) : [];
+                    const resolved = resolveVerifiedSandboxUid(req.body?.targetUserId);
+                    if (resolved.denied) return res.status(403).json({ success: false, sandbox: true, error: 'Forbidden sandbox cart access.' });
+                    const items = resolved.uid ? await store.getCartItems(resolved.uid, hostelId) : [];
                     const pricing = computeSandboxCartPricing(items);
                     return res.json({ items, item_count: pricing.item_count, total_items: pricing.total_items, pricing, sandbox: true });
                 }
 
                 if ((p === '/api/cart/set-quantity' || p === '/api/cart') && method === 'POST') {
-                    const uid = getEffectiveSandboxUserId(req);
+                    const resolved = resolveVerifiedSandboxUid(getEffectiveSandboxUserId(req));
+                    if (resolved.denied) return res.status(403).json({ success: false, sandbox: true, error: 'Forbidden sandbox cart access.' });
+                    const uid = resolved.uid;
+                    if (!uid) return res.status(400).json({ success: false, sandbox: true, error: 'Valid sandbox user session is required.' });
                     const pid = req.body?.productId || req.body?.product_id;
                     const qty = req.body?.quantity !== undefined ? Number(req.body.quantity) : 1;
                     const items = await store.setCartItemQuantity(uid, pid, qty, hostelId);
@@ -321,15 +363,21 @@ function createSandboxPreviewIsolationMiddleware(options = {}) {
                 }
 
                 if (p.startsWith('/api/cart/user/') && method === 'DELETE') {
-                    const uid = decodeURIComponent(rawPath.slice('/api/cart/user/'.length));
-                    await store.clearCart(uid);
+                    const rawUid = safeDecodeURIComponent(rawPath.slice('/api/cart/user/'.length));
+                    if (rawUid === null) return res.status(400).json({ success: false, sandbox: true, error: 'Malformed userId.' });
+                    const resolved = resolveVerifiedSandboxUid(rawUid);
+                    if (resolved.denied || !resolved.uid) return res.status(403).json({ success: false, sandbox: true, error: 'Forbidden sandbox cart access.' });
+                    await store.clearCart(resolved.uid);
                     const pricing = computeSandboxCartPricing([]);
                     return res.json({ success: true, items: [], item_count: 0, total_items: 0, pricing, sandbox: true });
                 }
 
                 if (method === 'PUT' && p.startsWith('/api/cart/')) {
-                    const cartId = decodeURIComponent(rawPath.slice('/api/cart/'.length));
-                    const uid = getEffectiveSandboxUserId(req);
+                    const cartId = safeDecodeURIComponent(rawPath.slice('/api/cart/'.length));
+                    if (cartId === null) return res.status(400).json({ success: false, sandbox: true, error: 'Malformed cart id.' });
+                    const resolved = resolveVerifiedSandboxUid(getEffectiveSandboxUserId(req));
+                    if (resolved.denied || !resolved.uid) return res.status(403).json({ success: false, sandbox: true, error: 'Forbidden sandbox cart access.' });
+                    const uid = resolved.uid;
                     const curItems = await store.getCartItems(uid, hostelId);
                     const target = curItems.find(it => it.cart_id === cartId || it.product_id === cartId);
                     if (!target) {
@@ -342,8 +390,11 @@ function createSandboxPreviewIsolationMiddleware(options = {}) {
                 }
 
                 if (method === 'DELETE' && p.startsWith('/api/cart/')) {
-                    const cartId = decodeURIComponent(rawPath.slice('/api/cart/'.length));
-                    const uid = getEffectiveSandboxUserId(req);
+                    const cartId = safeDecodeURIComponent(rawPath.slice('/api/cart/'.length));
+                    if (cartId === null) return res.status(400).json({ success: false, sandbox: true, error: 'Malformed cart id.' });
+                    const resolved = resolveVerifiedSandboxUid(getEffectiveSandboxUserId(req));
+                    if (resolved.denied || !resolved.uid) return res.status(403).json({ success: false, sandbox: true, error: 'Forbidden sandbox cart access.' });
+                    const uid = resolved.uid;
                     const curItems = await store.getCartItems(uid, hostelId);
                     const target = curItems.find(it => it.cart_id === cartId || it.product_id === cartId);
                     const items = target ? await store.setCartItemQuantity(uid, target.product_id, 0, hostelId) : curItems;
@@ -353,8 +404,11 @@ function createSandboxPreviewIsolationMiddleware(options = {}) {
 
                 if (method === 'GET') {
                     const parts = rawPath.split('/').filter(Boolean);
-                    const uid = parts.length >= 3 ? decodeURIComponent(parts[2]) : getEffectiveSandboxUserId(req);
-                    const items = uid ? await store.getCartItems(uid, hostelId) : [];
+                    const rawPartUid = parts.length >= 3 ? safeDecodeURIComponent(parts[2]) : getEffectiveSandboxUserId(req);
+                    if (rawPartUid === null) return res.status(400).json({ success: false, sandbox: true, error: 'Malformed userId.' });
+                    const resolved = resolveVerifiedSandboxUid(rawPartUid);
+                    if (resolved.denied) return res.status(403).json({ success: false, sandbox: true, error: 'Forbidden sandbox cart access.' });
+                    const items = resolved.uid ? await store.getCartItems(resolved.uid, hostelId) : [];
                     const pricing = computeSandboxCartPricing(items);
                     return res.json({ items, item_count: pricing.item_count, total_items: pricing.total_items, pricing, sandbox: true });
                 }
@@ -365,9 +419,11 @@ function createSandboxPreviewIsolationMiddleware(options = {}) {
 
         // Safe isolated stubs for customer SPA background checks (never touches real users or real orders)
         if (p.startsWith('/api/auth/check-status/') && method === 'GET') {
+            const uid = safeDecodeURIComponent(rawPath.slice('/api/auth/check-status/'.length));
+            if (uid === null) return res.status(400).json({ success: false, sandbox: true, error: 'Malformed userId.' });
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, private');
             return res.json({
-                userId: decodeURIComponent(rawPath.slice('/api/auth/check-status/'.length)),
+                userId: uid,
                 isBlocked: false,
                 account_status: 'ACTIVE',
                 sandbox: true

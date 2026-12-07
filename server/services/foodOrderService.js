@@ -88,7 +88,7 @@ const _orderMutexChains = new Map();
 function withOrderFoodLock(orderId, fn) {
     const lockKey = canonicalOrderKey(orderId) || String(orderId || 'default');
     const prev = _orderMutexChains.get(lockKey) || Promise.resolve();
-    const run = prev.catch(() => {}).then(() => fn());
+    const run = prev.catch(() => { }).then(() => fn());
     const cleanup = run.then(
         () => {
             if (_orderMutexChains.get(lockKey) === cleanup) _orderMutexChains.delete(lockKey);
@@ -263,7 +263,7 @@ async function syncFoodConfigFromCloud(force = false) {
                         try {
                             if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
                             fs.writeFileSync(CONFIG_FILE, JSON.stringify(_cachedConfig, null, 2), 'utf8');
-                        } catch (e) {}
+                        } catch (e) { }
                     }
                     return _cachedConfig;
                 }
@@ -346,7 +346,7 @@ function loadCookAvailabilityDiskOnly() {
                     return _cachedCookAvailability;
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
     }
     _cachedCookAvailability = {};
     return _cachedCookAvailability;
@@ -424,7 +424,7 @@ async function setCookAvailability(cookId, availability, options = {}) {
     // Sync underlying riderAvailability cleanly (Busy remains Active on shift; Offline turns shift off)
     try {
         setRiderStatus(cookId, normAvail === 'Offline' ? 'Offline' : 'Active');
-    } catch (e) {}
+    } catch (e) { }
 
     try {
         if (!process.env.VERCEL) {
@@ -433,7 +433,7 @@ async function setCookAvailability(cookId, availability, options = {}) {
         } else {
             fs.writeFileSync(TMP_COOK_AVAIL_FILE, JSON.stringify(reg, null, 2), 'utf8');
         }
-    } catch (e) {}
+    } catch (e) { }
 
     try {
         const supabase = getSupabaseClient();
@@ -458,7 +458,7 @@ async function setCookAvailability(cookId, availability, options = {}) {
             updated_by: updatedBy,
             updated_at: nowIso
         });
-    } catch (e) {}
+    } catch (e) { }
 
     return { cookId, ...reg[cookId] };
 }
@@ -550,11 +550,11 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
         try {
             if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
             fs.writeFileSync(META_FILE, JSON.stringify(localMetaSnapshot, null, 2), 'utf8');
-        } catch (e) {}
+        } catch (e) { }
     } else {
         try {
             fs.writeFileSync(TMP_META_FILE, JSON.stringify(localMetaSnapshot, null, 2), 'utf8');
-        } catch (e) {}
+        } catch (e) { }
     }
 
     _activeMetaWrites++;
@@ -574,7 +574,7 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
 
                 let merged = {};
                 if (row && row.message) {
-                    try { merged = JSON.parse(row.message) || {}; } catch (e) {}
+                    try { merged = JSON.parse(row.message) || {}; } catch (e) { }
                 }
 
                 if (Array.isArray(touchedOrderKeys) && touchedOrderKeys.length > 0) {
@@ -640,9 +640,9 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
     }
 }
 
-syncFoodConfigFromCloud().catch(() => {});
-syncCookAvailabilityFromCloud().catch(() => {});
-syncFoodMetaFromCloud().catch(() => {});
+syncFoodConfigFromCloud().catch(() => { });
+syncCookAvailabilityFromCloud().catch(() => { });
+syncFoodMetaFromCloud().catch(() => { });
 
 // ============================================================
 // PRODUCT & ORDER FOOD CLASSIFICATION
@@ -690,7 +690,7 @@ function isFoodProduct(item) {
 function parseStaffRolesAndHostels(staff) {
     let rawDob = {};
     if (staff?.dob && typeof staff.dob === 'string' && staff.dob.trim().startsWith('{')) {
-        try { rawDob = JSON.parse(staff.dob); } catch (e) {}
+        try { rawDob = JSON.parse(staff.dob); } catch (e) { }
     }
 
     const roles = Array.from(new Set([
@@ -1003,7 +1003,7 @@ async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructio
                         customer_name: `${record.customer_name} (No Cook Available)`
                     }, record.food_items);
                 }
-            } catch (notifErr) {}
+            } catch (notifErr) { }
             try {
                 broadcast('FOOD_PENDING_ASSIGNMENT', {
                     orderId,
@@ -1011,7 +1011,7 @@ async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructio
                     message: `No eligible cook available for ${hostelId}. Order #${orderId} is Pending Assignment.`,
                     order: record
                 });
-            } catch (e) {}
+            } catch (e) { }
         }
 
         try {
@@ -1019,7 +1019,7 @@ async function handleNewFoodOrder({ orderId, orderPayload, foodItems, instructio
                 order: record,
                 target_cook_id: assignedCook ? assignedCook.id : null
             });
-        } catch (e) {}
+        } catch (e) { }
 
         return record;
     });
@@ -1159,7 +1159,7 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
         let dbOrder = null;
         try {
             dbOrder = await supabaseDb.orders.getOrderById(key);
-        } catch (e) {}
+        } catch (e) { }
 
         const currentStatus = normalizeFoodStatus(
             dbOrder?.food_status || record.food_status || record.status || (dbOrder ? normalizeFoodStatus(dbOrder.status) : 'New Order')
@@ -1195,10 +1195,16 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
             !isCookActorOnly &&
             options.fromMainOrderDrawer
         );
+        if (isCookActorOnly && targetStatus === 'Cancelled') {
+            const cookCancelErr = new Error('Forbidden: Cooks cannot cancel orders or issue refunds; use Reject instead.');
+            cookCancelErr.status = 403;
+            cookCancelErr.code = 'FORBIDDEN';
+            throw cookCancelErr;
+        }
         if (!isMainDrawerDirectBypass && !allowedNext.includes(targetStatus)) {
             const invErr = new Error(
                 (currentStatus === 'Pending Cook Acceptance' || currentStatus === 'Assigned to Cook' || currentStatus === 'New Order' || currentStatus === 'Pending Assignment') &&
-                ['Preparing', 'Cooking', 'Ready for Delivery', 'Ready for Pickup'].includes(targetStatus)
+                    ['Preparing', 'Cooking', 'Ready for Delivery', 'Ready for Pickup'].includes(targetStatus)
                     ? `Cook must accept order #${key} before starting preparation (current status: "${currentStatus}").`
                     : `Invalid status transition from "${currentStatus}" to "${targetStatus}". Allowed next states: ${allowedNext.join(', ') || 'None'}.`
             );
@@ -1277,7 +1283,7 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
                         customer_name: `${record.customer_name} (Rejected by ${rejectingCookName})`
                     }, record.food_items);
                 }
-            } catch (notifErr) {}
+            } catch (notifErr) { }
 
             try {
                 broadcastFoodOrderRejected({
@@ -1309,7 +1315,7 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
                     cook_rejection_reason: rejectReason,
                     prep_time_minutes: record.prep_time_minutes
                 });
-            } catch (e) {}
+            } catch (e) { }
 
             return record;
         }
@@ -1338,8 +1344,10 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
             record.completed_at = nowIso;
         } else if (targetStatus === 'Cancelled') {
             record.cancelled_at = nowIso;
-            if (options.refund_amount !== undefined && !isNaN(Number(options.refund_amount))) {
-                record.refund_amount = Math.max(0, Number(options.refund_amount));
+            if (!isCookActorOnly && options.refund_amount !== undefined && !isNaN(Number(options.refund_amount))) {
+                const maxRefundCap = Math.max(0, Number(dbOrder?.total ?? record.total_order_amount ?? 0));
+                const parsedRefund = Math.max(0, Number(options.refund_amount));
+                record.refund_amount = maxRefundCap > 0 ? Math.min(parsedRefund, maxRefundCap) : parsedRefund;
             }
         }
 
@@ -1408,7 +1416,7 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
                 cook_name: record.cook_name,
                 prep_time_minutes: record.prep_time_minutes
             });
-        } catch (e) {}
+        } catch (e) { }
 
         return record;
     });
@@ -1536,7 +1544,7 @@ async function reassignFoodOrder(orderId, targetCookId, reason = '', actor = nul
                 order: record,
                 target_cook_id: targetCook.id
             });
-        } catch (e) {}
+        } catch (e) { }
 
         return record;
     });
@@ -1956,7 +1964,7 @@ async function removeFoodOrderRecord(orderId) {
         }
         await saveFoodMeta(foodMeta, touchedKeys);
         if (oldCookId) {
-            await recalculateCookAutoAvailability(oldCookId, foodMeta).catch(() => {});
+            await recalculateCookAutoAvailability(oldCookId, foodMeta).catch(() => { });
         }
         cache.invalidateOrders();
         return true;

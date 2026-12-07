@@ -1,11 +1,16 @@
 // Comprehensive Automated Acceptance Test Suite for Owner-Only Offers & Charges
+process.env.ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || 'test_acceptance_admin_secret_32chars';
+process.env.CUSTOMER_SESSION_SECRET = process.env.CUSTOMER_SESSION_SECRET || 'test_acceptance_cust_secret_32chars';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test_acceptance_jwt_secret_32chars';
 const assert = require('assert');
 const express = require('express');
 const adminAuth = require('../middleware/adminAuth');
+const { issueCustomerSessionToken } = require('../services/customerAuth');
 const adminRoutes = require('../routes/admin');
 const checkoutRoutes = require('../routes/checkout');
 const cartRoutes = require('../routes/cart');
 const checkoutSettingsService = require('../services/checkoutSettingsService');
+const orderModeService = require('../services/orderModeService');
 const supabaseDb = require('../db/supabaseDb');
 
 const app = express();
@@ -21,6 +26,73 @@ async function runAcceptanceTests() {
 
     const originalGetStatus = supabaseDb.availability.getStatus;
     supabaseDb.availability.getStatus = async () => ({ is_locked: false });
+    const originalGetStoreSettings = orderModeService.getStoreSettings;
+    orderModeService.getStoreSettings = async (hostelId) => ({
+        ...(await originalGetStoreSettings(hostelId)),
+        delivery_enabled: true,
+        takeaway_enabled: true
+    });
+    const originalGetProductsByIds = supabaseDb.products.getByIds;
+    supabaseDb.products.getByIds = async (ids) => {
+        if (Array.isArray(ids) && ids.includes('prod_in_stock_test')) {
+            return [{ id: 'prod_in_stock_test', name: 'Test Product', price: 250, category: 'Snacks', in_stock: true, deleted: false }];
+        }
+        return originalGetProductsByIds.call(supabaseDb.products, ids);
+    };
+    const originalGetHostelInventory = supabaseDb.inventory.getHostelInventory;
+    supabaseDb.inventory.getHostelInventory = async (hostelId) => {
+        if (hostelId === 'BH-13') {
+            return { prod_in_stock_test: { in_stock: true, stock_left: 50, deleted: false } };
+        }
+        return originalGetHostelInventory.call(supabaseDb.inventory, hostelId);
+    };
+    const originalGetHostelById = supabaseDb.hostels.getById;
+    supabaseDb.hostels.getById = async (hostelId) => {
+        if (hostelId === 'BH-13') {
+            return { id: 'BH-13', name: 'Boys Hostel 13', status: 'ACTIVE' };
+        }
+        return originalGetHostelById.call(supabaseDb.hostels, hostelId);
+    };
+    const originalGetById = supabaseDb.users.getById;
+    supabaseDb.users.getById = async (id) => {
+        if (id === 'user_admin_bh13') {
+            return {
+                id: 'user_admin_bh13',
+                name: 'Nivas Naidu',
+                email: 'nivasnaiduad@lpu-quick.com',
+                phone: '07671836211',
+                role: 'admin',
+                is_owner: true,
+                roles: ['owner', 'store_manager'],
+                account_status: 'ACTIVE'
+            };
+        }
+        if (id === 'user_2dae5b56') {
+            return {
+                id: 'user_2dae5b56',
+                name: 'Test Store Manager',
+                email: 'mgr.bh13.test@lpu.in',
+                phone: '9000000002',
+                role: 'admin',
+                is_owner: false,
+                roles: ['store_manager'],
+                assigned_hostel_id: 'BH-13',
+                assigned_hostels: ['BH-13'],
+                account_status: 'ACTIVE'
+            };
+        }
+        if (id === 'cust_offers_test') {
+            return {
+                id: 'cust_offers_test',
+                name: 'Test Student',
+                email: 'student.offers@lpu.in',
+                phone: '9876543210',
+                role: 'student',
+                account_status: 'ACTIVE'
+            };
+        }
+        return originalGetById.call(supabaseDb.users, id);
+    };
 
     const savedOrders = new Map();
     const originalCreateOrder = supabaseDb.orders.createOrder;
@@ -223,10 +295,16 @@ async function runAcceptanceTests() {
         // TEST 10: Customer places order -> order stores exact snapshot
         // ----------------------------------------------------
         console.log('\n--- TEST 10: Customer places order ---');
+        const customerToken = issueCustomerSessionToken({
+            id: 'cust_offers_test',
+            role: 'student',
+            email: 'student.offers@lpu.in',
+            phone: '9876543210'
+        });
         const testOrderId = `test_order_${Date.now()}`;
         const testOrderPayload = {
             orderId: testOrderId,
-            userId: 'user_admin_bh13',
+            userId: 'cust_offers_test',
             customerName: 'Test Student',
             customerPhone: '9876543210',
             deliveryAddress: '[BH-13] Boys Hostel 13, Room 101',
@@ -236,9 +314,10 @@ async function runAcceptanceTests() {
 
         const placeRes = await req('/api/checkout/place', {
             method: 'POST',
+            headers: { 'x-customer-token': customerToken },
             body: testOrderPayload
         });
-        assert.strictEqual(placeRes.status, 200, 'Order placement must succeed');
+        assert.strictEqual(placeRes.status, 200, 'Order placement must succeed: ' + JSON.stringify(placeRes.data));
         assert.strictEqual(placeRes.data.success, true);
         assert.strictEqual(placeRes.data.pricing.platform_fee, 5, 'Stored platform fee must be 5');
         assert.strictEqual(placeRes.data.pricing.delivery_fee, 0, 'Stored delivery fee must be 0 (Free)');
@@ -290,6 +369,11 @@ async function runAcceptanceTests() {
         console.log('======================================================\n');
     } finally {
         supabaseDb.availability.getStatus = originalGetStatus;
+        orderModeService.getStoreSettings = originalGetStoreSettings;
+        supabaseDb.products.getByIds = originalGetProductsByIds;
+        supabaseDb.inventory.getHostelInventory = originalGetHostelInventory;
+        supabaseDb.hostels.getById = originalGetHostelById;
+        supabaseDb.users.getById = originalGetById;
         supabaseDb.orders.createOrder = originalCreateOrder;
         supabaseDb.orders.getOrderById = originalGetOrderById;
         server.close();

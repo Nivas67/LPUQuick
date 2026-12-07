@@ -76,8 +76,9 @@ class PartnerService {
         }
     }
 
-    async init() {
-        if (this._initialized) return;
+    async init(force = false, ttlMs = 15000) {
+        const now = Date.now();
+        if (!force && this._initialized && (now - (this._lastInitAt || 0) < ttlMs)) return;
         this._loadFromDisk();
 
         const supabase = getSupabaseClient();
@@ -154,6 +155,7 @@ class PartnerService {
         }
 
         this._initialized = true;
+        this._lastInitAt = Date.now();
     }
 
     async _syncToSupabase(key, payload) {
@@ -329,7 +331,13 @@ class PartnerService {
 
         if (updateData.name !== undefined) existing.name = String(updateData.name).trim();
         if (updateData.phone !== undefined) existing.phone = String(updateData.phone).trim();
-        if (updateData.status !== undefined) existing.status = updateData.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
+        if (updateData.status !== undefined) {
+            const nextStatus = updateData.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
+            if (nextStatus !== 'ACTIVE') {
+                existing.token_revoked_before_ms = Date.now();
+            }
+            existing.status = nextStatus;
+        }
         if (updateData.partnership_start_date !== undefined) existing.partnership_start_date = updateData.partnership_start_date;
 
         if (updateData.profit_sharing_percentage !== undefined) {
@@ -396,6 +404,7 @@ class PartnerService {
 
         const passwordHash = await hashPassword(newPassword);
         this._partners[index].password_hash = passwordHash;
+        this._partners[index].token_revoked_before_ms = Date.now();
         this._partners[index].updated_at = new Date().toISOString();
 
         this._saveToDisk();

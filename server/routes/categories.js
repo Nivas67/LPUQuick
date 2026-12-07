@@ -3,6 +3,8 @@ const router = express.Router();
 const supabaseDb = require('../db/supabaseDb');
 const cache = require('../cache');
 
+const { verifyAdminToken } = require('../middleware/adminAuth');
+
 // GET /api/categories
 router.get('/', async (req, res) => {
     try {
@@ -10,7 +12,11 @@ router.get('/', async (req, res) => {
         const hostelId = (rawHostel && rawHostel !== 'all' && rawHostel !== 'ALL')
             ? (supabaseDb.products?._normalizeHostelCode?.(rawHostel) || rawHostel)
             : null;
-        const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
+        const rawTok = req.cookies?.lpuquick_admin_token || req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        const isAdminCaller = Boolean(rawTok && verifyAdminToken(rawTok)?.sub);
+        const wantsFresh = req.query.force === 'true' || Boolean(req.query._t);
+        const forceFresh = isAdminCaller && wantsFresh;
+        const cacheTtlMs = forceFresh ? 0 : (wantsFresh ? 3000 : 15000);
 
         if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
             await supabaseDb.products.ensureFreshCache(forceFresh);
@@ -58,14 +64,14 @@ router.get('/', async (req, res) => {
             }));
 
             return { categories: result };
-        }, forceFresh ? 0 : 15000);
+    }, cacheTtlMs);
 
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
-        res.json(payload);
+res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+res.json(payload);
     } catch (err) {
-        console.error('[Categories Fetch Error]:', err.message);
-        res.status(500).json({ error: 'Failed to load categories. Please try again.' });
-    }
+    console.error('[Categories Fetch Error]:', err.message);
+    res.status(500).json({ error: 'Failed to load categories. Please try again.' });
+}
 });
 
 // GET /api/categories/:name
@@ -76,7 +82,11 @@ router.get('/:name', async (req, res) => {
     const hostelId = (rawHostel && rawHostel !== 'all' && rawHostel !== 'ALL')
         ? (supabaseDb.products?._normalizeHostelCode?.(rawHostel) || rawHostel)
         : null;
-    const forceFresh = req.query.force === 'true' || Boolean(req.query._t);
+    const rawTok = req.cookies?.lpuquick_admin_token || req.headers['authorization'] || req.headers['x-admin-token'] || '';
+    const isAdminCaller = Boolean(rawTok && verifyAdminToken(rawTok)?.sub);
+    const wantsFresh = req.query.force === 'true' || Boolean(req.query._t);
+    const forceFresh = isAdminCaller && wantsFresh;
+    const cacheTtlMs = forceFresh ? 0 : (wantsFresh ? 3000 : 15000);
     const cacheKey = `categories:${hostelId || 'all'}:${name}:${subcategory || 'all'}:${sort || 'default'}`;
 
     try {
@@ -117,14 +127,14 @@ router.get('/:name', async (req, res) => {
                 subcategories: Object.values(subcategoryMap),
                 products
             };
-        }, forceFresh ? 0 : 15000);
+    }, cacheTtlMs);
 
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
-        res.json(payload);
+res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+res.json(payload);
     } catch (err) {
-        console.error('[Category Details Error]:', err.message);
-        res.status(500).json({ error: 'Failed to load category products. Please try again.' });
-    }
+    console.error('[Category Details Error]:', err.message);
+    res.status(500).json({ error: 'Failed to load category products. Please try again.' });
+}
 });
 
 module.exports = router;

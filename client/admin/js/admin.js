@@ -49,10 +49,26 @@ function safeUrl(url, fallback = '') {
     if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return trimmed;
     return fallback;
 }
+function escapeCsvCell(val) {
+    let s = String(val === null || val === undefined ? '' : val);
+    if (/^[=+\-@\t\r]/.test(s)) {
+        s = "'" + s;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
+}
 window.escapeHtml = escapeHtml;
 window.escapeHtmlStr = escapeHtml;
+function sanitizeSafeMediaUrl(url, fallback = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60') {
+    const raw = String(url || '').trim();
+    if (!raw) return fallback;
+    if (/^https?:\/\//i.test(raw) || raw.startsWith('/') || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(raw)) {
+        return escapeHtml(raw);
+    }
+    return fallback;
+}
 window.escapeJsArg = escapeJsArg;
 window.safeUrl = safeUrl;
+window.escapeCsvCell = escapeCsvCell;
 
 // Universal Authenticated Fetch Helper
 function authFetch(url, options = {}) {
@@ -1301,10 +1317,10 @@ async function loadDashboard() {
             lowContainer.innerHTML = lowItems.map(p => `
                 <div class="flex justify-between items-center p-2.5 rounded-lg bg-[#f7fafd] border border-[#DADCE0]">
                     <div class="flex items-center gap-2.5">
-                        <img src="${p.image_url}" class="w-8 h-8 rounded object-cover bg-[#ebeef2]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
+                        <img src="${sanitizeSafeMediaUrl(p.image_url)}" class="w-8 h-8 rounded object-cover bg-[#ebeef2]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
                         <div>
-                            <p class="font-semibold text-xs text-[#181c1f]">${p.name}</p>
-                            <p class="text-[10px] text-[#5c5f60]">${p.category}</p>
+                            <p class="font-semibold text-xs text-[#181c1f]">${escapeHtml(p.name)}</p>
+                            <p class="text-[10px] text-[#5c5f60]">${escapeHtml(p.category)}</p>
                         </div>
                     </div>
                     <span class="text-xs font-bold text-[#ba1a1a]">${p.stock_left || 0} left</span>
@@ -1991,9 +2007,9 @@ function renderLockHostelOverview(allHostelLocks) {
             attributionHtml = `<p class="text-[9.5px] font-semibold text-[#991b1b] truncate mt-0.5" title="Closed by ${escapeHtml(closedBy)}">🔴 Closed by: <span class="font-extrabold text-[#7f1d1d]">${escapeHtml(closedBy)}</span></p>`;
 
             if (isDirectLocked) {
-                actionBtn = `<button type="button" onclick="event.stopPropagation(); handleUnlockStore('${hostelId}')" class="text-[9px] font-bold text-[#16a34a] hover:underline mt-1 cursor-pointer flex items-center gap-1">🔓 Unlock Hostel</button>`;
+                actionBtn = `<button type="button" onclick="event.stopPropagation(); handleUnlockStore('${escapeJsArg(hostelId)}')" class="text-[9px] font-bold text-[#16a34a] hover:underline mt-1 cursor-pointer flex items-center gap-1">🔓 Unlock Hostel</button>`;
             } else {
-                actionBtn = `<button type="button" onclick="event.stopPropagation(); quickLockSingleHostel('${hostelId}')" class="text-[9px] font-bold text-[#dc2626] hover:underline mt-1 cursor-pointer flex items-center gap-1">🔒 Lock Hostel</button>`;
+                actionBtn = `<button type="button" onclick="event.stopPropagation(); quickLockSingleHostel('${escapeJsArg(hostelId)}')" class="text-[9px] font-bold text-[#dc2626] hover:underline mt-1 cursor-pointer flex items-center gap-1">🔒 Lock Hostel</button>`;
             }
             if (lockedByMaster) {
                 actionBtn += `<span class="text-[8.5px] text-[#991b1b] font-medium block mt-0.5" title="Store is closed campus-wide by Platform Owner">(Global Master Lock Active)</span>`;
@@ -2009,21 +2025,21 @@ function renderLockHostelOverview(allHostelLocks) {
             badgeHtml = `<span class="inline-flex items-center gap-1 font-black text-[#16a34a] bg-[#dcfce7] px-1.5 py-0.5 rounded border border-[#bbf7d0] text-[9.5px]">🟢 OPEN</span>`;
             attributionHtml = `<p class="text-[9.5px] font-semibold text-[#166534] truncate mt-0.5" title="Opened by ${escapeHtml(openedBy)}">🟢 Opened by: <span class="font-extrabold text-[#14532d]">${escapeHtml(openedBy)}</span></p>`;
 
-            actionBtn = `<button type="button" onclick="event.stopPropagation(); quickLockSingleHostel('${hostelId}')" class="text-[9px] font-bold text-[#dc2626] hover:underline mt-1 cursor-pointer flex items-center gap-1">🔒 Lock Hostel</button>`;
+            actionBtn = `<button type="button" onclick="event.stopPropagation(); quickLockSingleHostel('${escapeJsArg(hostelId)}')" class="text-[9px] font-bold text-[#dc2626] hover:underline mt-1 cursor-pointer flex items-center gap-1">🔒 Lock Hostel</button>`;
         }
 
         cardsHtml += `
-            <div onclick="selectLockHostel('${hostelId}')"
+            <div onclick="selectLockHostel('${escapeJsArg(hostelId)}')"
                  class="${bgClass} border ${borderClass} rounded-xl p-3 flex flex-col gap-1 transition-all hover:-translate-y-0.5 hover:shadow-md cursor-pointer relative ${isSelected ? 'scale-[1.02]' : ''}"
-                 title="Click to select and configure lock settings for ${hostelId}">
+                 title="Click to select and configure lock settings for ${escapeHtml(hostelId)}">
                 <div class="flex items-center justify-between">
                     <span class="text-xs font-black ${isClosed ? 'text-[#7f1d1d]' : 'text-[#14532d]'} flex items-center gap-1.5">
-                        <span>${hostelId}</span>
+                        <span>${escapeHtml(hostelId)}</span>
                         ${isSelected ? '<span class="text-[9px] px-1.5 py-0.2 bg-[#0066cc] text-white rounded font-bold uppercase tracking-wider">Selected</span>' : ''}
                     </span>
                     <span class="w-2.5 h-2.5 rounded-full ${dotColor} inline-block" title="${isClosed ? 'Closed' : 'Open'}"></span>
                 </div>
-                <p class="text-[10px] text-[#5c5f60] font-medium truncate">${hostelName}${hostelStatus}</p>
+                <p class="text-[10px] text-[#5c5f60] font-medium truncate">${escapeHtml(hostelName)}${hostelStatus}</p>
                 <p class="text-[9.5px] text-[#4b5563] truncate">👤 Mgr: <span class="font-bold text-[#1f2937]">${escapeHtml(managerName)}</span></p>
                 <div class="mt-0.5">${badgeHtml}</div>
                 ${attributionHtml}
@@ -4308,13 +4324,13 @@ async function openOrderDrawer(orderId) {
             itemsList.innerHTML = cachedOrder.items.map(item => `
                 <div class="flex justify-between items-center p-2 rounded-lg border border-[#DADCE0] bg-[#f7fafd]">
                     <div class="flex items-center gap-2">
-                        <img src="${item.image_url || item.products?.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'}" class="w-8 h-8 rounded object-cover bg-white shrink-0" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
+                        <img src="${sanitizeSafeMediaUrl(item.image_url || item.products?.image_url)}" class="w-8 h-8 rounded object-cover bg-white shrink-0" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
                         <div>
-                            <p class="font-semibold text-xs text-[#181c1f]">${item.name || item.products?.name || 'Item'}</p>
-                            <p class="text-[10px] text-[#5c5f60]">Qty: ${item.quantity} × ₹${item.unit_price || item.price || 0}</p>
+                            <p class="font-semibold text-xs text-[#181c1f]">${escapeHtml(item.name || item.products?.name || 'Item')}</p>
+                            <p class="text-[10px] text-[#5c5f60]">Qty: ${Number(item.quantity || 0)} × ₹${Number(item.unit_price || item.price || 0)}</p>
                         </div>
                     </div>
-                    <span class="font-bold text-xs text-[#137333]">₹${(item.quantity || 1) * (item.unit_price || item.price || 0)}</span>
+                    <span class="font-bold text-xs text-[#137333]">₹${Number(item.quantity || 1) * Number(item.unit_price || item.price || 0)}</span>
                 </div>
             `).join('');
         } else {
@@ -6452,11 +6468,11 @@ async function loadAnalytics() {
         tbody.innerHTML = top.map(p => `
             <tr class="hover:bg-[#f7fafd]">
                 <td class="py-3 font-semibold text-xs text-[#181c1f] flex items-center gap-2">
-                    <img src="${p.image_url}" class="w-8 h-8 rounded object-cover bg-white border border-[#DADCE0]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
-                    <span>${p.name}</span>
+                    <img src="${sanitizeSafeMediaUrl(p.image_url)}" class="w-8 h-8 rounded object-cover bg-white border border-[#DADCE0]" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
+                    <span>${escapeHtml(p.name)}</span>
                 </td>
-                <td class="py-3 text-[#5c5f60]">${p.category}</td>
-                <td class="py-3 text-right font-bold text-[#181c1f]">${p.total_sold || 0}</td>
+                <td class="py-3 text-[#5c5f60]">${escapeHtml(p.category)}</td>
+                <td class="py-3 text-right font-bold text-[#181c1f]">${Number(p.total_sold || 0)}</td>
             </tr>
         `).join('');
 
@@ -7118,11 +7134,11 @@ function handleAdminRealtimePacket(data) {
         }
         const canSeeToast = isOwner || myHostels.length === 0 || updatedHostel === 'ALL' || myHostels.some(h => String(h).toUpperCase().replace(/[^A-Z0-9]/g, '') === String(updatedHostel).toUpperCase().replace(/[^A-Z0-9]/g, ''));
         if (canSeeToast) {
-            showToast(`Store availability updated for ${updatedHostel}: ${data.availability.lock_status || (data.availability.is_locked ? 'LOCKED' : 'AVAILABLE')}`, 'info');
+            showToast(`Store availability updated for ${escapeHtml(updatedHostel)}: ${escapeHtml(data.availability.lock_status || (data.availability.is_locked ? 'LOCKED' : 'AVAILABLE'))}`, 'info');
         }
     } else if (data.type === 'USER_BLOCKED') {
         if (data.userId) {
-            showToast(`User ${data.userId} blocked (${data.reason || 'policy'})`, 'warning');
+            showToast(`User ${escapeHtml(data.userId)} blocked (${escapeHtml(data.reason || 'policy')})`, 'warning');
         }
         if (activeView === 'customers') loadCustomers();
         if (activeView === 'blacklist') loadBlacklistData();
@@ -7563,12 +7579,15 @@ function showOrderToast(order) {
     const container = document.getElementById('toast-container');
     if (!container) return;
 
-    const toastId = `toast-order-${order.id}`;
+    const safeOrderDomId = String(order.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const toastId = `toast-order-${safeOrderDomId}`;
     if (document.getElementById(toastId)) {
         return; // Toast for this order is already active
     }
 
-    const orderNumber = (order.id || '').replace('order_', '').toUpperCase();
+    const orderNumber = String(order.id || '').replace('order_', '').toUpperCase();
+    const safeTotal = Number(order.total || 0);
+    const displayTotal = Number.isFinite(safeTotal) ? safeTotal.toFixed(2).replace(/\.00$/, '') : '0';
 
     const toastHtml = `
         <div id="${toastId}" class="toast-card p-4 flex flex-col gap-2">
@@ -7577,22 +7596,22 @@ function showOrderToast(order) {
                     <span class="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-ping"></span>
                     ⚡ NEW CAMPUS ORDER!
                 </span>
-                <span class="text-[11px] font-mono font-bold text-[#5c5f60]">#${orderNumber}</span>
+                <span class="text-[11px] font-mono font-bold text-[#5c5f60]">#${escapeHtml(orderNumber)}</span>
             </div>
             <div class="text-xs text-[#181c1f]">
                 <div class="flex justify-between items-center">
                     <span class="font-bold text-sm text-[#181c1f]">${escapeHtml(order.customer_name || 'Customer')}</span>
-                    <span class="font-black text-sm text-[#137333]">₹${order.total}</span>
+                    <span class="font-black text-sm text-[#137333]">₹${displayTotal}</span>
                 </div>
                 <p class="text-[11px] text-[#5c5f60] mt-0.5">📍 ${escapeHtml(order.delivery_address || 'Not provided')}</p>
                 <p class="text-[10px] text-[#74777a] italic mt-1 truncate">🛍️ ${escapeHtml(order.item_summary || 'Campus essentials')}</p>
             </div>
             <div class="flex items-center justify-between pt-2 border-t border-[#DADCE0] mt-1">
-                <button onclick="openOrderDrawer('${order.id}'); dismissToast('${toastId}')" class="text-xs bg-[#3c4043] hover:bg-[#262a2d] text-white px-3 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-all active:scale-95 shadow-sm">
+                <button onclick="openOrderDrawer('${escapeJsArg(order.id)}'); dismissToast('${escapeJsArg(toastId)}')" class="text-xs bg-[#3c4043] hover:bg-[#262a2d] text-white px-3 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-all active:scale-95 shadow-sm">
                     <span class="material-symbols-outlined text-[14px]">visibility</span>
                     <span>Manage Order</span>
                 </button>
-                <button onclick="dismissToast('${toastId}')" class="text-xs font-semibold text-[#74777a] hover:text-[#181c1f] px-2 py-1">
+                <button onclick="dismissToast('${escapeJsArg(toastId)}')" class="text-xs font-semibold text-[#74777a] hover:text-[#181c1f] px-2 py-1">
                     Dismiss
                 </button>
             </div>
@@ -12764,10 +12783,10 @@ function exportPartnerPayoutCSV() {
     } else {
         partners.forEach(p => {
             const row = [
-                `"${p.partner_id || ''}"`,
-                `"${(p.partner_name || '').replace(/"/g, '""')}"`,
-                `"${p.phone || 'N/A'}"`,
-                `"${p.availability_status || 'Active'}"`,
+                escapeCsvCell(p.partner_id || ''),
+                escapeCsvCell(p.partner_name || ''),
+                escapeCsvCell(p.phone || 'N/A'),
+                escapeCsvCell(p.availability_status || 'Active'),
                 p.today_deliveries || 0,
                 (p.today_wage || 0).toFixed(2),
                 p.monthly_deliveries || 0,
@@ -12783,14 +12802,14 @@ function exportPartnerPayoutCSV() {
 
     ledger.forEach(l => {
         const row = [
-            `"${l.date}"`,
-            `"${(l.display_date || '').replace(/"/g, '""')}"`,
+            escapeCsvCell(l.date),
+            escapeCsvCell(l.display_date || ''),
             l.completed_deliveries || 0,
             l.pending_deliveries || 0,
             l.cancelled_deliveries || 0,
             activeRate.toFixed(2),
             (l.amount_credited || 0).toFixed(2),
-            `"${l.settlement_status || 'Credited'}"`
+            escapeCsvCell(l.settlement_status || 'Credited')
         ];
         csv += row.join(',') + '\n';
     });
@@ -19560,21 +19579,21 @@ async function loadHostelsMatrix() {
                 <div class="p-4 rounded-2xl bg-white border border-[#DADCE0] shadow-xs flex flex-col justify-between hover:border-[#0066cc] transition-all">
                     <div>
                         <div class="flex items-center justify-between mb-2">
-                            <span class="text-sm font-black text-slate-900">${h.id}</span>
+                            <span class="text-sm font-black text-slate-900">${escapeHtml(h.id)}</span>
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isAssigned ? 'bg-blue-50 text-[#0066cc] border border-blue-200' : 'bg-slate-100 text-slate-500'}">
                                 ${isAssigned ? 'Assigned' : 'Unassigned'}
                             </span>
                         </div>
-                        <p class="text-xs font-medium text-slate-600">${h.name}</p>
+                        <p class="text-xs font-medium text-slate-600">${escapeHtml(h.name)}</p>
 
                         <div class="mt-3 pt-2 border-t border-slate-100 space-y-1">
                             ${isAssigned ? partners.map(p => `
                                 <div class="flex items-center justify-between text-xs">
                                     <span class="font-bold text-slate-800 flex items-center gap-1">
                                         <span class="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-                                        <span>${p.name}</span>
+                                        <span>${escapeHtml(p.name)}</span>
                                     </span>
-                                    <span class="text-[11px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">${p.profit_share}%</span>
+                                    <span class="text-[11px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">${Number(p.profit_share || 0)}%</span>
                                 </div>
                             `).join('') : '<p class="text-[11px] text-slate-400 italic">No partner assigned</p>'}
                         </div>
@@ -19589,7 +19608,7 @@ async function loadHostelsMatrix() {
             `;
         }).join('');
     } catch (err) {
-        grid.innerHTML = `<div class="col-span-full py-6 text-center text-rose-500 font-bold">${err.message}</div>`;
+        grid.innerHTML = `<div class="col-span-full py-6 text-center text-rose-500 font-bold">${escapeHtml(err.message)}</div>`;
     }
 }
 
@@ -19619,21 +19638,21 @@ async function loadPartnerInvestments() {
 
         tbody.innerHTML = investments.map(i => `
             <tr class="hover:bg-slate-50 transition-colors">
-                <td class="p-3.5 font-bold text-slate-800">${i.investment_date || '--'}</td>
-                <td class="p-3.5 font-black text-slate-900">${i.partner_name || 'Partner'}</td>
-                <td class="p-3.5 font-bold text-slate-700">${i.hostel_id || 'GENERAL'}</td>
+                <td class="p-3.5 font-bold text-slate-800">${escapeHtml(i.investment_date || '--')}</td>
+                <td class="p-3.5 font-black text-slate-900">${escapeHtml(i.partner_name || 'Partner')}</td>
+                <td class="p-3.5 font-bold text-slate-700">${escapeHtml(i.hostel_id || 'GENERAL')}</td>
                 <td class="p-3.5 text-right font-black text-purple-700">${formatPartnerCurrency(i.amount)}</td>
                 <td class="p-3.5 text-center">
                     <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${i.investment_type === 'INITIAL' ? 'bg-purple-50 text-purple-700 border border-purple-200' : 'bg-blue-50 text-blue-700 border border-blue-200'}">
-                        ${i.investment_type}
+                        ${escapeHtml(i.investment_type)}
                     </span>
                 </td>
-                <td class="p-3.5 font-mono text-[11px] text-slate-600">${i.transaction_reference || 'N/A'}</td>
-                <td class="p-3.5 text-slate-500 text-xs">${i.description || 'Capital contribution'}</td>
+                <td class="p-3.5 font-mono text-[11px] text-slate-600">${escapeHtml(i.transaction_reference || 'N/A')}</td>
+                <td class="p-3.5 text-slate-500 text-xs">${escapeHtml(i.description || 'Capital contribution')}</td>
             </tr>
         `).join('');
     } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-rose-500 font-bold">${e.message}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-rose-500 font-bold">${escapeHtml(e.message)}</td></tr>`;
     }
 }
 
@@ -19644,11 +19663,11 @@ async function openRecordInvestmentModal() {
         const partners = json.data || [];
 
         const sel = document.getElementById('modal-inv-partner-id');
-        sel.innerHTML = partners.map(p => `<option value="${p.id}">${p.name} (${p.partner_id || p.id})</option>`).join('');
+        sel.innerHTML = partners.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.partner_id || p.id)})</option>`).join('');
 
         const hostelSel = document.getElementById('modal-inv-hostel');
         hostelSel.innerHTML = '<option value="GENERAL">General / Platform Capital</option>' +
-            PARTNER_CAMPUS_HOSTELS.map(h => `<option value="${h}">Hostel ${h}</option>`).join('');
+            PARTNER_CAMPUS_HOSTELS.map(h => `<option value="${escapeHtml(h)}">Hostel ${escapeHtml(h)}</option>`).join('');
 
         document.getElementById('modal-inv-amount').value = '';
         document.getElementById('modal-inv-ref').value = '';
@@ -19775,8 +19794,8 @@ async function loadPartnerProfits() {
             const operating = (h.total_expenses || 0) - (h.product_costs || 0);
             return `
                 <tr class="hover:bg-slate-50 transition-colors">
-                    <td class="p-3.5 font-bold text-slate-900">${h.hostel_id}</td>
-                    <td class="p-3.5">${h.completed_orders} / ${h.total_orders}</td>
+                    <td class="p-3.5 font-bold text-slate-900">${escapeHtml(h.hostel_id)}</td>
+                    <td class="p-3.5">${Number(h.completed_orders || 0)} / ${Number(h.total_orders || 0)}</td>
                     <td class="p-3.5 text-right font-black text-[#0066cc]">${formatPartnerCurrency(h.revenue)}</td>
                     <td class="p-3.5 text-right text-slate-700 font-medium">${formatPartnerCurrency(h.product_costs)}</td>
                     <td class="p-3.5 text-right text-rose-700 font-medium">${formatPartnerCurrency(operating)}</td>
@@ -19785,7 +19804,7 @@ async function loadPartnerProfits() {
             `;
         }).join('');
     } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-rose-500 font-bold">${err.message}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-rose-500 font-bold">${escapeHtml(err.message)}</td></tr>`;
     }
 }
 
@@ -19850,17 +19869,17 @@ async function loadPartnerPayments() {
 
         tbody.innerHTML = payments.map(p => `
             <tr class="hover:bg-slate-50 transition-colors">
-                <td class="p-3.5 font-bold text-slate-800">${p.payment_date || '--'}</td>
-                <td class="p-3.5 font-black text-slate-900">${p.partner_name || 'Partner'}</td>
+                <td class="p-3.5 font-bold text-slate-800">${escapeHtml(p.payment_date || '--')}</td>
+                <td class="p-3.5 font-black text-slate-900">${escapeHtml(p.partner_name || 'Partner')}</td>
                 <td class="p-3.5 text-right font-black text-emerald-700">${formatPartnerCurrency(p.amount)}</td>
-                <td class="p-3.5 text-center"><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 font-bold text-[10px]">${p.payment_method}</span></td>
-                <td class="p-3.5 font-mono text-[11px] text-slate-600 font-semibold">${p.transaction_id || 'N/A'}</td>
-                <td class="p-3.5 text-slate-600 text-xs">${p.remarks || 'Settlement'}</td>
+                <td class="p-3.5 text-center"><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 font-bold text-[10px]">${escapeHtml(p.payment_method)}</span></td>
+                <td class="p-3.5 font-mono text-[11px] text-slate-600 font-semibold">${escapeHtml(p.transaction_id || 'N/A')}</td>
+                <td class="p-3.5 text-slate-600 text-xs">${escapeHtml(p.remarks || 'Settlement')}</td>
                 <td class="p-3.5 text-center"><span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]">CONFIRMED</span></td>
             </tr>
         `).join('');
     } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-rose-500 font-bold">${e.message}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-rose-500 font-bold">${escapeHtml(e.message)}</td></tr>`;
     }
 }
 
@@ -19871,7 +19890,7 @@ async function openRecordPaymentModal() {
         const partners = json.data || [];
 
         const sel = document.getElementById('modal-pay-partner-id');
-        sel.innerHTML = partners.map(p => `<option value="${p.id}">${p.name} (${p.partner_id || p.id})</option>`).join('');
+        sel.innerHTML = partners.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.partner_id || p.id)})</option>`).join('');
 
         document.getElementById('modal-pay-amount').value = '';
         document.getElementById('modal-pay-ref').value = '';
@@ -19943,8 +19962,8 @@ async function loadPartnerReports() {
             const s = p.summary || {};
             return `
                 <tr class="hover:bg-slate-50 transition-colors">
-                    <td class="p-3 font-bold text-slate-900">${p.name} <span class="text-[10px] text-slate-400 font-mono">(${p.partner_id || p.id})</span></td>
-                    <td class="p-3 text-[11px] font-bold text-slate-700">${(p.assigned_hostels || []).join(', ') || 'None'}</td>
+                    <td class="p-3 font-bold text-slate-900">${escapeHtml(p.name)} <span class="text-[10px] text-slate-400 font-mono">(${escapeHtml(p.partner_id || p.id)})</span></td>
+                    <td class="p-3 text-[11px] font-bold text-slate-700">${escapeHtml((p.assigned_hostels || []).join(', ') || 'None')}</td>
                     <td class="p-3 text-right font-medium text-purple-700">${formatPartnerCurrency(p.investment_amount || 0)}</td>
                     <td class="p-3 text-right font-black text-[#0066cc]">${formatPartnerCurrency(s.revenue || 0)}</td>
                     <td class="p-3 text-right font-bold text-emerald-800">${formatPartnerCurrency(s.net_profit || 0)}</td>
@@ -19955,7 +19974,7 @@ async function loadPartnerReports() {
             `;
         }).join('');
     } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-rose-500 font-bold">${e.message}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-rose-500 font-bold">${escapeHtml(e.message)}</td></tr>`;
     }
 }
 
@@ -19989,14 +20008,16 @@ function exportOwnerReportsCSV() {
                 ]);
             });
 
-            const csvContent = 'data:text/csv;charset=utf-8,' + rows.map(e => e.map(cell => `"${cell}"`).join(',')).join('\n');
-            const encodedUri = encodeURI(csvContent);
+            const csvContent = '\uFEFF' + rows.map(e => e.map(cell => escapeCsvCell(cell)).join(',')).join('\n');
+            const csvBlob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const blobUrl = URL.createObjectURL(csvBlob);
             const link = document.createElement('a');
-            link.setAttribute('href', encodedUri);
+            link.setAttribute('href', blobUrl);
             link.setAttribute('download', `LPUQuick_Partnership_Report_${new Date().toISOString().split('T')[0]}.csv`);
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+            URL.revokeObjectURL(blobUrl);
 
             showToast('Partnership report CSV exported', 'success');
         })
@@ -20378,12 +20399,17 @@ async function submitEditStoreSettings(e) {
  * 7. Test Google Maps Link in Modal
  */
 function testStoreMapsUrl() {
-    const url = document.getElementById('edit-store-maps-url')?.value?.trim();
-    if (!url) {
+    const rawUrl = document.getElementById('edit-store-maps-url')?.value?.trim();
+    if (!rawUrl) {
         showToast('Please enter a Google Maps URL first', 'warning');
         return;
     }
-    window.open(url, '_blank');
+    const cleanUrl = safeUrl(rawUrl, '');
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) {
+        showToast('Please enter a valid http/https Google Maps URL', 'warning');
+        return;
+    }
+    window.open(cleanUrl, '_blank', 'noopener,noreferrer');
 }
 
 /**

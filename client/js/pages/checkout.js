@@ -470,7 +470,7 @@ window.pages.checkout = async function () {
                         <div>
                             <div class="flex items-center gap-2 flex-wrap">
                                 <h3 class="font-black text-slate-900 dark:text-white text-xs sm:text-sm tracking-tight" id="pickup-store-name">
-                                    ${orderModeStatus?.pickup_details?.store_name || ('LPUQuick ' + savedHostel + ' Dark Store')}
+                                    ${_escCheckoutHtml(orderModeStatus?.pickup_details?.store_name || ('LPUQuick ' + savedHostel + ' Dark Store'))}
                                 </h3>
                                 <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300">
                                     Self Pickup Point
@@ -517,8 +517,8 @@ window.pages.checkout = async function () {
                         <div>
                             <div class="flex items-center gap-2">
                                 <h3 class="font-black text-slate-900 dark:text-white text-xs sm:text-sm tracking-tight">Hostel Delivery Destination</h3>
-                                <span class="liquid-badge text-[10px] text-emerald-800 dark:text-emerald-300 px-2 py-0.5 font-black">${deliveryEtaBadge}</span>
-                                <span class="clay-pill text-[10px] text-emerald-600 dark:text-emerald-400 font-black px-2 py-0.5">${savedHostel}</span>
+                                <span class="liquid-badge text-[10px] text-emerald-800 dark:text-emerald-300 px-2 py-0.5 font-black">${_escCheckoutHtml(deliveryEtaBadge)}</span>
+                                <span class="clay-pill text-[10px] text-emerald-600 dark:text-emerald-400 font-black px-2 py-0.5">${_escCheckoutHtml(savedHostel)}</span>
                             </div>
                             <p class="text-xs text-slate-600 dark:text-slate-300 mt-1 font-medium" id="checkout-address-text">${_escCheckoutHtml(address)}</p>
                             ${(!savedPhone || savedPhone.length !== 10) ? `
@@ -1301,559 +1301,563 @@ window.pageInits.checkout = function () {
 
             let parsedPayUrl;
             try {
-                parsedPayUrl = new URL(res.payment_url);
+                parsedPayUrl = new URL(res.payment_url, window.location.origin);
             } catch {
                 throw new Error('Gateway returned a malformed sandbox payment URL.');
             }
-            if (!parsedPayUrl.pathname.startsWith('/sandbox/pay/')) {
-                throw new Error('Rejected non-sandbox payment URL.');
-            }
+                if (
+                    parsedPayUrl.origin !== window.location.origin ||
+                    !['https:', 'http:'].includes(parsedPayUrl.protocol) ||
+                    !parsedPayUrl.pathname.startsWith('/sandbox/pay/')
+                ) {
+                    throw new Error('Rejected non-sandbox or external payment URL.');
+                }
 
-            try {
-                localStorage.setItem('lpuquick_last_sandbox_order', JSON.stringify({
-                    client_order_id: res.client_order_id,
-                    gateway_order_id: res.gateway_order_id || null,
-                    amount: res.amount,
-                    hostel_id: res.hostel_id,
-                    order_mode: res.order_mode,
-                    created_at: new Date().toISOString()
-                }));
-            } catch (e) { }
+                try {
+                    localStorage.setItem('lpuquick_last_sandbox_order', JSON.stringify({
+                        client_order_id: res.client_order_id,
+                        gateway_order_id: res.gateway_order_id || null,
+                        amount: res.amount,
+                        hostel_id: res.hostel_id,
+                        order_mode: res.order_mode,
+                        created_at: new Date().toISOString()
+                    }));
+                } catch (e) { }
 
-            const fallbackBox = document.getElementById('checkout-sandbox-redirect-fallback');
-            const fallbackOrderEl = document.getElementById('sandbox-fallback-order-id');
-            const fallbackPayLink = document.getElementById('sandbox-fallback-pay-link');
-            const fallbackStatusLink = document.getElementById('sandbox-fallback-status-link');
-            if (fallbackBox) fallbackBox.classList.remove('hidden');
-            if (fallbackOrderEl) fallbackOrderEl.textContent = `Test Order: ${res.client_order_id} • ₹${res.amount} INR`;
-            if (fallbackPayLink) fallbackPayLink.href = parsedPayUrl.toString();
-            if (fallbackStatusLink) fallbackStatusLink.href = `#/sandbox-payment?client_order_id=${encodeURIComponent(res.client_order_id)}`;
+                const fallbackBox = document.getElementById('checkout-sandbox-redirect-fallback');
+                const fallbackOrderEl = document.getElementById('sandbox-fallback-order-id');
+                const fallbackPayLink = document.getElementById('sandbox-fallback-pay-link');
+                const fallbackStatusLink = document.getElementById('sandbox-fallback-status-link');
+                if (fallbackBox) fallbackBox.classList.remove('hidden');
+                if (fallbackOrderEl) fallbackOrderEl.textContent = `Test Order: ${res.client_order_id} • ₹${res.amount} INR`;
+                if (fallbackPayLink) fallbackPayLink.href = parsedPayUrl.toString();
+                if (fallbackStatusLink) fallbackStatusLink.href = `#/sandbox-payment?client_order_id=${encodeURIComponent(res.client_order_id)}`;
 
-            if (typeof window.showClientToast === 'function') {
-                window.showClientToast('🧪 Redirecting to Sandbox UPI Checkout...', 'success', 'science');
-            }
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast('🧪 Redirecting to Sandbox UPI Checkout...', 'success', 'science');
+                }
 
-            // Reset submission gate cleanly after slight delay if browser holds page open
-            setTimeout(() => {
-                isSubmitting = false;
+                // Reset submission gate cleanly after slight delay if browser holds page open
+                setTimeout(() => {
+                    isSubmitting = false;
+                    if (tapBtn) {
+                        tapBtn.disabled = false;
+                        syncPaymentMethodUI();
+                    }
+                }, 3000);
+
+                window.location.assign(parsedPayUrl.toString());
+            } catch (err) {
+                console.error('[Sandbox Checkout Error]:', err);
+                if (errBanner) {
+                    errBanner.classList.remove('hidden');
+                    if (errMsg) errMsg.textContent = err.message || 'Sandbox payment gateway unavailable. Please retry.';
+                }
                 if (tapBtn) {
                     tapBtn.disabled = false;
                     syncPaymentMethodUI();
                 }
-            }, 3000);
-
-            window.location.assign(parsedPayUrl.toString());
-        } catch (err) {
-            console.error('[Sandbox Checkout Error]:', err);
-            if (errBanner) {
-                errBanner.classList.remove('hidden');
-                if (errMsg) errMsg.textContent = err.message || 'Sandbox payment gateway unavailable. Please retry.';
+                if (typeof resetSliderUI === 'function') resetSliderUI();
+                confirmed = false;
+                isSubmitting = false;
             }
-            if (tapBtn) {
-                tapBtn.disabled = false;
-                syncPaymentMethodUI();
-            }
-            if (typeof resetSliderUI === 'function') resetSliderUI();
-            confirmed = false;
-            isSubmitting = false;
         }
-    }
 
     async function executeOrderPlacement() {
-        if (getSelectedPaymentMethod() === 'upi_sandbox') {
-            return executeSandboxUpiCheckout();
-        }
+            if (getSelectedPaymentMethod() === 'upi_sandbox') {
+                return executeSandboxUpiCheckout();
+            }
 
-        if (isSubmitting) return;
-        isSubmitting = true;
+            if (isSubmitting) return;
+            isSubmitting = true;
 
-        // Step 6: Google Auth verification for first-time order
-        if (!window.isUserLoggedIn()) {
-            isSubmitting = false;
-            if (typeof resetSliderUI === 'function') resetSliderUI();
+            // Step 6: Google Auth verification for first-time order
+            if (!window.isUserLoggedIn()) {
+                isSubmitting = false;
+                if (typeof resetSliderUI === 'function') resetSliderUI();
+                const tapBtn = document.getElementById('tap-to-pay-btn');
+                if (tapBtn) {
+                    tapBtn.disabled = false;
+                    tapBtn.innerHTML = `<span class="material-symbols-outlined text-base">bolt</span> <span>⚡ 1-Tap Quick Place (₹${window.cartTotalCache || 0})</span>`;
+                }
+
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast('Please sign in with Google to place your first order.', 'info', 'account_circle');
+                }
+
+                if (typeof window.promptGoogleAuth === 'function') {
+                    window.promptGoogleAuth(
+                        async (user) => {
+                            if (typeof window.showClientToast === 'function') {
+                                window.showClientToast(`✓ Verified as ${user.name || 'Student'}! Placing your order...`, 'success', 'verified');
+                            }
+                            const authCard = document.getElementById('checkout-google-auth-card');
+                            if (authCard) authCard.remove();
+                            executeOrderPlacement();
+                        },
+                        (err) => {
+                            console.warn('[Checkout Google Auth Error]:', err);
+                            if (typeof window.showClientToast === 'function') {
+                                const msg = (err && err.message && !String(err.message).toLowerCase().includes('cancel'))
+                                    ? err.message
+                                    : 'Google sign-in is required to place your first order.';
+                                window.showClientToast(msg, 'warning', 'lock');
+                            }
+                        }
+                    );
+                } else {
+                    localStorage.setItem('lpuquick_redirect', '#/checkout');
+                    window.location.hash = '#/signin';
+                }
+                return;
+            }
+
+            const minOrderLimit = window.cartMinOrderCache !== undefined ? Number(window.cartMinOrderCache) : 35;
+            if (minOrderLimit > 0 && (window.cartSubtotalCache !== undefined) && window.cartSubtotalCache < minOrderLimit) {
+                isSubmitting = false;
+                const shortfall = minOrderLimit - (window.cartSubtotalCache || 0);
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast(`⚠️ Minimum order value is ₹${minOrderLimit}. Please add items worth ₹${shortfall} more.`, 'warning', 'shopping_bag');
+                }
+                window.location.hash = '#/cart';
+                return;
+            }
+
+            let savedHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id');
+            if (!savedHostel) {
+                const addrDetail = localStorage.getItem('lpuquick_address_detail') || '';
+                const match = addrDetail.match(/([B|G]H[\s\-]?\d+|UniMall)/i);
+                if (match) {
+                    savedHostel = match[1].toUpperCase().replace(/\s+/g, '-');
+                    if (/^[BG]H\d+$/.test(savedHostel)) {
+                        savedHostel = savedHostel.replace(/^([A-Z]+)(\d+)/, '$1-$2');
+                    }
+                }
+            }
+            if (!savedHostel) {
+                const addr = localStorage.getItem('lpuquick_address') || '';
+                const match = addr.match(/([B|G]H[\s\-]?\d+|UniMall)/i);
+                if (match) {
+                    savedHostel = match[1].toUpperCase().replace(/\s+/g, '-');
+                    if (/^[BG]H\d+$/.test(savedHostel)) {
+                        savedHostel = savedHostel.replace(/^([A-Z]+)(\d+)/, '$1-$2');
+                    }
+                }
+            }
+            savedHostel = savedHostel || 'BH-13';
+
+            const savedRoom = localStorage.getItem('lpuquick_room') || window.currentRoom;
+            const savedBlock = localStorage.getItem('lpuquick_block') || window.currentBlock || 'Block A';
+            const savedPhone = (localStorage.getItem('lpuquick_phone') || window.currentPhone || '').replace(/\D/g, '');
+
+            const isMainGate = savedBlock && savedBlock.toLowerCase().includes('gate');
+            const isTakeawayActiveNow = (window.activeCheckoutOrderMode === 'TAKEAWAY');
+            if (!isTakeawayActiveNow && ((!savedRoom && !isMainGate) || savedPhone.length !== 10)) {
+                isSubmitting = false;
+                window.openAddressModal(true, () => {
+                    if (window.router) window.router();
+                });
+                return;
+            }
+            if (isTakeawayActiveNow && savedPhone.length !== 10) {
+                isSubmitting = false;
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast('Please provide your 10-digit mobile number for pickup notifications.', 'warning', 'phone');
+                }
+                window.openAddressModal(true, () => {
+                    if (window.router) window.router();
+                });
+                return;
+            }
+
+            try {
+                const activeHostels = await window.api?.getActiveHostels?.() || [];
+                if (activeHostels && activeHostels.length > 0) {
+                    const normSelected = (savedHostel || '').toUpperCase().replace(/[\s\-_]/g, '');
+                    const isHostelLive = activeHostels.some(h => {
+                        const normH = (h.id || h.name || '').toUpperCase().replace(/[\s\-_]/g, '');
+                        return normH === normSelected;
+                    });
+                    if (!isHostelLive) {
+                        isSubmitting = false;
+                        const errBanner = document.getElementById('checkout-error-banner');
+                        const errMsg = document.getElementById('checkout-error-msg');
+                        if (errBanner) errBanner.classList.remove('hidden');
+                        if (errMsg) errMsg.textContent = `${savedHostel} is currently closed / opening soon. Please select an active hostel to order.`;
+                        window.openAddressModal(true, () => {
+                            if (window.router) window.router();
+                        });
+                        return;
+                    }
+                }
+            } catch (e) { }
+
+            const roomPart = (!savedRoom && isMainGate) ? '' : `, Room ${savedRoom || 'Main Gate'}`;
+            const fullAddress = `[${savedHostel}] ${savedHostel} (${savedBlock})${roomPart}`;
+            const selectedMethod = 'Pay on Delivery';
+
             const tapBtn = document.getElementById('tap-to-pay-btn');
             if (tapBtn) {
-                tapBtn.disabled = false;
-                tapBtn.innerHTML = `<span class="material-symbols-outlined text-base">bolt</span> <span>⚡ 1-Tap Quick Place (₹${window.cartTotalCache || 0})</span>`;
+                tapBtn.disabled = true;
+                tapBtn.innerHTML = `<span class="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin mr-2"></span> Placing Order...`;
             }
 
-            if (typeof window.showClientToast === 'function') {
-                window.showClientToast('Please sign in with Google to place your first order.', 'info', 'account_circle');
+            try {
+                const activeUserId = window.CURRENT_USER_ID || userId;
+                const rawSpecialInstr = document.getElementById('checkout-special-instructions')?.value ?? '';
+                const exactSpecialInstr = rawSpecialInstr.trim() === '' ? '' : rawSpecialInstr;
+                const rawCustRec = document.getElementById('checkout-customer-recommendations')?.value ?? '';
+                const exactCustRec = rawCustRec.trim() === '' ? '' : rawCustRec;
+                const orderRes = await window.api.checkout(activeUserId, selectedMethod, fullAddress, {
+                    phone: savedPhone,
+                    name: window.CURRENT_USER_NAME || 'LPU Student',
+                    email: window.CURRENT_USER_EMAIL || '',
+                    hostel_id: savedHostel,
+                    order_mode: window.activeCheckoutOrderMode || 'DELIVERY',
+                    instructions: exactSpecialInstr,
+                    special_instructions: exactSpecialInstr,
+                    recommendations: exactCustRec,
+                    customer_recommendations: exactCustRec
+                });
+
+                if (orderRes && orderRes.success && orderRes.order) {
+                    const order = orderRes.order;
+                    if (typeof window.triggerActiveOrderPoll === 'function') {
+                        window.triggerActiveOrderPoll();
+                    }
+                    if (typeof window.updateLiveSystemNotification === 'function') {
+                        window.updateLiveSystemNotification(order.id, 'Order Placed', 'Arriving in 5 minutes', 'Runner dispatched · Running to your room');
+                    }
+                    // Reveal order success view
+                    const formSec = document.getElementById('checkout-form-section');
+                    const successSec = document.getElementById('order-success-section');
+                    if (formSec) formSec.classList.add('hidden');
+                    if (successSec) {
+                        successSec.classList.remove('hidden');
+                        const idEl = document.getElementById('success-order-id');
+                        if (idEl) idEl.textContent = `#${order.id.replace('order_', '').toUpperCase()}`;
+                        const totalEl = document.getElementById('success-order-total');
+                        if (totalEl) totalEl.textContent = `₹${order.total}`;
+                    }
+                    if (typeof window.showClientToast === 'function') {
+                        window.showClientToast('🎉 Order placed successfully! Runner dispatched.', 'success', 'check_circle');
+                    }
+                } else {
+                    throw new Error(orderRes?.error || 'Order placement failed');
+                }
+            } catch (err) {
+                console.error('[Checkout Error]:', err);
+                const errBanner = document.getElementById('checkout-error-banner');
+                const errMsg = document.getElementById('checkout-error-msg');
+                if (errBanner) {
+                    errBanner.classList.remove('hidden');
+                    if (errMsg) errMsg.textContent = err.message || 'Please check your connection and try again.';
+                }
+                if (tapBtn) {
+                    tapBtn.disabled = false;
+                    tapBtn.innerHTML = `<span class="material-symbols-outlined text-base pointer-events-none">bolt</span> <span class="pointer-events-none">⚡ 1-Tap Quick Place (₹${window.cartTotalCache || 0})</span>`;
+                }
+                if (typeof resetSliderUI === 'function') {
+                    resetSliderUI();
+                } else {
+                    const sliderTextEl = document.getElementById('pay-slider-text');
+                    if (sliderTextEl) {
+                        sliderTextEl.textContent = `Slide to Confirm Order ₹${window.cartTotalCache || ''}`;
+                        sliderTextEl.style.color = '';
+                    }
+                    const sliderThumbEl = document.getElementById('pay-slider-thumb');
+                    if (sliderThumbEl) {
+                        sliderThumbEl.style.cursor = 'grab';
+                        const icon = sliderThumbEl.querySelector('.material-symbols-outlined');
+                        if (icon) icon.textContent = 'arrow_forward';
+                    }
+                }
+                confirmed = false;
+                isSubmitting = false;
             }
+        }
+
+        // Expose globally for instant zero-latency touch and delegated triggers
+        window.executeOrderPlacement = executeOrderPlacement;
+
+        // Step 6: Google Sign-In button on Checkout
+        document.getElementById('btn-checkout-google-signin')?.addEventListener('click', () => {
+            const btn = document.getElementById('btn-checkout-google-signin');
+            const label = document.getElementById('btn-checkout-google-text');
+            const origLabel = label ? label.textContent : 'Continue with Google';
+            if (btn) btn.disabled = true;
+            if (label) label.textContent = 'Connecting to Google...';
+
+            const restoreBtn = () => {
+                if (btn) btn.disabled = false;
+                if (label) label.textContent = origLabel;
+            };
 
             if (typeof window.promptGoogleAuth === 'function') {
                 window.promptGoogleAuth(
                     async (user) => {
+                        restoreBtn();
                         if (typeof window.showClientToast === 'function') {
-                            window.showClientToast(`✓ Verified as ${user.name || 'Student'}! Placing your order...`, 'success', 'verified');
+                            window.showClientToast(`✓ Verified as ${user.name || 'Student'}!`, 'success', 'verified');
                         }
-                        const authCard = document.getElementById('checkout-google-auth-card');
-                        if (authCard) authCard.remove();
-                        executeOrderPlacement();
+                        if (typeof window.router === 'function') window.router();
                     },
                     (err) => {
-                        console.warn('[Checkout Google Auth Error]:', err);
+                        restoreBtn();
+                        console.warn('[Checkout Google Auth]:', err);
                         if (typeof window.showClientToast === 'function') {
-                            const msg = (err && err.message && !String(err.message).toLowerCase().includes('cancel'))
-                                ? err.message
-                                : 'Google sign-in is required to place your first order.';
-                            window.showClientToast(msg, 'warning', 'lock');
+                            window.showClientToast((err && err.message) ? err.message : 'Google sign-in was cancelled or blocked. Please try again.', 'warning', 'lock');
                         }
                     }
                 );
             } else {
+                restoreBtn();
                 localStorage.setItem('lpuquick_redirect', '#/checkout');
                 window.location.hash = '#/signin';
             }
-            return;
+        });
+
+        const tapToPayBtn = document.getElementById('tap-to-pay-btn');
+        if (tapToPayBtn) {
+            const handleTap = (e) => {
+                if (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+                executeOrderPlacement();
+            };
+            tapToPayBtn.onclick = handleTap;
+            tapToPayBtn.addEventListener('touchend', (e) => {
+                e.preventDefault();
+                handleTap(e);
+            }, { passive: false });
         }
 
-        const minOrderLimit = window.cartMinOrderCache !== undefined ? Number(window.cartMinOrderCache) : 35;
-        if (minOrderLimit > 0 && (window.cartSubtotalCache !== undefined) && window.cartSubtotalCache < minOrderLimit) {
-            isSubmitting = false;
-            const shortfall = minOrderLimit - (window.cartSubtotalCache || 0);
-            if (typeof window.showClientToast === 'function') {
-                window.showClientToast(`⚠️ Minimum order value is ₹${minOrderLimit}. Please add items worth ₹${shortfall} more.`, 'warning', 'shopping_bag');
-            }
-            window.location.hash = '#/cart';
-            return;
-        }
+        // Interactive Slider Logic with Robust Pointer Events (100% Laptop & Mobile Support)
+        const sliderTrack = document.getElementById('pay-slider-track');
+        const sliderThumb = document.getElementById('pay-slider-thumb');
+        const sliderProgress = document.getElementById('pay-slider-progress');
+        const sliderText = document.getElementById('pay-slider-text');
 
-        let savedHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id');
-        if (!savedHostel) {
-            const addrDetail = localStorage.getItem('lpuquick_address_detail') || '';
-            const match = addrDetail.match(/([B|G]H[\s\-]?\d+|UniMall)/i);
-            if (match) {
-                savedHostel = match[1].toUpperCase().replace(/\s+/g, '-');
-                if (/^[BG]H\d+$/.test(savedHostel)) {
-                    savedHostel = savedHostel.replace(/^([A-Z]+)(\d+)/, '$1-$2');
-                }
-            }
-        }
-        if (!savedHostel) {
-            const addr = localStorage.getItem('lpuquick_address') || '';
-            const match = addr.match(/([B|G]H[\s\-]?\d+|UniMall)/i);
-            if (match) {
-                savedHostel = match[1].toUpperCase().replace(/\s+/g, '-');
-                if (/^[BG]H\d+$/.test(savedHostel)) {
-                    savedHostel = savedHostel.replace(/^([A-Z]+)(\d+)/, '$1-$2');
-                }
-            }
-        }
-        savedHostel = savedHostel || 'BH-13';
+        if (sliderTrack && sliderThumb) {
+            let isDragging = false;
+            let startPointerX = 0;
+            let startOffset = 0;
+            let currentOffset = 0;
+            confirmed = false;
 
-        const savedRoom = localStorage.getItem('lpuquick_room') || window.currentRoom;
-        const savedBlock = localStorage.getItem('lpuquick_block') || window.currentBlock || 'Block A';
-        const savedPhone = (localStorage.getItem('lpuquick_phone') || window.currentPhone || '').replace(/\D/g, '');
-
-        const isMainGate = savedBlock && savedBlock.toLowerCase().includes('gate');
-        const isTakeawayActiveNow = (window.activeCheckoutOrderMode === 'TAKEAWAY');
-        if (!isTakeawayActiveNow && ((!savedRoom && !isMainGate) || savedPhone.length !== 10)) {
-            isSubmitting = false;
-            window.openAddressModal(true, () => {
-                if (window.router) window.router();
-            });
-            return;
-        }
-        if (isTakeawayActiveNow && savedPhone.length !== 10) {
-            isSubmitting = false;
-            if (typeof window.showClientToast === 'function') {
-                window.showClientToast('Please provide your 10-digit mobile number for pickup notifications.', 'warning', 'phone');
-            }
-            window.openAddressModal(true, () => {
-                if (window.router) window.router();
-            });
-            return;
-        }
-
-        try {
-            const activeHostels = await window.api?.getActiveHostels?.() || [];
-            if (activeHostels && activeHostels.length > 0) {
-                const normSelected = (savedHostel || '').toUpperCase().replace(/[\s\-_]/g, '');
-                const isHostelLive = activeHostels.some(h => {
-                    const normH = (h.id || h.name || '').toUpperCase().replace(/[\s\-_]/g, '');
-                    return normH === normSelected;
-                });
-                if (!isHostelLive) {
-                    isSubmitting = false;
-                    const errBanner = document.getElementById('checkout-error-banner');
-                    const errMsg = document.getElementById('checkout-error-msg');
-                    if (errBanner) errBanner.classList.remove('hidden');
-                    if (errMsg) errMsg.textContent = `${savedHostel} is currently closed / opening soon. Please select an active hostel to order.`;
-                    window.openAddressModal(true, () => {
-                        if (window.router) window.router();
-                    });
-                    return;
+            resetSliderUI = function () {
+                confirmed = false;
+                isDragging = false;
+                setSliderPosition(0, true);
+                if (sliderText) {
+                    const isSbx = getSelectedPaymentMethod() === 'upi_sandbox';
+                    sliderText.textContent = isSbx
+                        ? `Slide to Pay (Sandbox UPI) ₹${window.cartTotalCache || ''}`
+                        : `Slide to Confirm Order ₹${window.cartTotalCache || ''}`;
+                    sliderText.style.color = '';
                 }
-            }
-        } catch (e) { }
-
-        const roomPart = (!savedRoom && isMainGate) ? '' : `, Room ${savedRoom || 'Main Gate'}`;
-        const fullAddress = `[${savedHostel}] ${savedHostel} (${savedBlock})${roomPart}`;
-        const selectedMethod = 'Pay on Delivery';
-
-        const tapBtn = document.getElementById('tap-to-pay-btn');
-        if (tapBtn) {
-            tapBtn.disabled = true;
-            tapBtn.innerHTML = `<span class="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin mr-2"></span> Placing Order...`;
-        }
-
-        try {
-            const activeUserId = window.CURRENT_USER_ID || userId;
-            const rawSpecialInstr = document.getElementById('checkout-special-instructions')?.value ?? '';
-            const exactSpecialInstr = rawSpecialInstr.trim() === '' ? '' : rawSpecialInstr;
-            const rawCustRec = document.getElementById('checkout-customer-recommendations')?.value ?? '';
-            const exactCustRec = rawCustRec.trim() === '' ? '' : rawCustRec;
-            const orderRes = await window.api.checkout(activeUserId, selectedMethod, fullAddress, {
-                phone: savedPhone,
-                name: window.CURRENT_USER_NAME || 'LPU Student',
-                email: window.CURRENT_USER_EMAIL || '',
-                hostel_id: savedHostel,
-                order_mode: window.activeCheckoutOrderMode || 'DELIVERY',
-                instructions: exactSpecialInstr,
-                special_instructions: exactSpecialInstr,
-                recommendations: exactCustRec,
-                customer_recommendations: exactCustRec
-            });
-
-            if (orderRes && orderRes.success && orderRes.order) {
-                const order = orderRes.order;
-                if (typeof window.triggerActiveOrderPoll === 'function') {
-                    window.triggerActiveOrderPoll();
-                }
-                if (typeof window.updateLiveSystemNotification === 'function') {
-                    window.updateLiveSystemNotification(order.id, 'Order Placed', 'Arriving in 5 minutes', 'Runner dispatched · Running to your room');
-                }
-                // Reveal order success view
-                const formSec = document.getElementById('checkout-form-section');
-                const successSec = document.getElementById('order-success-section');
-                if (formSec) formSec.classList.add('hidden');
-                if (successSec) {
-                    successSec.classList.remove('hidden');
-                    const idEl = document.getElementById('success-order-id');
-                    if (idEl) idEl.textContent = `#${order.id.replace('order_', '').toUpperCase()}`;
-                    const totalEl = document.getElementById('success-order-total');
-                    if (totalEl) totalEl.textContent = `₹${order.total}`;
-                }
-                if (typeof window.showClientToast === 'function') {
-                    window.showClientToast('🎉 Order placed successfully! Runner dispatched.', 'success', 'check_circle');
-                }
-            } else {
-                throw new Error(orderRes?.error || 'Order placement failed');
-            }
-        } catch (err) {
-            console.error('[Checkout Error]:', err);
-            const errBanner = document.getElementById('checkout-error-banner');
-            const errMsg = document.getElementById('checkout-error-msg');
-            if (errBanner) {
-                errBanner.classList.remove('hidden');
-                if (errMsg) errMsg.textContent = err.message || 'Please check your connection and try again.';
-            }
-            if (tapBtn) {
-                tapBtn.disabled = false;
-                tapBtn.innerHTML = `<span class="material-symbols-outlined text-base pointer-events-none">bolt</span> <span class="pointer-events-none">⚡ 1-Tap Quick Place (₹${window.cartTotalCache || 0})</span>`;
-            }
-            if (typeof resetSliderUI === 'function') {
-                resetSliderUI();
-            } else {
-                const sliderTextEl = document.getElementById('pay-slider-text');
-                if (sliderTextEl) {
-                    sliderTextEl.textContent = `Slide to Confirm Order ₹${window.cartTotalCache || ''}`;
-                    sliderTextEl.style.color = '';
-                }
-                const sliderThumbEl = document.getElementById('pay-slider-thumb');
-                if (sliderThumbEl) {
-                    sliderThumbEl.style.cursor = 'grab';
-                    const icon = sliderThumbEl.querySelector('.material-symbols-outlined');
+                if (sliderThumb) {
+                    sliderThumb.style.cursor = 'grab';
+                    const icon = sliderThumb.querySelector('.material-symbols-outlined');
                     if (icon) icon.textContent = 'arrow_forward';
                 }
+            };
+
+            function getMaxDrag() {
+                const trackRect = sliderTrack.getBoundingClientRect();
+                const thumbRect = sliderThumb.getBoundingClientRect();
+                const trackWidth = trackRect.width || sliderTrack.clientWidth;
+                const thumbWidth = thumbRect.width || sliderThumb.clientWidth || 50;
+                return Math.max(0, trackWidth - thumbWidth - 8);
             }
-            confirmed = false;
-            isSubmitting = false;
-        }
-    }
 
-    // Expose globally for instant zero-latency touch and delegated triggers
-    window.executeOrderPlacement = executeOrderPlacement;
+            function setSliderPosition(offset, smooth = false) {
+                const maxDrag = getMaxDrag();
+                currentOffset = Math.max(0, Math.min(maxDrag, offset));
 
-    // Step 6: Google Sign-In button on Checkout
-    document.getElementById('btn-checkout-google-signin')?.addEventListener('click', () => {
-        const btn = document.getElementById('btn-checkout-google-signin');
-        const label = document.getElementById('btn-checkout-google-text');
-        const origLabel = label ? label.textContent : 'Continue with Google';
-        if (btn) btn.disabled = true;
-        if (label) label.textContent = 'Connecting to Google...';
+                sliderThumb.style.transition = smooth ? 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)' : 'none';
+                sliderThumb.style.transform = `translateX(${currentOffset}px)`;
 
-        const restoreBtn = () => {
-            if (btn) btn.disabled = false;
-            if (label) label.textContent = origLabel;
-        };
+                if (sliderProgress) {
+                    sliderProgress.style.transition = smooth ? 'width 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)' : 'none';
+                    sliderProgress.style.width = `${currentOffset + 25}px`;
+                }
+            }
 
-        if (typeof window.promptGoogleAuth === 'function') {
-            window.promptGoogleAuth(
-                async (user) => {
-                    restoreBtn();
-                    if (typeof window.showClientToast === 'function') {
-                        window.showClientToast(`✓ Verified as ${user.name || 'Student'}!`, 'success', 'verified');
-                    }
-                    if (typeof window.router === 'function') window.router();
-                },
-                (err) => {
-                    restoreBtn();
-                    console.warn('[Checkout Google Auth]:', err);
-                    if (typeof window.showClientToast === 'function') {
-                        window.showClientToast((err && err.message) ? err.message : 'Google sign-in was cancelled or blocked. Please try again.', 'warning', 'lock');
+            function triggerConfirmation() {
+                if (confirmed || isSubmitting) return;
+                confirmed = true;
+                isDragging = false;
+
+                const maxDrag = getMaxDrag();
+                setSliderPosition(maxDrag, true);
+
+                if (sliderText) {
+                    sliderText.textContent = '✓ Order Confirmed!';
+                    sliderText.style.color = '#10b981';
+                }
+                if (sliderThumb) {
+                    sliderThumb.style.cursor = 'default';
+                    const icon = sliderThumb.querySelector('.material-symbols-outlined');
+                    if (icon) icon.textContent = 'check';
+                }
+
+                executeOrderPlacement();
+            }
+
+            function onPointerDown(e) {
+                if (confirmed || isSubmitting) return;
+                if (e.button !== undefined && e.button !== 0) return; // Only left mouse click or touch
+
+                isDragging = true;
+                e.preventDefault();
+
+                const maxDrag = getMaxDrag();
+                const trackRect = sliderTrack.getBoundingClientRect();
+                const thumbRect = sliderThumb.getBoundingClientRect();
+
+                // If user clicked directly on track ahead of thumb (common on laptop trackpads)
+                const clickPosOnTrack = e.clientX - trackRect.left - (thumbRect.width / 2);
+                if (e.target !== sliderThumb && !sliderThumb.contains(e.target)) {
+                    if (clickPosOnTrack >= maxDrag * 0.75) {
+                        // Clicked near end on laptop -> confirm immediately!
+                        triggerConfirmation();
+                        return;
+                    } else {
+                        setSliderPosition(clickPosOnTrack, true);
                     }
                 }
-            );
-        } else {
-            restoreBtn();
-            localStorage.setItem('lpuquick_redirect', '#/checkout');
-            window.location.hash = '#/signin';
-        }
-    });
 
-    const tapToPayBtn = document.getElementById('tap-to-pay-btn');
-    if (tapToPayBtn) {
-        const handleTap = (e) => {
-            if (e) {
+                startPointerX = e.clientX;
+                startOffset = currentOffset;
+
+                try {
+                    sliderThumb.setPointerCapture(e.pointerId);
+                } catch (err) { }
+
+                sliderThumb.style.cursor = 'grabbing';
+                document.body.style.userSelect = 'none';
+            }
+
+            function onPointerMove(e) {
+                if (!isDragging || confirmed || isSubmitting) return;
                 e.preventDefault();
-                e.stopPropagation();
-            }
-            executeOrderPlacement();
-        };
-        tapToPayBtn.onclick = handleTap;
-        tapToPayBtn.addEventListener('touchend', (e) => {
-            e.preventDefault();
-            handleTap(e);
-        }, { passive: false });
-    }
 
-    // Interactive Slider Logic with Robust Pointer Events (100% Laptop & Mobile Support)
-    const sliderTrack = document.getElementById('pay-slider-track');
-    const sliderThumb = document.getElementById('pay-slider-thumb');
-    const sliderProgress = document.getElementById('pay-slider-progress');
-    const sliderText = document.getElementById('pay-slider-text');
+                const deltaX = e.clientX - startPointerX;
+                const targetOffset = startOffset + deltaX;
+                setSliderPosition(targetOffset, false);
 
-    if (sliderTrack && sliderThumb) {
-        let isDragging = false;
-        let startPointerX = 0;
-        let startOffset = 0;
-        let currentOffset = 0;
-        confirmed = false;
-
-        resetSliderUI = function () {
-            confirmed = false;
-            isDragging = false;
-            setSliderPosition(0, true);
-            if (sliderText) {
-                const isSbx = getSelectedPaymentMethod() === 'upi_sandbox';
-                sliderText.textContent = isSbx
-                    ? `Slide to Pay (Sandbox UPI) ₹${window.cartTotalCache || ''}`
-                    : `Slide to Confirm Order ₹${window.cartTotalCache || ''}`;
-                sliderText.style.color = '';
-            }
-            if (sliderThumb) {
-                sliderThumb.style.cursor = 'grab';
-                const icon = sliderThumb.querySelector('.material-symbols-outlined');
-                if (icon) icon.textContent = 'arrow_forward';
-            }
-        };
-
-        function getMaxDrag() {
-            const trackRect = sliderTrack.getBoundingClientRect();
-            const thumbRect = sliderThumb.getBoundingClientRect();
-            const trackWidth = trackRect.width || sliderTrack.clientWidth;
-            const thumbWidth = thumbRect.width || sliderThumb.clientWidth || 50;
-            return Math.max(0, trackWidth - thumbWidth - 8);
-        }
-
-        function setSliderPosition(offset, smooth = false) {
-            const maxDrag = getMaxDrag();
-            currentOffset = Math.max(0, Math.min(maxDrag, offset));
-
-            sliderThumb.style.transition = smooth ? 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)' : 'none';
-            sliderThumb.style.transform = `translateX(${currentOffset}px)`;
-
-            if (sliderProgress) {
-                sliderProgress.style.transition = smooth ? 'width 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)' : 'none';
-                sliderProgress.style.width = `${currentOffset + 25}px`;
-            }
-        }
-
-        function triggerConfirmation() {
-            if (confirmed || isSubmitting) return;
-            confirmed = true;
-            isDragging = false;
-
-            const maxDrag = getMaxDrag();
-            setSliderPosition(maxDrag, true);
-
-            if (sliderText) {
-                sliderText.textContent = '✓ Order Confirmed!';
-                sliderText.style.color = '#10b981';
-            }
-            if (sliderThumb) {
-                sliderThumb.style.cursor = 'default';
-                const icon = sliderThumb.querySelector('.material-symbols-outlined');
-                if (icon) icon.textContent = 'check';
-            }
-
-            executeOrderPlacement();
-        }
-
-        function onPointerDown(e) {
-            if (confirmed || isSubmitting) return;
-            if (e.button !== undefined && e.button !== 0) return; // Only left mouse click or touch
-
-            isDragging = true;
-            e.preventDefault();
-
-            const maxDrag = getMaxDrag();
-            const trackRect = sliderTrack.getBoundingClientRect();
-            const thumbRect = sliderThumb.getBoundingClientRect();
-
-            // If user clicked directly on track ahead of thumb (common on laptop trackpads)
-            const clickPosOnTrack = e.clientX - trackRect.left - (thumbRect.width / 2);
-            if (e.target !== sliderThumb && !sliderThumb.contains(e.target)) {
-                if (clickPosOnTrack >= maxDrag * 0.75) {
-                    // Clicked near end on laptop -> confirm immediately!
+                const maxDrag = getMaxDrag();
+                if (maxDrag > 0 && currentOffset >= maxDrag * 0.85) {
                     triggerConfirmation();
-                    return;
-                } else {
-                    setSliderPosition(clickPosOnTrack, true);
                 }
             }
 
-            startPointerX = e.clientX;
-            startOffset = currentOffset;
+            function onPointerUp(e) {
+                if (!isDragging || confirmed) return;
+                isDragging = false;
+                document.body.style.userSelect = '';
+                sliderThumb.style.cursor = 'grab';
 
-            try {
-                sliderThumb.setPointerCapture(e.pointerId);
-            } catch (err) { }
+                try {
+                    sliderThumb.releasePointerCapture(e.pointerId);
+                } catch (err) { }
 
-            sliderThumb.style.cursor = 'grabbing';
-            document.body.style.userSelect = 'none';
-        }
-
-        function onPointerMove(e) {
-            if (!isDragging || confirmed || isSubmitting) return;
-            e.preventDefault();
-
-            const deltaX = e.clientX - startPointerX;
-            const targetOffset = startOffset + deltaX;
-            setSliderPosition(targetOffset, false);
-
-            const maxDrag = getMaxDrag();
-            if (maxDrag > 0 && currentOffset >= maxDrag * 0.85) {
-                triggerConfirmation();
+                const maxDrag = getMaxDrag();
+                if (maxDrag > 0 && currentOffset >= maxDrag * 0.65) {
+                    // If dragged at least 65% across on laptop trackpad/mouse, snap to finish!
+                    triggerConfirmation();
+                } else {
+                    // Return smoothly to start
+                    setSliderPosition(0, true);
+                }
             }
+
+            // Unified event listeners supporting Pointer Events, Mouse Events, Touch, and Clicks
+            let lastInputTime = 0;
+            function handleStart(e) {
+                const now = Date.now();
+                if (e.type === 'mousedown' && (now - lastInputTime < 100)) return; // Avoid duplicate pointer+mouse
+                lastInputTime = now;
+                onPointerDown(e);
+            }
+
+            // Pointer event listeners (Modern laptops, trackpads, touchscreens)
+            sliderThumb.addEventListener('pointerdown', handleStart);
+            sliderTrack.addEventListener('pointerdown', handleStart);
+            sliderThumb.addEventListener('pointermove', onPointerMove);
+            window.addEventListener('pointermove', onPointerMove);
+            sliderThumb.addEventListener('pointerup', onPointerUp);
+            sliderThumb.addEventListener('pointercancel', onPointerUp);
+            window.addEventListener('pointerup', onPointerUp);
+
+            // Standard Mouse event listeners (Laptops, trackpads & desktops fallback)
+            sliderThumb.addEventListener('mousedown', handleStart);
+            sliderTrack.addEventListener('mousedown', handleStart);
+            window.addEventListener('mousemove', (e) => {
+                if (isDragging) onPointerMove(e);
+            });
+            window.addEventListener('mouseup', (e) => {
+                if (isDragging) onPointerUp(e);
+            });
+
+            // Direct track click for easy 1-click confirmation on laptops
+            sliderTrack.addEventListener('click', (e) => {
+                if (confirmed || isSubmitting) return;
+                const trackRect = sliderTrack.getBoundingClientRect();
+                const clickX = e.clientX - trackRect.left;
+                if (clickX >= trackRect.width * 0.5) {
+                    triggerConfirmation();
+                }
+            });
+
+            // Fallback touch listeners for mobile WebKit
+            sliderThumb.addEventListener('touchstart', (e) => {
+                if (e.touches && e.touches[0]) handleStart(e.touches[0]);
+            }, { passive: true });
+            window.addEventListener('touchmove', (e) => {
+                if (isDragging && e.touches && e.touches[0]) onPointerMove(e.touches[0]);
+            }, { passive: true });
+            window.addEventListener('touchend', (e) => {
+                if (isDragging) onPointerUp(e.changedTouches ? e.changedTouches[0] : e);
+            });
+
+            // Keyboard accessibility for laptop / desktop users
+            sliderTrack.setAttribute('tabindex', '0');
+            sliderTrack.setAttribute('role', 'slider');
+            sliderTrack.setAttribute('aria-label', 'Slide to confirm order');
+            sliderTrack.addEventListener('keydown', (e) => {
+                if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    triggerConfirmation();
+                }
+            });
         }
+    };
 
-        function onPointerUp(e) {
-            if (!isDragging || confirmed) return;
-            isDragging = false;
-            document.body.style.userSelect = '';
-            sliderThumb.style.cursor = 'grab';
 
-            try {
-                sliderThumb.releasePointerCapture(e.pointerId);
-            } catch (err) { }
+    window.switchOrderMode = function (mode) {
+        window.activeCheckoutOrderMode = mode;
+        window.__currentSandboxAttemptKey = null;
+        const isTakeaway = (mode === 'TAKEAWAY');
 
-            const maxDrag = getMaxDrag();
-            if (maxDrag > 0 && currentOffset >= maxDrag * 0.65) {
-                // If dragged at least 65% across on laptop trackpad/mouse, snap to finish!
-                triggerConfirmation();
+        const delBtn = document.getElementById('mode-btn-delivery');
+        const takBtn = document.getElementById('mode-btn-takeaway');
+        if (delBtn && takBtn) {
+            if (isTakeaway) {
+                takBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-emerald-600 text-white shadow-md ring-2 ring-emerald-500/50';
+                delBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 text-slate-700';
             } else {
-                // Return smoothly to start
-                setSliderPosition(0, true);
+                delBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-blue-600 text-white shadow-md ring-2 ring-blue-500/50';
+                takBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 text-slate-700';
             }
         }
 
-        // Unified event listeners supporting Pointer Events, Mouse Events, Touch, and Clicks
-        let lastInputTime = 0;
-        function handleStart(e) {
-            const now = Date.now();
-            if (e.type === 'mousedown' && (now - lastInputTime < 100)) return; // Avoid duplicate pointer+mouse
-            lastInputTime = now;
-            onPointerDown(e);
-        }
+        const addrCard = document.getElementById('checkout-delivery-address-card');
+        const pickupCard = document.getElementById('checkout-store-pickup-card');
+        if (addrCard) addrCard.classList.toggle('hidden', isTakeaway);
+        if (pickupCard) pickupCard.classList.toggle('hidden', !isTakeaway);
 
-        // Pointer event listeners (Modern laptops, trackpads, touchscreens)
-        sliderThumb.addEventListener('pointerdown', handleStart);
-        sliderTrack.addEventListener('pointerdown', handleStart);
-        sliderThumb.addEventListener('pointermove', onPointerMove);
-        window.addEventListener('pointermove', onPointerMove);
-        sliderThumb.addEventListener('pointerup', onPointerUp);
-        sliderThumb.addEventListener('pointercancel', onPointerUp);
-        window.addEventListener('pointerup', onPointerUp);
-
-        // Standard Mouse event listeners (Laptops, trackpads & desktops fallback)
-        sliderThumb.addEventListener('mousedown', handleStart);
-        sliderTrack.addEventListener('mousedown', handleStart);
-        window.addEventListener('mousemove', (e) => {
-            if (isDragging) onPointerMove(e);
-        });
-        window.addEventListener('mouseup', (e) => {
-            if (isDragging) onPointerUp(e);
-        });
-
-        // Direct track click for easy 1-click confirmation on laptops
-        sliderTrack.addEventListener('click', (e) => {
-            if (confirmed || isSubmitting) return;
-            const trackRect = sliderTrack.getBoundingClientRect();
-            const clickX = e.clientX - trackRect.left;
-            if (clickX >= trackRect.width * 0.5) {
-                triggerConfirmation();
-            }
-        });
-
-        // Fallback touch listeners for mobile WebKit
-        sliderThumb.addEventListener('touchstart', (e) => {
-            if (e.touches && e.touches[0]) handleStart(e.touches[0]);
-        }, { passive: true });
-        window.addEventListener('touchmove', (e) => {
-            if (isDragging && e.touches && e.touches[0]) onPointerMove(e.touches[0]);
-        }, { passive: true });
-        window.addEventListener('touchend', (e) => {
-            if (isDragging) onPointerUp(e.changedTouches ? e.changedTouches[0] : e);
-        });
-
-        // Keyboard accessibility for laptop / desktop users
-        sliderTrack.setAttribute('tabindex', '0');
-        sliderTrack.setAttribute('role', 'slider');
-        sliderTrack.setAttribute('aria-label', 'Slide to confirm order');
-        sliderTrack.addEventListener('keydown', (e) => {
-            if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                triggerConfirmation();
-            }
-        });
-    }
-};
-
-
-window.switchOrderMode = function (mode) {
-    window.activeCheckoutOrderMode = mode;
-    window.__currentSandboxAttemptKey = null;
-    const isTakeaway = (mode === 'TAKEAWAY');
-
-    const delBtn = document.getElementById('mode-btn-delivery');
-    const takBtn = document.getElementById('mode-btn-takeaway');
-    if (delBtn && takBtn) {
-        if (isTakeaway) {
-            takBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-emerald-600 text-white shadow-md ring-2 ring-emerald-500/50';
-            delBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 text-slate-700';
-        } else {
-            delBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-blue-600 text-white shadow-md ring-2 ring-blue-500/50';
-            takBtn.className = 'flex-1 py-3 px-3 sm:px-4 rounded-2xl font-black text-xs sm:text-sm flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 text-slate-700';
-        }
-    }
-
-    const addrCard = document.getElementById('checkout-delivery-address-card');
-    const pickupCard = document.getElementById('checkout-store-pickup-card');
-    if (addrCard) addrCard.classList.toggle('hidden', isTakeaway);
-    if (pickupCard) pickupCard.classList.toggle('hidden', !isTakeaway);
-
-    if (typeof updateCheckoutDOMBill === 'function') updateCheckoutDOMBill();
-};
+        if (typeof updateCheckoutDOMBill === 'function') updateCheckoutDOMBill();
+    };

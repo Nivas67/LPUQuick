@@ -175,11 +175,10 @@ window.pageInits.flowassist = function() {
         // User bubble
         const userBubble = document.createElement('div');
         userBubble.className = 'flex justify-end';
-        userBubble.innerHTML = `
-            <div class="bg-emerald text-white rounded-3xl rounded-tr-sm px-4 sm:px-5 py-2.5 sm:py-3 max-w-md shadow-sm text-xs sm:text-sm">
-                ${text}
-            </div>
-        `;
+        const userBubbleInner = document.createElement('div');
+        userBubbleInner.className = 'bg-emerald text-white rounded-3xl rounded-tr-sm px-4 sm:px-5 py-2.5 sm:py-3 max-w-md shadow-sm text-xs sm:text-sm';
+        userBubbleInner.textContent = text;
+        userBubble.appendChild(userBubbleInner);
         chatMessages.appendChild(userBubble);
         if (chatInput) chatInput.value = '';
         chatMessages.scrollTop = chatMessages.scrollHeight;

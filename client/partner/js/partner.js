@@ -36,6 +36,24 @@ function togglePasswordVisibility(id) {
     el.type = el.type === 'password' ? 'text' : 'password';
 }
 
+function escapePartnerHtml(val) {
+    if (val === null || val === undefined) return '';
+    return String(val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function escapePartnerCsvCell(val) {
+    let s = String(val === null || val === undefined ? '' : val);
+    if (/^[=+\-@\t\r]/.test(s)) {
+        s = "'" + s;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
+}
+
 function showPartnerToast(message, type = 'info') {
     const container = document.getElementById('partner-toast');
     if (!container) return;
@@ -45,7 +63,7 @@ function showPartnerToast(message, type = 'info') {
     toast.className = `p-3.5 rounded-xl shadow-lg text-xs font-bold flex items-center gap-2 transform transition-all duration-300 pointer-events-auto ${bgClass}`;
     toast.innerHTML = `
         <span class="material-symbols-outlined text-sm">${type === 'error' ? 'error' : (type === 'success' ? 'check_circle' : 'info')}</span>
-        <span>${message}</span>
+        <span>${escapePartnerHtml(message)}</span>
     `;
 
     container.appendChild(toast);
@@ -282,18 +300,18 @@ function renderHostelMatrix(breakdown) {
             <tr class="hover:bg-slate-50/80 transition-colors">
                 <td class="font-black text-slate-900 flex items-center gap-1.5">
                     <span class="w-2 h-2 rounded-full bg-blue-600"></span>
-                    <span>${item.hostel_id}</span>
+                    <span>${escapePartnerHtml(item.hostel_id)}</span>
                 </td>
                 <td class="font-bold text-slate-700">
-                    ${item.completed_orders} / ${item.total_orders}
-                    <span class="block text-[10px] text-slate-400 font-normal">🛵 ${item.delivery_orders || 0} Del • 🛍️ ${item.takeaway_orders || 0} Tak</span>
+                    ${Number(item.completed_orders || 0)} / ${Number(item.total_orders || 0)}
+                    <span class="block text-[10px] text-slate-400 font-normal">🛵 ${Number(item.delivery_orders || 0)} Del • 🛍️ ${Number(item.takeaway_orders || 0)} Tak</span>
                 </td>
                 <td class="font-black text-[#0066cc]">${formatCurrency(item.revenue)}</td>
                 <td class="text-emerald-700 font-bold">${formatCurrency(item.cash_collection)}</td>
                 <td class="text-blue-700 font-bold">${formatCurrency(item.online_collection)}</td>
                 <td class="text-rose-700 font-bold">${formatCurrency(item.total_expenses)}</td>
                 <td class="font-black text-emerald-800">${formatCurrency(item.net_profit)}</td>
-                <td><span class="badge-pill bg-blue-50 text-blue-700 font-black">${item.profit_sharing_percentage || 50}%</span></td>
+                <td><span class="badge-pill bg-blue-50 text-blue-700 font-black">${Number(item.profit_sharing_percentage || 50)}%</span></td>
                 <td class="font-black text-amber-900">${formatCurrency(item.partner_share || 0)}</td>
             </tr>
         `;
@@ -341,12 +359,12 @@ async function loadInvestments() {
 
         tbody.innerHTML = investments.map(i => `
             <tr class="hover:bg-slate-50 transition-colors">
-                <td class="font-bold text-slate-800">${i.investment_date || '--'}</td>
-                <td><span class="badge-pill ${i.investment_type === 'INITIAL' ? 'bg-purple-50 text-purple-700 border border-purple-200' : 'bg-blue-50 text-blue-700 border border-blue-200'}">${i.investment_type}</span></td>
-                <td class="font-bold text-slate-700">${i.hostel_id}</td>
+                <td class="font-bold text-slate-800">${escapePartnerHtml(i.investment_date || '--')}</td>
+                <td><span class="badge-pill ${i.investment_type === 'INITIAL' ? 'bg-purple-50 text-purple-700 border border-purple-200' : 'bg-blue-50 text-blue-700 border border-blue-200'}">${escapePartnerHtml(i.investment_type)}</span></td>
+                <td class="font-bold text-slate-700">${escapePartnerHtml(i.hostel_id)}</td>
                 <td class="font-black text-slate-900">${formatCurrency(i.amount)}</td>
-                <td class="font-mono text-[11px] text-slate-500">${i.transaction_reference || 'N/A'}</td>
-                <td class="text-slate-600 text-xs">${i.description || 'Capital contribution'}</td>
+                <td class="font-mono text-[11px] text-slate-500">${escapePartnerHtml(i.transaction_reference || 'N/A')}</td>
+                <td class="text-slate-600 text-xs">${escapePartnerHtml(i.description || 'Capital contribution')}</td>
             </tr>
         `).join('');
     } catch (e) {
@@ -372,11 +390,11 @@ async function loadPayments() {
 
         tbody.innerHTML = payments.map(p => `
             <tr class="hover:bg-slate-50 transition-colors">
-                <td class="font-bold text-slate-800">${p.payment_date || '--'}</td>
+                <td class="font-bold text-slate-800">${escapePartnerHtml(p.payment_date || '--')}</td>
                 <td class="font-black text-emerald-700">${formatCurrency(p.amount)}</td>
-                <td><span class="badge-pill bg-slate-100 text-slate-800 border border-slate-200">${p.payment_method}</span></td>
-                <td class="font-mono text-[11px] text-slate-600 font-semibold">${p.transaction_id || 'N/A'}</td>
-                <td class="text-slate-600 text-xs">${p.remarks || 'Partner settlement payout'}</td>
+                <td><span class="badge-pill bg-slate-100 text-slate-800 border border-slate-200">${escapePartnerHtml(p.payment_method)}</span></td>
+                <td class="font-mono text-[11px] text-slate-600 font-semibold">${escapePartnerHtml(p.transaction_id || 'N/A')}</td>
+                <td class="text-slate-600 text-xs">${escapePartnerHtml(p.remarks || 'Partner settlement payout')}</td>
                 <td><span class="badge-pill bg-emerald-50 text-emerald-700 border border-emerald-200">CONFIRMED</span></td>
             </tr>
         `).join('');
@@ -437,7 +455,7 @@ function exportPartnerCSV() {
         ['Owner Profit Share', dashboardState.owner_profit_share || 0]
     ];
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + rows.map(e => e.map(cell => `"${cell}"`).join(',')).join('\n');
+    const csvContent = 'data:text/csv;charset=utf-8,' + rows.map(e => e.map(cell => escapePartnerCsvCell(cell)).join(',')).join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);

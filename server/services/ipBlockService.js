@@ -73,29 +73,33 @@ function normalizeIp(ip) {
 function extractClientIp(req) {
     if (!req) return '';
     const headers = req.headers || {};
+    const trustVercelEdge = Boolean(process.env.VERCEL);
+    const trustForwardedProxy = String(process.env.TRUST_PROXY_HEADERS || '').toLowerCase() === 'true';
 
-    // 1. Vercel Edge Forwarded IP
-    const vercelIp = headers['x-vercel-forwarded-for'];
-    if (vercelIp && typeof vercelIp === 'string' && vercelIp.trim()) {
-        const first = vercelIp.split(',')[0].trim();
-        if (first) return normalizeIp(first);
+    // 1. Vercel Edge Forwarded IP (only authoritative on Vercel runtime)
+    if (trustVercelEdge) {
+        const vercelIp = headers['x-vercel-forwarded-for'];
+        if (vercelIp && typeof vercelIp === 'string' && vercelIp.trim()) {
+            const first = vercelIp.split(',')[0].trim();
+            if (first) return normalizeIp(first);
+        }
     }
 
-    // 2. X-Real-IP set by trusted upstream Vercel / Nginx proxy
-    const realIp = headers['x-real-ip'];
-    if (realIp && typeof realIp === 'string' && realIp.trim()) {
-        return normalizeIp(realIp.trim());
+    // 2. Trusted Reverse Proxy Headers
+    if (trustVercelEdge || trustForwardedProxy) {
+        const realIp = headers['x-real-ip'];
+        if (realIp && typeof realIp === 'string' && realIp.trim()) {
+            return normalizeIp(realIp.trim());
+        }
+        const forwarded = headers['x-forwarded-for'];
+        if (forwarded && typeof forwarded === 'string') {
+            const client = forwarded.split(',')[0].trim();
+            if (client) return normalizeIp(client);
+        }
     }
 
-    // 3. Fallback: X-Forwarded-For
-    const forwarded = headers['x-forwarded-for'];
-    if (forwarded && typeof forwarded === 'string') {
-        const client = forwarded.split(',')[0].trim();
-        if (client) return normalizeIp(client);
-    }
-
-    // 5. Socket Remote Address / Express req.ip
-    const remote = req.socket ? req.socket.remoteAddress : (req.connection ? req.connection.remoteAddress : req.ip);
+    // 3. Socket Remote Address / Express req.ip
+    const remote = req.ip || (req.socket ? req.socket.remoteAddress : (req.connection ? req.connection.remoteAddress : ''));
     return normalizeIp(remote || '');
 }
 

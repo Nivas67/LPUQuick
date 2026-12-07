@@ -482,314 +482,333 @@ router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook'
 });
 
 // POST /api/food/config
-    router.post('/config', requireAdmin, requireRole('owner'), async (req, res) => {
-        try {
-            const {
-                assignment_method,
-                specific_cook_id,
-                default_prep_time_minutes,
-                busy_threshold,
-                auto_assign_enabled
-            } = req.body || {};
+router.post('/config', requireAdmin, requireRole('owner'), async (req, res) => {
+    try {
+        const {
+            assignment_method,
+            specific_cook_id,
+            default_prep_time_minutes,
+            busy_threshold,
+            auto_assign_enabled
+        } = req.body || {};
 
-            const validMethods = ['least_loaded', 'round_robin', 'specific_cook'];
-            const current = await foodOrderService.syncFoodConfigFromCloud(true);
-            const updated = {
-                ...current,
-                ...(assignment_method && validMethods.includes(assignment_method) ? { assignment_method } : {}),
-                ...(specific_cook_id !== undefined ? { specific_cook_id: specific_cook_id || null } : {}),
-                ...(default_prep_time_minutes !== undefined ? { default_prep_time_minutes: Math.max(5, Math.min(120, Number(default_prep_time_minutes) || 15)) } : {}),
-                ...(busy_threshold !== undefined ? { busy_threshold: Math.max(1, Math.min(20, Number(busy_threshold) || 3)) } : {}),
-                ...(auto_assign_enabled !== undefined ? { auto_assign_enabled: Boolean(auto_assign_enabled) } : {})
-            };
-            const saved = await foodOrderService.saveFoodConfig(updated);
-            res.json({ success: true, config: saved, message: 'Food Department assignment configuration updated.' });
-        } catch (err) {
-            console.error('[Food Config Save Error]:', err);
-            res.status(500).json({ success: false, error: 'Failed to update food department configuration.' });
-        }
-    });
-
-    // GET /api/food/cooks
-    router.get('/cooks', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
-        try {
-            const cooks = await buildEnrichedCooksList(req.admin);
-            res.json({ success: true, cooks });
-        } catch (err) {
-            console.error('[Food Cooks Fetch Error]:', err);
-            res.status(500).json({ success: false, error: 'Failed to load cooks list.' });
-        }
-    });
-
-    // POST /api/food/cooks/:id/availability (Set cook availability: Available | Busy | Offline)
-    async function handleCookAvailabilityUpdate(req, res) {
-        try {
-            const { id } = req.params;
-            const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
-            const managerMode = isManagerOrOwner(req.admin);
-            const isSelf = req.admin?.id === id;
-
-            if (!isOwner && !isSelf) {
-                if (!managerMode) {
-                    return res.status(403).json({
-                        success: false,
-                        code: 'FORBIDDEN',
-                        error: 'Forbidden: Cooks may only update their own availability.'
-                    });
-                }
-                const allStaff = await supabaseDb.staff.getAllStaff();
-                const target = (allStaff || []).find(s => s.id === id);
-                if (!target) return res.status(404).json({ success: false, error: 'Cook not found.' });
-                const adminHostels = getScopedHostelsForAdmin(req.admin);
-                const sharesHostel = adminHostels.some(h => foodOrderService.isCookAuthorizedForHostel(target, h));
-                if (!sharesHostel) {
-                    return res.status(403).json({
-                        success: false,
-                        code: 'FORBIDDEN',
-                        error: 'Forbidden: This cook is not assigned to your hostel.'
-                    });
-                }
-            }
-
-            const rawInput = req.body?.availability ?? req.body?.status ?? (req.body?.is_on_duty !== undefined ? (req.body.is_on_duty ? 'Available' : 'Offline') : null);
-            if (rawInput === null || rawInput === undefined) {
-                return res.status(400).json({ success: false, error: 'availability (Available, Busy, or Offline) is required' });
-            }
-
-            const result = await foodOrderService.setCookAvailability(id, rawInput, {
-                mode: 'manual',
-                updatedBy: req.admin?.name || 'Admin'
-            });
-
-            res.json({
-                success: true,
-                cook_id: id,
-                availability: result.availability,
-                duty_status: result.availability === 'Offline' ? 'OFF_DUTY' : 'ON_DUTY',
-                is_on_duty: result.availability !== 'Offline',
-                updated_at: result.updated_at
-            });
-        } catch (err) {
-            res.status(500).json({ success: false, error: err.message });
-        }
+        const validMethods = ['least_loaded', 'round_robin', 'specific_cook'];
+        const current = await foodOrderService.syncFoodConfigFromCloud(true);
+        const updated = {
+            ...current,
+            ...(assignment_method && validMethods.includes(assignment_method) ? { assignment_method } : {}),
+            ...(specific_cook_id !== undefined ? { specific_cook_id: specific_cook_id || null } : {}),
+            ...(default_prep_time_minutes !== undefined ? { default_prep_time_minutes: Math.max(5, Math.min(120, Number(default_prep_time_minutes) || 15)) } : {}),
+            ...(busy_threshold !== undefined ? { busy_threshold: Math.max(1, Math.min(20, Number(busy_threshold) || 3)) } : {}),
+            ...(auto_assign_enabled !== undefined ? { auto_assign_enabled: Boolean(auto_assign_enabled) } : {})
+        };
+        const saved = await foodOrderService.saveFoodConfig(updated);
+        res.json({ success: true, config: saved, message: 'Food Department assignment configuration updated.' });
+    } catch (err) {
+        console.error('[Food Config Save Error]:', err);
+        res.status(500).json({ success: false, error: 'Failed to update food department configuration.' });
     }
-    router.post('/cooks/:id/availability', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), handleCookAvailabilityUpdate);
-    router.put('/cooks/:id/availability', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), handleCookAvailabilityUpdate);
+});
 
-    // PUT /api/food/cooks/:id/hostels (Assign specific/multiple hostels to a cook - Owner Only)
-    router.put('/cooks/:id/hostels', requireAdmin, requireRole('owner'), async (req, res) => {
-        try {
-            const { id } = req.params;
-            const { assigned_hostels, assigned_hostel_id } = req.body || {};
-            const hostelsList = Array.isArray(assigned_hostels)
-                ? assigned_hostels.map(h => foodOrderService.normalizeHostelId(h)).filter(Boolean)
-                : (assigned_hostel_id ? [foodOrderService.normalizeHostelId(assigned_hostel_id)].filter(Boolean) : []);
+// GET /api/food/cooks
+router.get('/cooks', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
+    try {
+        const cooks = await buildEnrichedCooksList(req.admin);
+        res.json({ success: true, cooks });
+    } catch (err) {
+        console.error('[Food Cooks Fetch Error]:', err);
+        res.status(500).json({ success: false, error: 'Failed to load cooks list.' });
+    }
+});
 
-            const updated = await supabaseDb.staff.updateStaff(id, {
-                assigned_hostels: hostelsList,
-                assigned_hostel_id: hostelsList[0] || null
-            });
-            res.json({
-                success: true,
-                cook: updated,
-                assigned_hostels: hostelsList,
-                message: `Cook hostel authorization updated to ${hostelsList.join(', ') || 'None'}.`
-            });
-        } catch (err) {
-            res.status(500).json({ success: false, error: err.message });
-        }
-    });
+// POST /api/food/cooks/:id/availability (Set cook availability: Available | Busy | Offline)
+async function handleCookAvailabilityUpdate(req, res) {
+    try {
+        const { id } = req.params;
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const managerMode = isManagerOrOwner(req.admin);
+        const isSelf = req.admin?.id === id;
 
-    // GET /api/food/products
-    router.get('/products', requireAdmin, requireRole('owner', 'store_manager', 'inventory_manager', 'cook', 'food_department', 'food'), async (req, res) => {
-        try {
-            const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
-            const reqHostel = req.query.hostel_id && req.query.hostel_id !== 'ALL' && req.query.hostel_id !== 'all'
-                ? foodOrderService.normalizeHostelId(req.query.hostel_id)
-                : null;
-
-                let targetHostel = reqHostel || (isOwner ? 'ALL' : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || null));
-                if (!isOwner && (!targetHostel || !req.admin.canAccessHostel || !req.admin.canAccessHostel(targetHostel))) {
-                    return res.status(403).json({
-                        success: false,
-                        code: 'FORBIDDEN',
-                error: 'Forbidden: You do not have access to view this kitchen menu.'
-                    });
-                }
-
-                const allProds = await supabaseDb.products.getAll({
-                    includeInactive: true,
-                    hostel_id: targetHostel,
-                    force: req.query.force === 'true'
-                });
-
-                const canSeeCost = isOwner || (Array.isArray(req.admin?.roles) && req.admin.roles.includes('store_manager'));
-                const foodProds = (allProds || [])
-                    .filter(p => p && !p.deleted && foodOrderService.isFoodProduct(p))
-                    .map(p => {
-                        if (canSeeCost) return p;
-                        const { cost_price, profit_margin, ...safeProd } = p;
-                        return safeProd;
-                    });
-
-                res.json({ success: true, hostel_id: targetHostel, products: foodProds });
-            } catch (err) {
-                console.error('[Food Products Fetch Error]:', err);
-                res.status(500).json({ success: false, error: 'Failed to load kitchen products.' });
-            }
-        });
-
-    // POST /api/food/products/:id/stock (Hostel-isolated stock adjustment for food products)
-    router.post('/products/:id/stock', requireAdmin, requireRole('owner', 'store_manager', 'inventory_manager', 'cook', 'food_department', 'food'), async (req, res) => {
-        try {
-            const { id } = req.params;
-            const { stock_left, in_stock, hostel_id } = req.body || {};
-            const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
-
-            let targetHostel = hostel_id && hostel_id !== 'ALL' && hostel_id !== 'all'
-                ? foodOrderService.normalizeHostelId(hostel_id)
-            : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || (isOwner ? 'BH-13' : null));
-
-                if (!isOwner && (!targetHostel || !req.admin?.canAccessHostel || !req.admin.canAccessHostel(targetHostel))) {
-                    return res.status(403).json({
-                        success: false,
-                        code: 'FORBIDDEN',
-                error: 'Forbidden: You are not authorized to modify stock for this hostel.'
-                    });
-                }
-
-                const existing = await supabaseDb.products.getById(id, targetHostel, true);
-                if (!existing || existing.deleted) {
-                    return res.status(404).json({ success: false, error: `Food product not found in ${targetHostel}.` });
-                }
-                if (!foodOrderService.isFoodProduct(existing)) {
-                    return res.status(403).json({
-                        success: false,
-                        code: 'NOT_FOOD_PRODUCT',
-                        error: 'Only Instant Food products may be modified from the Food Department.'
-                    });
-                }
-
-                const cleanStock = stock_left !== undefined ? Math.max(0, parseInt(stock_left, 10) || 0) : (existing.stock_left || 0);
-                const cleanInStock = in_stock !== undefined ? Boolean(in_stock && cleanStock > 0) : (cleanStock > 0);
-
-                const updatedInv = await supabaseDb.inventory.setProductStock(targetHostel, id, {
-                    stock_left: cleanStock,
-                    in_stock: cleanInStock,
-                    deleted: false
-                });
-
-                cache.invalidateProducts();
-                cache.clearByPrefix('home:');
-                cache.clearByPrefix('products:');
-                cache.clearByPrefix('inventory:');
-
-                broadcastSiblingFoodInventory(id, updatedInv.stock_left, updatedInv.in_stock, targetHostel);
-                const fresh = await supabaseDb.products.getById(id, targetHostel, true);
-                if (typeof broadcastCatalogUpdate === 'function' && fresh) {
-                    broadcastCatalogUpdate(id, targetHostel, 'update', fresh);
-                }
-
-                res.json({
-                    success: true,
-                    hostel_id: targetHostel,
-                    product: fresh || { ...existing, stock_left: updatedInv.stock_left, in_stock: updatedInv.in_stock },
-                    message: `Stock updated to ${updatedInv.stock_left} for ${targetHostel}`
-                });
-            } catch (err) {
-                console.error('[Food Stock Update Error]:', err);
-                res.status(err.status || 500).json({ success: false, error: err.message });
-            }
-        });
-
-    // GET /api/food/orders (Backend-scoped live kitchen queue + filters)
-    router.get('/orders', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
-        try {
-            const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
-            const managerMode = isManagerOrOwner(req.admin);
-
-            if (!isOwner && !managerMode && req.query.cook_id && req.query.cook_id !== req.admin.id) {
+        if (!isOwner && !isSelf) {
+            if (!managerMode) {
                 return res.status(403).json({
                     success: false,
                     code: 'FORBIDDEN',
-                    error: 'Forbidden: Cooks may only view their own assigned kitchen orders.'
+                    error: 'Forbidden: Cooks may only update their own availability.'
                 });
             }
-            if (!isOwner && req.query.hostel_id && req.query.hostel_id !== 'ALL' && req.query.hostel_id !== 'all') {
-                if (req.admin.canAccessHostel && !req.admin.canAccessHostel(req.query.hostel_id)) {
-                    return res.status(403).json({
-                        success: false,
-                        code: 'FORBIDDEN',
-                        error: `Forbidden: You do not have permission to view ${req.query.hostel_id} kitchen orders.`
-                    });
-                }
+            const allStaff = await supabaseDb.staff.getAllStaff();
+            const target = (allStaff || []).find(s => s.id === id);
+            if (!target) return res.status(404).json({ success: false, error: 'Cook not found.' });
+            const targetParsed = parseFoodStaffRoles(target);
+            if (targetParsed.isOwner || targetParsed.roles.includes('owner')) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN',
+                    error: 'Forbidden: Only owner accounts can update their own availability.'
+                });
             }
+            const targetIsCook = targetParsed.roles.some(r => ['cook', 'food_department', 'food'].includes(String(r || '').toLowerCase()));
+            if (!targetIsCook) {
+                return res.status(400).json({ success: false, error: 'Selected staff member is not a kitchen cook.' });
+            }
+            const adminHostels = getScopedHostelsForAdmin(req.admin);
+            const sharesHostel = adminHostels.some(h => foodOrderService.isCookAuthorizedForHostel(target, h));
+            if (!sharesHostel) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN',
+                    error: 'Forbidden: This cook is not assigned to your hostel.'
+                });
+            }
+        }
 
-            const { orders } = await loadMergedFoodOrdersForAdmin(req.admin, {
-                hostel_id: req.query.hostel_id,
-                cook_id: req.query.cook_id,
-                status: req.query.status,
-                date: req.query.date,
-                search: req.query.search
+        const rawInput = req.body?.availability ?? req.body?.status ?? (req.body?.is_on_duty !== undefined ? (req.body.is_on_duty ? 'Available' : 'Offline') : null);
+        if (rawInput === null || rawInput === undefined) {
+            return res.status(400).json({ success: false, error: 'availability (Available, Busy, or Offline) is required' });
+        }
+
+        const result = await foodOrderService.setCookAvailability(id, rawInput, {
+            mode: 'manual',
+            updatedBy: req.admin?.name || 'Admin'
+        });
+
+        res.json({
+            success: true,
+            cook_id: id,
+            availability: result.availability,
+            duty_status: result.availability === 'Offline' ? 'OFF_DUTY' : 'ON_DUTY',
+            is_on_duty: result.availability !== 'Offline',
+            updated_at: result.updated_at
+        });
+    } catch (err) {
+        console.error('[Food Availability Error]:', err.message);
+        const status = err.status || 500;
+        res.status(status).json({ success: false, error: err.status ? err.message : 'Failed to update cook availability.' });
+    }
+}
+router.post('/cooks/:id/availability', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), handleCookAvailabilityUpdate);
+router.put('/cooks/:id/availability', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), handleCookAvailabilityUpdate);
+
+// PUT /api/food/cooks/:id/hostels (Assign specific/multiple hostels to a cook - Owner Only)
+router.put('/cooks/:id/hostels', requireAdmin, requireRole('owner'), async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { assigned_hostels, assigned_hostel_id } = req.body || {};
+        const hostelsList = Array.isArray(assigned_hostels)
+            ? assigned_hostels.map(h => foodOrderService.normalizeHostelId(h)).filter(Boolean)
+            : (assigned_hostel_id ? [foodOrderService.normalizeHostelId(assigned_hostel_id)].filter(Boolean) : []);
+
+        const updated = await supabaseDb.staff.updateStaff(id, {
+            assigned_hostels: hostelsList,
+            assigned_hostel_id: hostelsList[0] || null
+        });
+        res.json({
+            success: true,
+            cook: updated,
+            assigned_hostels: hostelsList,
+            message: `Cook hostel authorization updated to ${hostelsList.join(', ') || 'None'}.`
+        });
+    } catch (err) {
+        console.error('[Food Availability Error]:', err.message);
+        const status = err.status || 500;
+        res.status(status).json({ success: false, error: err.status ? err.message : 'Failed to update cook availability.' });
+    }
+});
+
+// GET /api/food/products
+router.get('/products', requireAdmin, requireRole('owner', 'store_manager', 'inventory_manager', 'cook', 'food_department', 'food'), async (req, res) => {
+    try {
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const reqHostel = req.query.hostel_id && req.query.hostel_id !== 'ALL' && req.query.hostel_id !== 'all'
+            ? foodOrderService.normalizeHostelId(req.query.hostel_id)
+            : null;
+
+        let targetHostel = reqHostel || (isOwner ? 'ALL' : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || null));
+        if (!isOwner && (!targetHostel || !req.admin.canAccessHostel || !req.admin.canAccessHostel(targetHostel))) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                error: 'Forbidden: You do not have access to view this kitchen menu.'
+            });
+        }
+
+        const allProds = await supabaseDb.products.getAll({
+            includeInactive: true,
+            hostel_id: targetHostel,
+            force: req.query.force === 'true'
+        });
+
+        const canSeeCost = isOwner || (Array.isArray(req.admin?.roles) && req.admin.roles.includes('store_manager'));
+        const foodProds = (allProds || [])
+            .filter(p => p && !p.deleted && foodOrderService.isFoodProduct(p))
+            .map(p => {
+                if (canSeeCost) return p;
+                const { cost_price, profit_margin, ...safeProd } = p;
+                return safeProd;
             });
 
-            res.json({ success: true, orders });
-        } catch (err) {
-            console.error('[Food Orders List Error]:', err);
-            res.status(500).json({ success: false, error: err.message });
-        }
-    });
+        res.json({ success: true, hostel_id: targetHostel, products: foodProds });
+    } catch (err) {
+        console.error('[Food Products Fetch Error]:', err);
+        res.status(500).json({ success: false, error: 'Failed to load kitchen products.' });
+    }
+});
 
-    // GET /api/food/orders/:id
-    router.get('/orders/:id', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
-        try {
-            const { orders } = await loadMergedFoodOrdersForAdmin(req.admin, {});
-            const targetCanon = foodOrderService.canonicalOrderKey(req.params.id);
-            const found = orders.find(o => foodOrderService.canonicalOrderKey(o.order_id || o.id) === targetCanon);
+// POST /api/food/products/:id/stock (Hostel-isolated stock adjustment for food products)
+router.post('/products/:id/stock', requireAdmin, requireRole('owner', 'store_manager', 'inventory_manager', 'cook', 'food_department', 'food'), async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { stock_left, in_stock, hostel_id } = req.body || {};
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
 
-            if (!found) {
-                return res.status(404).json({ success: false, error: 'Food order not found or access denied for your hostel/cook profile.' });
-            }
+        let targetHostel = hostel_id && hostel_id !== 'ALL' && hostel_id !== 'all'
+            ? foodOrderService.normalizeHostelId(hostel_id)
+            : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || (isOwner ? 'BH-13' : null));
 
-            res.json({ success: true, order: found });
-        } catch (err) {
-            res.status(500).json({ success: false, error: err.message });
-        }
-    });
-
-    // POST & PUT /api/food/orders/:id/status (Strict lifecycle transitions + concurrency lock)
-    async function handleFoodStatusUpdate(req, res) {
-        try {
-            const { id } = req.params;
-            const { status, reason, refund_amount } = req.body || {};
-            if (!status) {
-                return res.status(400).json({ success: false, error: 'status is required' });
-            }
-
-            const updated = await foodOrderService.updateFoodOrderStatus(
-                id,
-                status,
-                req.admin?.name || 'Kitchen Staff',
-                reason || '',
-                {
-                    actor: req.admin,
-                    refund_amount
-                }
-            );
-
-            res.json({
-                success: true,
-                order: {
-                    ...updated,
-                    available_actions: foodOrderService.getAvailableActionsForStatus(updated.food_status || updated.status)
-                },
-                message: `Order status updated to "${updated.food_status || updated.status}".`
+        if (!isOwner && (!targetHostel || !req.admin?.canAccessHostel || !req.admin.canAccessHostel(targetHostel))) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                error: 'Forbidden: You are not authorized to modify stock for this hostel.'
             });
-        } catch (err) {
-            res.status(err.status || 400).json({
+        }
+
+        const existing = await supabaseDb.products.getById(id, targetHostel, true);
+        if (!existing || existing.deleted) {
+            return res.status(404).json({ success: false, error: `Food product not found in ${targetHostel}.` });
+        }
+        if (!foodOrderService.isFoodProduct(existing)) {
+            return res.status(403).json({
+                success: false,
+                code: 'NOT_FOOD_PRODUCT',
+                error: 'Only Instant Food products may be modified from the Food Department.'
+            });
+        }
+
+        const cleanStock = stock_left !== undefined ? Math.max(0, parseInt(stock_left, 10) || 0) : (existing.stock_left || 0);
+        const cleanInStock = in_stock !== undefined ? Boolean(in_stock && cleanStock > 0) : (cleanStock > 0);
+
+        const updatedInv = await supabaseDb.inventory.setProductStock(targetHostel, id, {
+            stock_left: cleanStock,
+            in_stock: cleanInStock,
+            deleted: false
+        });
+
+        cache.invalidateProducts();
+        cache.clearByPrefix('home:');
+        cache.clearByPrefix('products:');
+        cache.clearByPrefix('inventory:');
+
+        broadcastSiblingFoodInventory(id, updatedInv.stock_left, updatedInv.in_stock, targetHostel);
+        const fresh = await supabaseDb.products.getById(id, targetHostel, true);
+        if (typeof broadcastCatalogUpdate === 'function' && fresh) {
+            broadcastCatalogUpdate(id, targetHostel, 'update', fresh);
+        }
+
+        res.json({
+            success: true,
+            hostel_id: targetHostel,
+            product: fresh || { ...existing, stock_left: updatedInv.stock_left, in_stock: updatedInv.in_stock },
+            message: `Stock updated to ${updatedInv.stock_left} for ${targetHostel}`
+        });
+    } catch (err) {
+        console.error('[Food Stock Update Error]:', err);
+        res.status(err.status || 500).json({ success: false, error: err.message });
+    }
+});
+
+// GET /api/food/orders (Backend-scoped live kitchen queue + filters)
+router.get('/orders', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
+    try {
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const managerMode = isManagerOrOwner(req.admin);
+
+        if (!isOwner && !managerMode && req.query.cook_id && req.query.cook_id !== req.admin.id) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN',
+                error: 'Forbidden: Cooks may only view their own assigned kitchen orders.'
+            });
+        }
+        if (!isOwner && req.query.hostel_id && req.query.hostel_id !== 'ALL' && req.query.hostel_id !== 'all') {
+            if (req.admin.canAccessHostel && !req.admin.canAccessHostel(req.query.hostel_id)) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN',
+                    error: `Forbidden: You do not have permission to view ${req.query.hostel_id} kitchen orders.`
+                });
+            }
+        }
+
+        const { orders } = await loadMergedFoodOrdersForAdmin(req.admin, {
+            hostel_id: req.query.hostel_id,
+            cook_id: req.query.cook_id,
+            status: req.query.status,
+            date: req.query.date,
+            search: req.query.search
+        });
+
+        res.json({ success: true, orders });
+    } catch (err) {
+        console.error('[Food Orders List Error]:', err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+// GET /api/food/orders/:id
+router.get('/orders/:id', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
+    try {
+        const { orders } = await loadMergedFoodOrdersForAdmin(req.admin, {});
+        const targetCanon = foodOrderService.canonicalOrderKey(req.params.id);
+        const found = orders.find(o => foodOrderService.canonicalOrderKey(o.order_id || o.id) === targetCanon);
+
+        if (!found) {
+            return res.status(404).json({ success: false, error: 'Food order not found or access denied for your hostel/cook profile.' });
+        }
+
+        res.json({ success: true, order: found });
+    } catch (err) {
+        console.error('[Food Availability Error]:', err.message);
+        const status = err.status || 500;
+        res.status(status).json({ success: false, error: err.status ? err.message : 'Failed to update cook availability.' });
+    }
+});
+
+// POST & PUT /api/food/orders/:id/status (Strict lifecycle transitions + concurrency lock)
+async function handleFoodStatusUpdate(req, res) {
+    try {
+        const { id } = req.params;
+        const { status, reason, refund_amount } = req.body || {};
+        if (!status) {
+            return res.status(400).json({ success: false, error: 'status is required' });
+        }
+
+        const updated = await foodOrderService.updateFoodOrderStatus(
+            id,
+            status,
+            req.admin?.name || 'Kitchen Staff',
+            reason || '',
+            {
+                actor: req.admin,
+                refund_amount
+            }
+        );
+
+        res.json({
+            success: true,
+            order: {
+                ...updated,
+                available_actions: foodOrderService.getAvailableActionsForStatus(updated.food_status || updated.status)
+            },
+            message: `Order status updated to "${updated.food_status || updated.status}".`
+        });
+    } catch (err) {
+            const status = err.status || 500;
+            res.status(status).json({
                 success: false,
                 code: err.code || 'STATUS_UPDATE_ERROR',
-                error: err.message
+                error: err.status ? err.message : 'Failed to update food order status.'
             });
         }
     }
@@ -810,12 +829,13 @@ router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook'
                 message: `Order accepted by ${updated.cook_name || req.admin?.name || 'Cook'}.`
             });
         } catch (err) {
-            res.status(err.status || 400).json({
-                success: false,
-                code: err.code || 'ACCEPT_ERROR',
-                error: err.message
-            });
-        }
+                const status = err.status || 500;
+                res.status(status).json({
+                    success: false,
+                    code: err.code || 'ACCEPT_ERROR',
+                error: err.status ? err.message : 'Failed to accept food order.'
+                });
+            }
     });
 
     // POST /api/food/orders/:id/reject (Non-destructive cook rejection -> alerts admin & queues reassignment)
@@ -833,12 +853,13 @@ router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook'
                 message: 'Order rejection logged and admin notified for immediate reassignment.'
             });
         } catch (err) {
-            res.status(err.status || 400).json({
-                success: false,
-                code: err.code || 'REJECT_ERROR',
-                error: err.message
-            });
-        }
+                const status = err.status || 500;
+                res.status(status).json({
+                    success: false,
+                    code: err.code || 'REJECT_ERROR',
+                error: err.status ? err.message : 'Failed to reject food order.'
+                });
+            }
     });
 
     // POST /api/food/orders/:id/reassign (Manual assign/reassign with hostel & availability checks)
@@ -857,12 +878,13 @@ router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook'
                 message: `Order assigned to ${updated.cook_name} successfully.`
             });
         } catch (err) {
-            res.status(err.status || 400).json({
-                success: false,
-                code: err.code || 'REASSIGN_ERROR',
-                error: err.message
-            });
-        }
+                const status = err.status || 500;
+                res.status(status).json({
+                    success: false,
+                    code: err.code || 'REASSIGN_ERROR',
+                error: err.status ? err.message : 'Failed to reassign food order.'
+                });
+            }
     });
 
     // GET /api/food/revenue & GET /api/food/metrics
@@ -909,7 +931,7 @@ router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook'
             });
         } catch (err) {
             console.error('[Food Revenue Error]:', err);
-            res.status(500).json({ success: false, error: err.message });
+            res.status(500).json({ success: false, error: 'Failed to compute food revenue metrics.' });
         }
     }
     router.get('/revenue', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), handleRevenueOrMetricsRequest);

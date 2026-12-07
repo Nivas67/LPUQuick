@@ -36,9 +36,14 @@ if (process.env.NODE_ENV === 'production') {
         if (proto && proto.toLowerCase() !== 'https') {
             const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
             const forwardedHostname = forwardedHost.split(':')[0].toLowerCase();
+            const reqHost = String(req.headers.host || '').split(',')[0].trim();
+            const reqHostname = reqHost.split(':')[0].toLowerCase();
             const safeHost = (forwardedHostname && isAllowedDeploymentHost(forwardedHostname))
                 ? forwardedHost
-                : req.headers.host;
+                : ((reqHostname && isAllowedDeploymentHost(reqHostname)) ? reqHost : null);
+            if (!safeHost) {
+                return res.status(400).json({ error: 'Invalid host header.' });
+            }
             return res.redirect(301, `https://${safeHost}${req.url}`);
         }
         next();
@@ -163,58 +168,63 @@ app.use((req, res, next) => {
     const isMutation = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method);
     if (!isMutation) return next();
 
-    // Webhooks with signature verification or payment callbacks are exempt
-    if (req.path.includes('/webhook') || req.headers['x-gateway-signature']) {
-        return next();
-    }
-
-    const origin = req.headers.origin;
-    const referer = req.headers.referer;
-
-    if (origin) {
-        let originHost = '';
-        let originHostname = '';
-        try {
-            const u = new URL(origin);
-            originHost = u.host;
-            originHostname = u.hostname.toLowerCase();
-        } catch (e) {
-            return res.status(403).json({ error: 'Invalid origin header', code: 'FORBIDDEN_CSRF' });
+        // Explicit payment webhooks with HMAC signature verification are exempt from Origin/Referer checks
+        const exactWebhookPaths = new Set(['/api/payments/sandbox/webhook', '/api/payments/youpi/webhook']);
+        if (exactWebhookPaths.has(req.path)) {
+            return next();
         }
-
-        const isAllowedOrigin = allowedOrigins.some(o => {
-            try { return new URL(o).host === originHost; } catch { return false; }
-        }) || isAllowedDeploymentHost(originHostname) ||
-            (!isProductionRuntime && /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(originHost));
-
-        if (!isAllowedOrigin && originHost !== req.headers.host) {
-            console.warn(`[SECURITY AUDIT] CSRF_BLOCKED: Origin ${origin} does not match host ${req.headers.host} on ${req.method} ${req.path}`);
+        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+            console.warn(`[SECURITY AUDIT] CSRF_BLOCKED: sec-fetch-site=cross-site on ${req.method} ${req.path}`);
             return res.status(403).json({ error: 'Cross-site request blocked.', code: 'FORBIDDEN_CSRF' });
         }
-    } else if (referer) {
-        let refererHost = '';
-        let refererHostname = '';
-        try {
-            const u = new URL(referer);
-            refererHost = u.host;
-            refererHostname = u.hostname.toLowerCase();
-        } catch (e) {
-            return res.status(403).json({ error: 'Invalid referer header', code: 'FORBIDDEN_CSRF' });
+
+        const origin = req.headers.origin;
+        const referer = req.headers.referer;
+
+        if (origin) {
+            let originHost = '';
+            let originHostname = '';
+            try {
+                const u = new URL(origin);
+                originHost = u.host;
+                originHostname = u.hostname.toLowerCase();
+            } catch (e) {
+                return res.status(403).json({ error: 'Invalid origin header', code: 'FORBIDDEN_CSRF' });
+            }
+
+            const isAllowedOrigin = allowedOrigins.some(o => {
+                try { return new URL(o).host === originHost; } catch { return false; }
+            }) || isAllowedDeploymentHost(originHostname) ||
+                (!isProductionRuntime && /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(originHost));
+
+            if (!isAllowedOrigin && originHost !== req.headers.host) {
+                console.warn(`[SECURITY AUDIT] CSRF_BLOCKED: Origin ${origin} does not match host ${req.headers.host} on ${req.method} ${req.path}`);
+                return res.status(403).json({ error: 'Cross-site request blocked.', code: 'FORBIDDEN_CSRF' });
+            }
+        } else if (referer) {
+            let refererHost = '';
+            let refererHostname = '';
+            try {
+                const u = new URL(referer);
+                refererHost = u.host;
+                refererHostname = u.hostname.toLowerCase();
+            } catch (e) {
+                return res.status(403).json({ error: 'Invalid referer header', code: 'FORBIDDEN_CSRF' });
+            }
+
+            const isAllowedReferer = allowedOrigins.some(o => {
+                try { return new URL(o).host === refererHost; } catch { return false; }
+            }) || isAllowedDeploymentHost(refererHostname) ||
+                (!isProductionRuntime && /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(refererHost));
+
+            if (!isAllowedReferer && refererHost !== req.headers.host) {
+                console.warn(`[SECURITY AUDIT] CSRF_BLOCKED: Referer ${referer} does not match host ${req.headers.host} on ${req.method} ${req.path}`);
+                return res.status(403).json({ error: 'Cross-site request blocked.', code: 'FORBIDDEN_CSRF' });
+            }
         }
 
-        const isAllowedReferer = allowedOrigins.some(o => {
-            try { return new URL(o).host === refererHost; } catch { return false; }
-        }) || isAllowedDeploymentHost(refererHostname) ||
-            (!isProductionRuntime && /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(refererHost));
-
-        if (!isAllowedReferer && refererHost !== req.headers.host) {
-            console.warn(`[SECURITY AUDIT] CSRF_BLOCKED: Referer ${referer} does not match host ${req.headers.host} on ${req.method} ${req.path}`);
-            return res.status(403).json({ error: 'Cross-site request blocked.', code: 'FORBIDDEN_CSRF' });
-        }
-    }
-
-    next();
-});
+        next();
+    });
 
 app.use(express.json({
     limit: '10mb',
@@ -303,184 +313,206 @@ app.get(['/changes_review.html', '/public/changes_review.html', '/client/changes
 async function handleAdminPreviewRoute(req, res) {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    if (isProductionRuntime || process.env.VERCEL) {
-        const { verifyAdminToken, staffUserCache } = require('./middleware/adminAuth');
-        const supabaseDb = require('./db/supabaseDb');
-        const rawTok = req.cookies?.lpuquick_admin_token || req.headers['authorization'] || req.headers['x-admin-token'] || req.headers['x-admin-key'] || '';
-        const verified = rawTok ? verifyAdminToken(rawTok) : null;
-        if (!verified || !verified.sub) {
-            return res.redirect('/admin/');
-        }
-        let user = null;
-        let dbLookupSucceeded = false;
-        try {
-            user = await supabaseDb.users.getUserById(verified.sub);
-            dbLookupSucceeded = true;
-        } catch { }
-        if (!user && !dbLookupSucceeded) {
-            const cached = staffUserCache?.get(verified.sub);
-            if (cached && (Date.now() - (cached.cachedAt || 0) < 30 * 60 * 1000)) {
-                user = cached.user;
-            }
-        }
-        if (!user || (user.account_status && user.account_status !== 'ACTIVE') || (user.role !== 'admin' && user.role !== 'owner' && !user.is_owner)) {
-            return res.redirect('/admin/');
+    const { verifyAdminToken, staffUserCache, syncSessionRevocationEpoch } = require('./middleware/adminAuth');
+    const tokenRevocationService = require('./services/tokenRevocationService');
+    const supabaseDb = require('./db/supabaseDb');
+    const rawTok = req.cookies?.lpuquick_admin_token || req.headers['authorization'] || req.headers['x-admin-token'] || req.headers['x-admin-key'] || '';
+    if (typeof syncSessionRevocationEpoch === 'function') {
+        await syncSessionRevocationEpoch().catch(() => { });
+    }
+    const verified = rawTok ? verifyAdminToken(rawTok) : null;
+    if (!verified || !verified.sub) {
+        return res.redirect('/admin/');
+    }
+    if (verified.jti && await tokenRevocationService.isTokenRevoked(verified.jti)) {
+        return res.redirect('/admin/');
+    }
+    let user = null;
+    let dbLookupSucceeded = false;
+    try {
+        user = await supabaseDb.users.getUserById(verified.sub);
+        dbLookupSucceeded = true;
+    } catch { }
+    if (!user && !dbLookupSucceeded && !isProductionRuntime && !process.env.VERCEL) {
+        const cached = staffUserCache?.get(verified.sub);
+        if (cached && (Date.now() - (cached.cachedAt || 0) < 30 * 60 * 1000)) {
+            user = cached.user;
         }
     }
-    const fs = require('fs');
+    if (!user || (user.account_status && user.account_status !== 'ACTIVE') || (user.role !== 'admin' && user.role !== 'owner' && !user.is_owner)) {
+        return res.redirect('/admin/');
+    }
     const privatePreviewPath = path.join(__dirname, 'views', 'admin-preview.html');
-    const fallbackPreviewPath = path.join(__dirname, '..', 'public', 'admin-preview.html');
-    return res.sendFile(fs.existsSync(privatePreviewPath) ? privatePreviewPath : fallbackPreviewPath);
+    return res.sendFile(privatePreviewPath);
 }
 
-app.get(['/admin-preview', '/admin-preview.html', '/public/admin-preview.html', '/admin/admin-preview.html', '/ad-new/admin-preview.html', '/client/admin-preview.html', '/admin/preview', '/preview-admin', '/mobile-admin', '/ad-new-preview', '/ad-new/preview', '/ad-new_preview'], handleAdminPreviewRoute);
+        app.get(['/admin-preview', '/admin-preview.html', '/admin_preview.html', '/public/admin-preview.html', '/public/admin_preview.html', '/admin/admin-preview.html', '/admin/preview.html', '/ad-new/admin-preview.html', '/ad-new/preview.html', '/client/admin-preview.html', '/client/admin_preview.html', '/admin/preview', '/preview-admin', '/mobile-admin', '/ad-new-preview', '/ad-new/preview', '/ad-new_preview'], handleAdminPreviewRoute);
 
-app.use('/uploads', express.static(path.join(__dirname, '..', 'public', 'uploads'), staticOptions));
-app.use('/uploads', express.static(path.join(__dirname, '..', 'client', 'uploads'), staticOptions));
-app.use(['/ad-new', '/admin'], express.static(path.join(__dirname, '..', 'admin'), staticOptions));
-app.use('/partner', express.static(path.join(__dirname, '..', 'public', 'partner'), staticOptions));
-app.use(express.static(path.join(__dirname, '..', 'client'), staticOptions));
-app.use(express.static(path.join(__dirname, '..', 'public'), staticOptions));
+        app.use('/uploads', express.static(path.join(__dirname, '..', 'public', 'uploads'), staticOptions));
+        app.use('/uploads', express.static(path.join(__dirname, '..', 'client', 'uploads'), staticOptions));
+        app.use(['/ad-new', '/admin'], express.static(path.join(__dirname, '..', 'admin'), staticOptions));
+        app.use('/partner', express.static(path.join(__dirname, '..', 'public', 'partner'), staticOptions));
+        app.use(express.static(path.join(__dirname, '..', 'client'), staticOptions));
+        app.use(express.static(path.join(__dirname, '..', 'public'), staticOptions));
 
-// API Routes (All backed 100% by Supabase Cloud)
-// Health Check & Supabase Keep-Alive Endpoint (100% Free Monitoring)
-app.get('/api/health', async (req, res) => {
-    try {
-        const client = getSupabaseClient();
-        let dbOk = false;
-        if (client) {
-            const { error } = await client.from('app_availability').select('id').limit(1);
-            dbOk = !error;
+        // API Routes (All backed 100% by Supabase Cloud)
+        // Health Check & Supabase Keep-Alive Endpoint (100% Free Monitoring)
+        app.get('/api/health', async (req, res) => {
+            try {
+                const client = getSupabaseClient();
+                let dbOk = false;
+                if (client) {
+                    const { error } = await client.from('app_availability').select('id').limit(1);
+                    dbOk = !error;
+                }
+                res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=60');
+                res.json({
+                    status: 'healthy',
+                    platform: process.env.VERCEL ? 'vercel-serverless' : 'node-server',
+                    environment: String(process.env.PAYMENT_ENVIRONMENT || 'production').toLowerCase(),
+                    onlinePaymentsEnabled: String(process.env.ONLINE_PAYMENTS_ENABLED || 'false').toLowerCase() === 'true',
+                    database: dbOk ? 'connected' : 'standby',
+                    uptime: Math.round(process.uptime()),
+                    timestamp: new Date().toISOString()
+                });
+            } catch (e) {
+                res.status(200).json({ status: 'healthy', database: 'standby' });
+            }
+        });
+
+        // Public Realtime Configuration for Supabase Channel Subscriptions (never returns service_role key)
+        function isSafePublicAnonKey(rawKey) {
+            const key = String(rawKey || '').trim();
+            if (!key || key.startsWith('sb_secret_')) return false;
+            if (key.startsWith('eyJ')) {
+                try {
+                    const parts = key.split('.');
+                    if (parts.length === 3) {
+                        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+                        if (String(payload?.role || '').toLowerCase() === 'service_role') {
+                            return false;
+                        }
+                    }
+                } catch {
+                    return false;
+                }
+            }
+            return true;
         }
-        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=60');
-        res.json({
-            status: 'healthy',
-            platform: process.env.VERCEL ? 'vercel-serverless' : 'node-server',
-            environment: String(process.env.PAYMENT_ENVIRONMENT || 'production').toLowerCase(),
-            onlinePaymentsEnabled: String(process.env.ONLINE_PAYMENTS_ENABLED || 'false').toLowerCase() === 'true',
-            database: dbOk ? 'connected' : 'standby',
-            uptime: Math.round(process.uptime()),
-            timestamp: new Date().toISOString()
+
+        app.get('/api/realtime/config', (req, res) => {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+            const anonKey = String(process.env.SUPABASE_ANON_KEY || '').trim();
+            const safeAnonKey = isSafePublicAnonKey(anonKey) ? anonKey : '';
+            res.json({
+                supabaseUrl: process.env.SUPABASE_URL || '',
+                supabaseAnonKey: safeAnonKey
+            });
         });
-    } catch (e) {
-        res.status(200).json({ status: 'healthy', database: 'standby' });
-    }
-});
 
-// Public Realtime Configuration for Supabase Channel Subscriptions (never returns service_role key)
-app.get('/api/realtime/config', (req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    const anonKey = String(process.env.SUPABASE_ANON_KEY || '').trim();
-    const safeAnonKey = anonKey.startsWith('sb_secret_') ? '' : anonKey;
-    res.json({
-        supabaseUrl: process.env.SUPABASE_URL || '',
-        supabaseAnonKey: safeAnonKey
-    });
-});
-
-app.use(['/api/auth', '/api/cart', '/api/checkout', '/api/orders', '/api/payments', '/api/admin', '/api/partner', '/api/notifications', '/api/backup', '/api/financial', '/api/security', '/api/food', '/api/order-mode/analytics'], (req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.setHeader('Pragma', 'no-cache');
-    next();
-});
-
-app.use('/api/auth', require('./routes/auth'));
-app.use('/api/admin', require('./routes/admin'));
-app.use('/api/admin/broadcast-notifications', require('./routes/broadcastNotifications'));
-app.use('/api/admin/hostel-groups', require('./routes/hostelGroups'));
-app.use('/api/admin/backup', require('./routes/backup'));
-app.use('/api/admin/financial', require('./routes/financial'));
-app.use('/api/admin/partners', require('./routes/partnerAdmin'));
-app.use('/api/partner', require('./routes/partnerPortal'));
-app.use('/api/order-mode', require('./routes/orderMode'));
-app.use('/api/client/status', require('./routes/client-status'));
-app.use('/api/home', require('./routes/home'));
-app.get('/api/banners', (req, res) => res.redirect('/api/home/banners'));
-app.use('/api/search', require('./routes/search'));
-app.use('/api/flow-assist', require('./routes/flowassist'));
-app.use('/api/cart', require('./routes/cart'));
-app.use('/api/checkout', require('./routes/checkout'));
-app.use('/api/payments', require('./routes/payments'));
-app.use('/api/orders', require('./routes/orders'));
-app.use('/api/categories', require('./routes/categories'));
-app.use('/api/products', require('./routes/products'));
-app.use('/api/hostels', require('./routes/hostels'));
-app.use('/api/admin/sync', require('./routes/sync'));
-app.use('/api/notifications', require('./routes/notifications'));
-app.use('/api/food', require('./routes/food'));
-app.get(['/food', '/cook'], (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'food.html')));
-
-// Native Android APK Download Endpoints
-app.get(['/download/apk', '/download/LPUQuick.apk', '/downloads/LPUQuick.apk', '/api/app/download-apk', '/api/download/apk', '/api/download/LPUQuick.apk'], (req, res) => {
-    const fs = require('fs');
-    const localApkPath = path.join(__dirname, '..', 'public', 'downloads', 'LPUQuick.apk');
-    const clientApkPath = path.join(__dirname, '..', 'client', 'downloads', 'LPUQuick.apk');
-    const rootApkPath = path.join(__dirname, '..', 'public', 'LPUQuick.apk');
-    const targetApk = fs.existsSync(localApkPath) ? localApkPath : (fs.existsSync(clientApkPath) ? clientApkPath : (fs.existsSync(rootApkPath) ? rootApkPath : null));
-
-    if (targetApk) {
-        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-        res.setHeader('Content-Disposition', 'attachment; filename="LPUQuick.apk"');
-        return res.sendFile(targetApk);
-    }
-
-    // Direct fallback to GitHub Release download URL
-    return res.redirect('https://github.com/Nivas67/LPUQuick/releases/latest/download/LPUQuick.apk');
-});
-
-// Dedicated 404 Shield for all unhandled /api/* endpoints
-// Returns ultra-light JSON (<60 bytes), caches 404 at edge CDN, and records 404 probe against attacker IP
-app.all('/api/*', (req, res) => {
-    record404AttackProbe(req);
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
-    res.status(404).json({
-        success: false,
-        error: 'API endpoint not found',
-        code: 'NOT_FOUND'
-    });
-});
-
-// Mobile phone simulator for Customer Storefront
-app.get(['/mobile', '/mobile-preview', '/phone', '/preview'], (req, res) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    res.sendFile(path.join(__dirname, '..', 'public', 'mobile-preview.html'));
-});
-
-// Admin preview routes are enforced pre-static above in handleAdminPreviewRoute
-
-// Partner portal route
-app.get(['/partner', '/partner/*'], (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public', 'partner', 'index.html'));
-});
-
-// Admin portal route
-app.get(['/ad-new', '/ad-new/*', '/admin', '/admin/*'], (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'admin', 'index.html'));
-});
-
-// Client Storefront SPA fallback (Non-API requests only)
-app.get('*', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'client', 'index.html'));
-});
-
-// Global Error Handler — catches unhandled exceptions and returns sanitized JSON
-// eslint-disable-next-line no-unused-vars
-app.use((err, req, res, next) => {
-    if (err && err.type === 'entity.parse.failed') {
-        return res.status(400).json({
-            success: false,
-            error: 'Malformed JSON payload.',
-            code: 'MALFORMED_PAYLOAD'
+        app.use(['/api/auth', '/api/cart', '/api/checkout', '/api/orders', '/api/payments', '/api/admin', '/api/partner', '/api/notifications', '/api/backup', '/api/financial', '/api/security', '/api/food', '/api/order-mode/analytics'], (req, res, next) => {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+            res.setHeader('Pragma', 'no-cache');
+            next();
         });
-    }
-    console.error('[Unhandled Error]:', err.message);
-    res.status(err.status || 500).json({
-        success: false,
-        error: 'An unexpected error occurred. Please try again.',
-        code: 'INTERNAL_ERROR'
-    });
-});
 
-module.exports = app;
+        app.use('/api/auth', require('./routes/auth'));
+        app.use('/api/admin', require('./routes/admin'));
+        app.use('/api/admin/broadcast-notifications', require('./routes/broadcastNotifications'));
+        app.use('/api/admin/hostel-groups', require('./routes/hostelGroups'));
+        app.use('/api/admin/backup', require('./routes/backup'));
+        app.use('/api/admin/financial', require('./routes/financial'));
+        app.use('/api/admin/partners', require('./routes/partnerAdmin'));
+        app.use('/api/partner', require('./routes/partnerPortal'));
+        app.use('/api/order-mode', require('./routes/orderMode'));
+        app.use('/api/client/status', require('./routes/client-status'));
+        app.use('/api/home', require('./routes/home'));
+        app.get('/api/banners', (req, res) => res.redirect('/api/home/banners'));
+        app.use('/api/search', require('./routes/search'));
+        app.use('/api/flow-assist', require('./routes/flowassist'));
+        app.use('/api/cart', require('./routes/cart'));
+        app.use('/api/checkout', require('./routes/checkout'));
+        app.use('/api/payments', require('./routes/payments'));
+        app.use('/api/orders', require('./routes/orders'));
+        app.use('/api/categories', require('./routes/categories'));
+        app.use('/api/products', require('./routes/products'));
+        app.use('/api/hostels', require('./routes/hostels'));
+        app.use('/api/admin/sync', require('./routes/sync'));
+        app.use('/api/notifications', require('./routes/notifications'));
+        app.use('/api/food', require('./routes/food'));
+        app.get(['/food', '/cook'], (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'food.html')));
+
+        // Native Android APK Download Endpoints
+        app.get(['/download/apk', '/download/LPUQuick.apk', '/downloads/LPUQuick.apk', '/api/app/download-apk', '/api/download/apk', '/api/download/LPUQuick.apk'], (req, res) => {
+            const fs = require('fs');
+            const localApkPath = path.join(__dirname, '..', 'public', 'downloads', 'LPUQuick.apk');
+            const clientApkPath = path.join(__dirname, '..', 'client', 'downloads', 'LPUQuick.apk');
+            const rootApkPath = path.join(__dirname, '..', 'public', 'LPUQuick.apk');
+            const targetApk = fs.existsSync(localApkPath) ? localApkPath : (fs.existsSync(clientApkPath) ? clientApkPath : (fs.existsSync(rootApkPath) ? rootApkPath : null));
+
+            if (targetApk) {
+                res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+                res.setHeader('Content-Disposition', 'attachment; filename="LPUQuick.apk"');
+                return res.sendFile(targetApk);
+            }
+
+            // Direct fallback to GitHub Release download URL
+            return res.redirect('https://github.com/Nivas67/LPUQuick/releases/latest/download/LPUQuick.apk');
+        });
+
+        // Dedicated 404 Shield for all unhandled /api/* endpoints
+        // Returns ultra-light JSON (<60 bytes), caches 404 at edge CDN, and records 404 probe against attacker IP
+        app.all('/api/*', (req, res) => {
+            record404AttackProbe(req);
+            res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+            res.status(404).json({
+                success: false,
+                error: 'API endpoint not found',
+                code: 'NOT_FOUND'
+            });
+        });
+
+        // Mobile phone simulator for Customer Storefront
+        app.get(['/mobile', '/mobile-preview', '/phone', '/preview'], (req, res) => {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+            res.sendFile(path.join(__dirname, '..', 'public', 'mobile-preview.html'));
+        });
+
+        // Admin preview routes are enforced pre-static above in handleAdminPreviewRoute
+
+        // Partner portal route
+        app.get(['/partner', '/partner/*'], (req, res) => {
+            res.sendFile(path.join(__dirname, '..', 'public', 'partner', 'index.html'));
+        });
+
+        // Admin portal route
+        app.get(['/ad-new', '/ad-new/*', '/admin', '/admin/*'], (req, res) => {
+            res.sendFile(path.join(__dirname, '..', 'admin', 'index.html'));
+        });
+
+        // Client Storefront SPA fallback (Non-API requests only)
+        app.get('*', (req, res) => {
+            res.sendFile(path.join(__dirname, '..', 'client', 'index.html'));
+        });
+
+        // Global Error Handler — catches unhandled exceptions and returns sanitized JSON
+        // eslint-disable-next-line no-unused-vars
+        app.use((err, req, res, next) => {
+            if (err && err.type === 'entity.parse.failed') {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Malformed JSON payload.',
+                    code: 'MALFORMED_PAYLOAD'
+                });
+            }
+            console.error('[Unhandled Error]:', err.message);
+            res.status(err.status || 500).json({
+                success: false,
+                error: 'An unexpected error occurred. Please try again.',
+                code: 'INTERNAL_ERROR'
+            });
+        });
+
+        module.exports = app;
 

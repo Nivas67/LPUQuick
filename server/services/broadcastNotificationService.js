@@ -102,18 +102,20 @@ function loadCampaigns() {
 }
 
 function persistCampaigns() {
-    try {
-        const supabase = getSupabaseClient();
-        if (supabase) {
-            supabase.from('app_availability').upsert([{
-                id: 'broadcast_campaigns_registry',
-                is_locked: false,
-                lock_type: 'BROADCAST_CAMPAIGNS',
-                message: JSON.stringify(campaigns.slice(0, 100)),
-                updated_at: new Date().toISOString()
-            }]).then(() => {}).catch(() => {});
-        }
-    } catch (e) {}
+    campaignsHydrationPromise.then(() => {
+        try {
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                supabase.from('app_availability').upsert([{
+                    id: 'broadcast_campaigns_registry',
+                    is_locked: false,
+                    lock_type: 'BROADCAST_CAMPAIGNS',
+                    message: JSON.stringify(campaigns.slice(0, 100)),
+                    updated_at: new Date().toISOString()
+                }]).then(() => {}).catch(() => {});
+            }
+        } catch (e) {}
+    }).catch(() => {});
     if (process.env.VERCEL) {
         try {
             const tmpFile = path.join(require('os').tmpdir(), 'broadcast_campaigns.json');
@@ -133,7 +135,7 @@ function persistCampaigns() {
 
 loadCampaigns();
 
-(async function hydrateCampaignsFromCloud() {
+const campaignsHydrationPromise = (async function hydrateCampaignsFromCloud() {
     try {
         const supabase = getSupabaseClient();
         if (!supabase) return;
@@ -145,13 +147,23 @@ loadCampaigns();
         if (!error && data && data.message) {
             const parsed = JSON.parse(data.message);
             if (Array.isArray(parsed) && parsed.length > 0) {
-                campaigns = parsed;
+                const byId = new Map(parsed.filter(c => c && c.id).map(c => [c.id, c]));
+                campaigns.forEach(c => {
+                    if (c && c.id && !String(c.id).startsWith('camp_seed_')) {
+                        byId.set(c.id, c);
+                    }
+                });
+                campaigns = Array.from(byId.values());
             }
         }
     } catch (e) {}
 })();
 
 class BroadcastNotificationService {
+    async ensureReady() {
+        await campaignsHydrationPromise;
+    }
+
     getAllCampaigns() {
         if (process.env.VERCEL) { this.checkDueCampaigns().catch(() => {}); }
         return campaigns.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -330,7 +342,11 @@ class BroadcastNotificationService {
                 const cHostel = c.targetHostel.toUpperCase().replace(/[\s-]/g, '');
                 return cleanHostel.length > 0 && cHostel === cleanHostel;
             })
-            .slice(0, 20); // most recent 20
+            .slice(0, 20)
+            .map(c => {
+                const { createdBy, ...publicCampaign } = c;
+                return publicCampaign;
+            });
     }
 
     async checkDueCampaigns() {

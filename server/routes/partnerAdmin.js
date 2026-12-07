@@ -24,7 +24,7 @@ router.get('/overview', async (req, res) => {
         console.error('[PartnerAdmin Overview Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to generate partnership overview'
+            error: 'Failed to generate partnership overview'
         });
     }
 });
@@ -64,7 +64,7 @@ router.get('/', async (req, res) => {
         console.error('[PartnerAdmin Get Partners Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to load partners'
+            error: 'Failed to load partners'
         });
     }
 });
@@ -159,7 +159,7 @@ router.get('/:id', async (req, res) => {
         console.error('[PartnerAdmin Get Single Partner Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to retrieve partner'
+            error: 'Failed to retrieve partner'
         });
     }
 });
@@ -600,7 +600,7 @@ router.get('/meta/profits', async (req, res) => {
         console.error('[PartnerAdmin Profits Calculation Error]:', err);
         res.status(500).json({
             success: false,
-            error: err.message || 'Failed to calculate profits'
+            error: 'Failed to calculate profits'
         });
     }
 });

@@ -10,17 +10,19 @@ const TMP_AVAILABILITY_FILE = path.join(os.tmpdir(), 'lpuquick_rider_availabilit
 let availabilityCache = null;
 
 function syncCacheToCloud() {
-    try {
-        const supabase = getSupabaseClient();
-        if (!supabase || !availabilityCache) return;
-        supabase.from('app_availability').upsert([{
-            id: 'rider_availability_registry',
-            is_locked: false,
-            lock_type: 'RIDER_AVAILABILITY',
-            message: JSON.stringify(availabilityCache),
-            updated_at: new Date().toISOString()
-        }]).then(() => {}).catch(() => {});
-    } catch (e) {}
+    riderHydrationPromise.then(() => {
+        try {
+            const supabase = getSupabaseClient();
+            if (!supabase || !availabilityCache) return;
+            supabase.from('app_availability').upsert([{
+                id: 'rider_availability_registry',
+                is_locked: false,
+                lock_type: 'RIDER_AVAILABILITY',
+                message: JSON.stringify(availabilityCache),
+                updated_at: new Date().toISOString()
+            }]).then(() => {}).catch(() => {});
+        } catch (e) {}
+    }).catch(() => {});
 }
 
 async function hydrateFromCloud() {
@@ -35,12 +37,12 @@ async function hydrateFromCloud() {
         if (!error && data && data.message) {
             const parsed = JSON.parse(data.message);
             if (parsed && typeof parsed === 'object') {
-                availabilityCache = { ...(availabilityCache || {}), ...parsed };
+                availabilityCache = { ...parsed, ...(availabilityCache || {}) };
             }
         }
     } catch (e) {}
 }
-hydrateFromCloud().catch(() => {});
+const riderHydrationPromise = hydrateFromCloud().catch(() => {});
 
 function loadCache() {
     try {

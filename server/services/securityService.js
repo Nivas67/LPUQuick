@@ -387,6 +387,27 @@ function sanitizeSafeImageUrl(rawUrl) {
     return null;
 }
 
+/**
+ * Validates clickable promotional/notification link URLs.
+ * Permits only https://, http://, relative / paths, or # fragment anchors.
+ */
+function sanitizeSafeLinkUrl(rawUrl) {
+    if (rawUrl === undefined || rawUrl === null) return null;
+    const str = String(rawUrl).trim();
+    if (!str) return null;
+    if (/[\x00-\x1f\x7f<>]/.test(str)) return null;
+    if (str.startsWith('#') || (str.startsWith('/') && !str.startsWith('//'))) {
+        return str;
+    }
+    try {
+        const parsed = new URL(str);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            return parsed.toString();
+        }
+    } catch (e) {}
+    return null;
+}
+
 // -------------------------------------------------------------
 // 4. INPUT VALIDATION HELPERS
 // -------------------------------------------------------------
@@ -414,6 +435,7 @@ module.exports = {
     validateBase64Image,
     sanitizeFileName,
     sanitizeSafeImageUrl,
+    sanitizeSafeLinkUrl,
     validatePhone,
     validateEmail,
     LOGIN_LIMIT,

@@ -45,402 +45,388 @@ function formatClientRiderName(raw) {
 
 function isClientPlatformOwner() {
     try {
-        const savedProf = localStorage.getItem('lpuquick_admin_profile');
-        if (savedProf) {
-            const p = JSON.parse(savedProf);
-            if (p.is_owner === true || p.role === 'owner' || (Array.isArray(p.roles) && p.roles.includes('owner')) || p.id === 'user_admin_bh13' || (p.email && p.email.toLowerCase() === 'admin@lpu.in')) {
-                return true;
-            }
-        }
-    } catch (e) { }
-
-    const currentEmail = (window.CURRENT_USER_EMAIL || '').toLowerCase().trim();
-    const currentId = (window.CURRENT_USER_ID || '').trim();
-    if (currentEmail === 'admin@lpu.in' || currentId === 'user_admin_bh13') {
-        return true;
-    }
-
-    try {
         const savedUserStr = localStorage.getItem('lpuquick_user');
         if (savedUserStr) {
             const u = JSON.parse(savedUserStr);
-            if ((u.email && u.email.toLowerCase().trim() === 'admin@lpu.in') || u.id === 'user_admin_bh13' || u.role === 'owner') {
+                if (u.is_owner === true || u.role === 'owner' || (Array.isArray(u.roles) && u.roles.includes('owner'))) {
+                    return true;
+                }
+            }
+        } catch (e) { }
+        return false;
+    }
+
+function isOrderCancellable(status) {
+        if (!status) return false;
+        const s = String(status).toLowerCase().trim();
+        // Stop working if order is out for delivery, en route, dispatched, transit, delivered, or already cancelled
+        if (s.includes('out') || s.includes('route') || s.includes('dispatch') || s.includes('transit') || s.includes('deliver') || s.includes('cancel')) {
+            return false;
+        }
+        return true;
+    }
+
+    function isQuickInstantFoodItem(p) {
+        if (!p) return false;
+        const cat = (p.category || p.product_category || '').trim().toLowerCase();
+        const sub = (p.subcategory || p.product_subcategory || '').trim().toLowerCase();
+        const name = (p.name || p.product_name || '').toLowerCase();
+
+        // STRICT EXCLUSIONS: Packaged dark store goods are NEVER kitchen food orders
+        if (cat === 'snacks & beverages' || cat === 'grocery' || cat.includes('snacks & munchies') || cat.includes('instant snacks')) {
+            return false;
+        }
+        if (/bhelpuri|namkeen|bhujia|chips|wafer|biscuit|cookie|kurkure|crisp|sev|mixture|top ramen|yippee|cup noodles|crax|cadbury|kitkat|snickers|munch|parle|britannia|oreo|lays|lay's|bingo|haldiram|doritos/i.test(name)) {
+            return false;
+        }
+
+        // Direct Category Match for Quick's Instant Food kitchen department
+        if (cat === "quick's instant food" || cat === "quicks instant food") return true;
+        if (cat === 'instant food' && cat !== 'snacks & beverages' && cat !== 'grocery') return true;
+        if (sub === "quick's instant food" || sub === "quicks instant food" || sub === 'kitchen food') return true;
+
+        // Freshly cooked kitchen food explicitly under food categories
+        if (cat.includes('food') && !cat.includes('snacks') && !cat.includes('grocery')) {
+            if (/fresh|cooked|prepared|hot meal|thali|paratha|sandwich|burger|pasta/i.test(name)) {
                 return true;
             }
         }
-    } catch (e) { }
-
-    return false;
-}
-
-function isOrderCancellable(status) {
-    if (!status) return false;
-    const s = String(status).toLowerCase().trim();
-    // Stop working if order is out for delivery, en route, dispatched, transit, delivered, or already cancelled
-    if (s.includes('out') || s.includes('route') || s.includes('dispatch') || s.includes('transit') || s.includes('deliver') || s.includes('cancel')) {
-        return false;
-    }
-    return true;
-}
-
-function isQuickInstantFoodItem(p) {
-    if (!p) return false;
-    const cat = (p.category || p.product_category || '').trim().toLowerCase();
-    const sub = (p.subcategory || p.product_subcategory || '').trim().toLowerCase();
-    const name = (p.name || p.product_name || '').toLowerCase();
-
-    // STRICT EXCLUSIONS: Packaged dark store goods are NEVER kitchen food orders
-    if (cat === 'snacks & beverages' || cat === 'grocery' || cat.includes('snacks & munchies') || cat.includes('instant snacks')) {
-        return false;
-    }
-    if (/bhelpuri|namkeen|bhujia|chips|wafer|biscuit|cookie|kurkure|crisp|sev|mixture|top ramen|yippee|cup noodles|crax|cadbury|kitkat|snickers|munch|parle|britannia|oreo|lays|lay's|bingo|haldiram|doritos/i.test(name)) {
         return false;
     }
 
-    // Direct Category Match for Quick's Instant Food kitchen department
-    if (cat === "quick's instant food" || cat === "quicks instant food") return true;
-    if (cat === 'instant food' && cat !== 'snacks & beverages' && cat !== 'grocery') return true;
-    if (sub === "quick's instant food" || sub === "quicks instant food" || sub === 'kitchen food') return true;
+    function checkOrderIsFood(order) {
+        if (!order) return false;
+        const items = order.items || order.order_items || order.food_items || [];
 
-    // Freshly cooked kitchen food explicitly under food categories
-    if (cat.includes('food') && !cat.includes('snacks') && !cat.includes('grocery')) {
-        if (/fresh|cooked|prepared|hot meal|thali|paratha|sandwich|burger|pasta/i.test(name)) {
-            return true;
+        // Check if order consists exclusively of standard packaged snacks/groceries
+        const hasOnlyPackagedItems = Array.isArray(items) && items.length > 0 && items.every(it => {
+            const c = (it.category || '').toLowerCase();
+            const n = (it.name || it.product_name || '').toLowerCase();
+            if (c === 'snacks & beverages' || c === 'grocery' || c.includes('instant snacks') || c.includes('snacks & munchies')) return true;
+            return /top ramen|yippee|cup noodles|crax|hide & seek|parle|britannia|lays|lay's|chips|biscuit|namkeen|wafer|kurkure/i.test(n);
+        });
+        if (hasOnlyPackagedItems) return false;
+
+        if (Array.isArray(order.food_items) && order.food_items.length > 0) return true;
+        if (Array.isArray(order.items) && order.items.some(isQuickInstantFoodItem)) return true;
+        if (order.is_food_order === true || order.is_food_order === 'true') {
+            const rawAddr = (order.delivery_address || '').toLowerCase();
+            if (rawAddr.includes('kitchen') || rawAddr.includes("quick's instant food")) return true;
+            if (order.cook_id || order.cook_name) return true;
         }
+        return false;
     }
-    return false;
-}
-
-function checkOrderIsFood(order) {
-    if (!order) return false;
-    const items = order.items || order.order_items || order.food_items || [];
-    
-    // Check if order consists exclusively of standard packaged snacks/groceries
-    const hasOnlyPackagedItems = Array.isArray(items) && items.length > 0 && items.every(it => {
-        const c = (it.category || '').toLowerCase();
-        const n = (it.name || it.product_name || '').toLowerCase();
-        if (c === 'snacks & beverages' || c === 'grocery' || c.includes('instant snacks') || c.includes('snacks & munchies')) return true;
-        return /top ramen|yippee|cup noodles|crax|hide & seek|parle|britannia|lays|lay's|chips|biscuit|namkeen|wafer|kurkure/i.test(n);
-    });
-    if (hasOnlyPackagedItems) return false;
-
-    if (Array.isArray(order.food_items) && order.food_items.length > 0) return true;
-    if (Array.isArray(order.items) && order.items.some(isQuickInstantFoodItem)) return true;
-    if (order.is_food_order === true || order.is_food_order === 'true') {
-        const rawAddr = (order.delivery_address || '').toLowerCase();
-        if (rawAddr.includes('kitchen') || rawAddr.includes("quick's instant food")) return true;
-        if (order.cook_id || order.cook_name) return true;
-    }
-    return false;
-}
 
 // Compute exact corridor positioning and HUD attributes for each admin order status
 function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFood = false) {
-    const s = (status || '').toLowerCase().trim();
-    let hostelName = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
-    if (address) {
-        const m = address.match(/([B|G]H[-\s]?\d+|UniMall)/i);
-        if (m) hostelName = m[1].toUpperCase();
-    }
+        const s = (status || '').toLowerCase().trim();
+        let hostelName = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        if (address) {
+            const m = address.match(/([B|G]H[-\s]?\d+|UniMall)/i);
+            if (m) hostelName = m[1].toUpperCase();
+        }
 
-    // Default fallback (Order Placed / Incoming)
-    let percent = isFood ? 20 : 25;
-    let pinLeft = '14%';
-    let pinTop = '50%';
-    let step = 1;
-    let icon = isFood ? 'restaurant' : 'inventory_2';
-    let badge = isFood ? 'Kitchen · Order Received' : `${riderName} · Order Placed`;
-    let msg = isFood
-        ? `Order placed! Kitchen chef at ${hostelName} received your fresh food order.`
-        : `Order placed! ${hostelName} Dark Store received your items.`;
-    let eta = isFood ? '11 Mins' : '5 Mins';
+        // Default fallback (Order Placed / Incoming)
+        let percent = isFood ? 20 : 25;
+        let pinLeft = '14%';
+        let pinTop = '50%';
+        let step = 1;
+        let icon = isFood ? 'restaurant' : 'inventory_2';
+        let badge = isFood ? 'Kitchen · Order Received' : `${riderName} · Order Placed`;
+        let msg = isFood
+            ? `Order placed! Kitchen chef at ${hostelName} received your fresh food order.`
+            : `Order placed! ${hostelName} Dark Store received your items.`;
+        let eta = isFood ? '11 Mins' : '5 Mins';
 
-    if (s.includes('rejected by cook') || s.includes('reassign')) {
-        percent = 18;
-        pinLeft = '12%';
-        pinTop = '50%';
-        step = 1;
-        icon = 'hourglass_top';
-        badge = 'Kitchen · Reassigning Chef';
-        msg = `Chef unavailable at ${hostelName} Kitchen — admin is assigning another chef right now.`;
-        eta = '12 Mins';
-    } else if (s.includes('pending assignment')) {
-        percent = 15;
-        pinLeft = '12%';
-        pinTop = '50%';
-        step = 1;
-        icon = 'hourglass_top';
-        badge = 'Kitchen · Assigning Cook';
-        msg = `Order placed! Finding an available chef at ${hostelName} Kitchen.`;
-        eta = '12 Mins';
-    } else if (s.includes('pending cook acceptance') || s.includes('awaiting cook') || s.includes('assigned to cook')) {
-        percent = isFood ? 26 : 30;
-        pinLeft = '16%';
-        pinTop = '48%';
-        step = 1;
-        icon = 'hourglass_top';
-        badge = 'Pending Cook Acceptance';
-        msg = `Order sent to chef at ${hostelName} Kitchen — awaiting cook acceptance.`;
-        eta = '11 Mins';
-    } else if (s.includes('confirm') || s.includes('accept')) {
-        percent = isFood ? 42 : 40;
-        pinLeft = '24%';
-        pinTop = '45%';
-        step = 2;
-        icon = isFood ? 'skillet' : 'thumb_up';
-        badge = isFood ? 'Accepted by Cook · Fresh Prep Next' : `${riderName} · Confirmed`;
-        msg = isFood
-            ? `Accepted by Cook! Chef at ${hostelName} Kitchen accepted your order.`
-            : `Order confirmed by ${hostelName} Dark Store. Runner ${riderName} assigned.`;
-        eta = isFood ? '9 Mins' : '4 Mins';
-    } else if (s.includes('prepar') || s.includes('pack') || s.includes('cook')) {
-        percent = isFood ? (s === 'cooking' ? 72 : 58) : 60;
-        pinLeft = '32%';
-        pinTop = '42%';
-        step = 3;
-        icon = isFood ? 'soup_kitchen' : 'package_2';
-        badge = isFood ? (s === 'cooking' ? 'Cook · Actively Cooking 🔥' : 'Cook · Preparing Fresh') : `${riderName} · Packing Items`;
-        msg = isFood
-            ? (s === 'cooking'
-                ? `Your meal is sizzling fresh in the ${hostelName} Kitchen right now!`
-                : `Kitchen chef is preparing your fresh meal at ${hostelName} Hub.`)
-            : `${riderName} is packing your items in a tamper-proof bag at ${hostelName} Hub.`;
-        eta = isFood ? (s === 'cooking' ? '4 Mins' : '6 Mins') : '2.5 Mins';
-    } else if (s.includes('out') || s.includes('route') || s.includes('dispatch') || s.includes('ready')) {
-        percent = isFood ? 85 : 80;
-        pinLeft = '62%';
-        pinTop = '46%';
-        step = 4;
-        icon = isFood ? 'takeout_dining' : 'directions_walk';
-        badge = isFood ? (s.includes('pickup') ? 'Ready for Pickup ✨' : 'Ready for Delivery ✨') : `${riderName} · Walking to Room`;
-        msg = isFood
-            ? `Your freshly prepared food is ${s.includes('pickup') ? 'Ready for Pickup' : 'Ready for Delivery'} from ${hostelName} Kitchen!`
-            : `${riderName} picked up your snacks from ${hostelName} Hub and is walking to ${address || hostelName}.`;
-        eta = isFood ? '2 Mins' : '1 Min';
-    } else if (s.includes('deliver') || s.includes('picked up')) {
-        percent = 100;
-        pinLeft = '86%';
-        pinTop = '50%';
-        step = 5;
-        icon = 'task_alt';
-        badge = `Delivered to Door 🏁`;
-        msg = isFood
-            ? `🎉 Fresh hot meal delivered to your hostel room door! Enjoy your food.`
-            : `🎉 Order delivered to your hostel room door! Enjoy your snacks.`;
-        eta = 'Delivered';
-    } else if (s.includes('cancel')) {
-        percent = 0;
-        pinLeft = '14%';
-        pinTop = '50%';
-        step = 0;
-        icon = 'cancel';
-        badge = `Order Cancelled`;
-        msg = `❌ This order was cancelled.`;
-        eta = 'Cancelled';
-    }
+        if (s.includes('rejected by cook') || s.includes('reassign')) {
+            percent = 18;
+            pinLeft = '12%';
+            pinTop = '50%';
+            step = 1;
+            icon = 'hourglass_top';
+            badge = 'Kitchen · Reassigning Chef';
+            msg = `Chef unavailable at ${hostelName} Kitchen — admin is assigning another chef right now.`;
+            eta = '12 Mins';
+        } else if (s.includes('pending assignment')) {
+            percent = 15;
+            pinLeft = '12%';
+            pinTop = '50%';
+            step = 1;
+            icon = 'hourglass_top';
+            badge = 'Kitchen · Assigning Cook';
+            msg = `Order placed! Finding an available chef at ${hostelName} Kitchen.`;
+            eta = '12 Mins';
+        } else if (s.includes('pending cook acceptance') || s.includes('awaiting cook') || s.includes('assigned to cook')) {
+            percent = isFood ? 26 : 30;
+            pinLeft = '16%';
+            pinTop = '48%';
+            step = 1;
+            icon = 'hourglass_top';
+            badge = 'Pending Cook Acceptance';
+            msg = `Order sent to chef at ${hostelName} Kitchen — awaiting cook acceptance.`;
+            eta = '11 Mins';
+        } else if (s.includes('confirm') || s.includes('accept')) {
+            percent = isFood ? 42 : 40;
+            pinLeft = '24%';
+            pinTop = '45%';
+            step = 2;
+            icon = isFood ? 'skillet' : 'thumb_up';
+            badge = isFood ? 'Accepted by Cook · Fresh Prep Next' : `${riderName} · Confirmed`;
+            msg = isFood
+                ? `Accepted by Cook! Chef at ${hostelName} Kitchen accepted your order.`
+                : `Order confirmed by ${hostelName} Dark Store. Runner ${riderName} assigned.`;
+            eta = isFood ? '9 Mins' : '4 Mins';
+        } else if (s.includes('prepar') || s.includes('pack') || s.includes('cook')) {
+            percent = isFood ? (s === 'cooking' ? 72 : 58) : 60;
+            pinLeft = '32%';
+            pinTop = '42%';
+            step = 3;
+            icon = isFood ? 'soup_kitchen' : 'package_2';
+            badge = isFood ? (s === 'cooking' ? 'Cook · Actively Cooking 🔥' : 'Cook · Preparing Fresh') : `${riderName} · Packing Items`;
+            msg = isFood
+                ? (s === 'cooking'
+                    ? `Your meal is sizzling fresh in the ${hostelName} Kitchen right now!`
+                    : `Kitchen chef is preparing your fresh meal at ${hostelName} Hub.`)
+                : `${riderName} is packing your items in a tamper-proof bag at ${hostelName} Hub.`;
+            eta = isFood ? (s === 'cooking' ? '4 Mins' : '6 Mins') : '2.5 Mins';
+        } else if (s.includes('out') || s.includes('route') || s.includes('dispatch') || s.includes('ready')) {
+            percent = isFood ? 85 : 80;
+            pinLeft = '62%';
+            pinTop = '46%';
+            step = 4;
+            icon = isFood ? 'takeout_dining' : 'directions_walk';
+            badge = isFood ? (s.includes('pickup') ? 'Ready for Pickup ✨' : 'Ready for Delivery ✨') : `${riderName} · Walking to Room`;
+            msg = isFood
+                ? `Your freshly prepared food is ${s.includes('pickup') ? 'Ready for Pickup' : 'Ready for Delivery'} from ${hostelName} Kitchen!`
+                : `${riderName} picked up your snacks from ${hostelName} Hub and is walking to ${address || hostelName}.`;
+            eta = isFood ? '2 Mins' : '1 Min';
+        } else if (s.includes('deliver') || s.includes('picked up')) {
+            percent = 100;
+            pinLeft = '86%';
+            pinTop = '50%';
+            step = 5;
+            icon = 'task_alt';
+            badge = `Delivered to Door 🏁`;
+            msg = isFood
+                ? `🎉 Fresh hot meal delivered to your hostel room door! Enjoy your food.`
+                : `🎉 Order delivered to your hostel room door! Enjoy your snacks.`;
+            eta = 'Delivered';
+        } else if (s.includes('cancel')) {
+            percent = 0;
+            pinLeft = '14%';
+            pinTop = '50%';
+            step = 0;
+            icon = 'cancel';
+            badge = `Order Cancelled`;
+            msg = `❌ This order was cancelled.`;
+            eta = 'Cancelled';
+        }
 
-    return { percent, pinLeft, pinTop, step, icon, badge, msg, eta };
+        return { percent, pinLeft, pinTop, step, icon, badge, msg, eta };
 }
 
-// Global In-Place UI Updater called immediately via WebSocket when Admin changes status
-window.applyOrderStatusUI = function (newStatus, riderName, targetOrderId, riderPhone) {
-    console.log(`[Orders Page UI] ⚡ Applying admin status update in real-time: ${newStatus} (${riderName})`);
+    // Global In-Place UI Updater called immediately via WebSocket when Admin changes status
+    window.applyOrderStatusUI = function (newStatus, riderName, targetOrderId, riderPhone) {
+        console.log(`[Orders Page UI] ⚡ Applying admin status update in real-time: ${newStatus} (${riderName})`);
 
-    // Invalidate API cache immediately so background calls don't return stale state
-    if (typeof window.api?.clearOrdersCache === 'function') {
-        window.api.clearOrdersCache();
-    }
-
-    const card = document.getElementById('active-order-tracking-card');
-    if (!card) {
-        if (window.location.hash.includes('orders') && typeof window.renderPage === 'function') {
-            window.renderPage();
+        // Invalidate API cache immediately so background calls don't return stale state
+        if (typeof window.api?.clearOrdersCache === 'function') {
+            window.api.clearOrdersCache();
         }
-        return;
-    }
 
-    const currentOrderId = card.dataset.orderId || window.CURRENT_ACTIVE_ORDER_ID;
-    const normalizeId = id => String(id || '').replace(/^order_/, '').trim().toLowerCase();
-    if (targetOrderId && currentOrderId && normalizeId(targetOrderId) !== normalizeId(currentOrderId)) {
-        if (typeof window.renderPage === 'function') window.renderPage();
-        return;
-    }
+        const card = document.getElementById('active-order-tracking-card');
+        if (!card) {
+            if (window.location.hash.includes('orders') && typeof window.renderPage === 'function') {
+                window.renderPage();
+            }
+            return;
+        }
 
-    window.CURRENT_ACTIVE_ORDER_STATUS = newStatus;
-    window.__lastWsStatusTime = Date.now();
-    const effectiveRider = riderName || 'Alex';
-    const savedRoom = localStorage.getItem('lpuquick_room') || window.currentRoom;
-    const savedBlock = localStorage.getItem('lpuquick_block') || window.currentBlock || 'Block A';
-    const savedHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
-    const address = savedRoom ? `${savedHostel} (${savedBlock}), Room ${savedRoom}` : `${savedHostel} (${savedBlock})`;
+        const currentOrderId = card.dataset.orderId || window.CURRENT_ACTIVE_ORDER_ID;
+        const normalizeId = id => String(id || '').replace(/^order_/, '').trim().toLowerCase();
+        if (targetOrderId && currentOrderId && normalizeId(targetOrderId) !== normalizeId(currentOrderId)) {
+            if (typeof window.renderPage === 'function') window.renderPage();
+            return;
+        }
 
-    const isFood = (card && card.dataset.isFood === 'true') || (window.__activeOrderIsFood === true);
-    const details = getOrderTrackingDetails(newStatus, effectiveRider, address, isFood);
+        window.CURRENT_ACTIVE_ORDER_STATUS = newStatus;
+        window.__lastWsStatusTime = Date.now();
+        const effectiveRider = riderName || 'Alex';
+        const savedRoom = localStorage.getItem('lpuquick_room') || window.currentRoom;
+        const savedBlock = localStorage.getItem('lpuquick_block') || window.currentBlock || 'Block A';
+        const savedHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        const address = savedRoom ? `${savedHostel} (${savedBlock}), Room ${savedRoom}` : `${savedHostel} (${savedBlock})`;
 
-    // 1. Status Badge & ETA Display
-    const etaTime = document.getElementById('tracking-eta-time');
-    if (etaTime) etaTime.textContent = newStatus === 'Delivered' ? 'Status: Delivered ✓' : `ETA: ${details.eta} · ${newStatus}`;
+        const isFood = (card && card.dataset.isFood === 'true') || (window.__activeOrderIsFood === true);
+        const details = getOrderTrackingDetails(newStatus, effectiveRider, address, isFood);
 
-    // Update Cancel Option at top of the map
-    const cancelContainer = document.getElementById('tracking-cancel-container');
-    if (cancelContainer) {
-        const orderIdToCancel = targetOrderId || currentOrderId;
-        if (isOrderCancellable(newStatus)) {
-            cancelContainer.innerHTML = `
+        // 1. Status Badge & ETA Display
+        const etaTime = document.getElementById('tracking-eta-time');
+        if (etaTime) etaTime.textContent = newStatus === 'Delivered' ? 'Status: Delivered ✓' : `ETA: ${details.eta} · ${newStatus}`;
+
+        // Update Cancel Option at top of the map
+        const cancelContainer = document.getElementById('tracking-cancel-container');
+        if (cancelContainer) {
+            const orderIdToCancel = targetOrderId || currentOrderId;
+            if (isOrderCancellable(newStatus)) {
+                cancelContainer.innerHTML = `
                 <button type="button" id="btn-cancel-active-order" onclick="window.promptCancelActiveOrder('${orderIdToCancel}')" class="clay-pill px-2.5 sm:px-3 py-1 flex items-center gap-1 text-xs font-black text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition-all cursor-pointer active:scale-95 shadow-xs" title="Cancel this order">
                     <span class="material-symbols-outlined text-xs text-rose-500">cancel</span>
                     <span>Cancel</span>
                 </button>
             `;
-        } else if (newStatus.toLowerCase().includes('deliver')) {
-            cancelContainer.innerHTML = `
+            } else if (newStatus.toLowerCase().includes('deliver')) {
+                cancelContainer.innerHTML = `
                 <span class="clay-pill px-2.5 sm:px-3 py-1 flex items-center gap-1 text-xs font-black text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 shadow-xs select-none">
                     <span class="material-symbols-outlined text-xs text-emerald-500">task_alt</span>
                     <span>Delivered</span>
                 </span>
             `;
-        } else {
-            const reason = newStatus.toLowerCase().includes('cancel') ? 'Order is cancelled' : 'Order is out for delivery';
-            cancelContainer.innerHTML = `
+            } else {
+                const reason = newStatus.toLowerCase().includes('cancel') ? 'Order is cancelled' : 'Order is out for delivery';
+                cancelContainer.innerHTML = `
                 <button type="button" id="btn-cancel-active-order" disabled class="clay-pill px-2 sm:px-2.5 py-1 flex items-center gap-1 text-[11px] font-bold text-slate-400 dark:text-slate-500 bg-slate-100/60 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-700/50 cursor-not-allowed opacity-60 select-none" title="Cancellation unavailable: ${reason}">
                     <span class="material-symbols-outlined text-xs">block</span>
                     <span>Cancel Unavailable</span>
                 </button>
             `;
+            }
         }
-    }
 
-    // 2. Progress Bar
-    const progressBar = document.getElementById('order-progress-bar');
-    if (progressBar) {
-        progressBar.style.width = `${details.percent}%`;
-        if (newStatus.toLowerCase().includes('cancel')) {
-            progressBar.className = 'h-full bg-rose-500 rounded-full transition-all duration-700';
-        } else {
-            progressBar.className = 'h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-700 shadow-[0_0_12px_#10b981]';
+        // 2. Progress Bar
+        const progressBar = document.getElementById('order-progress-bar');
+        if (progressBar) {
+            progressBar.style.width = `${details.percent}%`;
+            if (newStatus.toLowerCase().includes('cancel')) {
+                progressBar.className = 'h-full bg-rose-500 rounded-full transition-all duration-700';
+            } else {
+                progressBar.className = 'h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-700 shadow-[0_0_12px_#10b981]';
+            }
         }
-    }
 
-    // 3. Step Indicators
-    const stepPlaced = document.getElementById('step-placed');
-    const stepPacked = document.getElementById('step-packed');
-    const stepEnroute = document.getElementById('step-enroute');
-    const stepDelivered = document.getElementById('step-delivered');
+        // 3. Step Indicators
+        const stepPlaced = document.getElementById('step-placed');
+        const stepPacked = document.getElementById('step-packed');
+        const stepEnroute = document.getElementById('step-enroute');
+        const stepDelivered = document.getElementById('step-delivered');
 
-    const updateStep = (el, active) => {
-        if (!el) return;
-        if (active) {
-            el.className = 'text-emerald-500 dark:text-emerald-400 font-black transition-colors';
-        } else {
-            el.className = 'text-slate-400 dark:text-slate-500 font-medium transition-colors';
+        const updateStep = (el, active) => {
+            if (!el) return;
+            if (active) {
+                el.className = 'text-emerald-500 dark:text-emerald-400 font-black transition-colors';
+            } else {
+                el.className = 'text-slate-400 dark:text-slate-500 font-medium transition-colors';
+            }
+        };
+
+        updateStep(stepPlaced, details.step >= 1);
+        updateStep(stepPacked, details.step >= 3);
+        updateStep(stepEnroute, details.step >= 4);
+        updateStep(stepDelivered, details.step >= 5);
+
+        // 4. Map Runner Pin Position, Icon & Badge
+        const pin = document.getElementById('rider-pin');
+        if (pin) {
+            pin.style.left = details.pinLeft;
+            pin.style.top = details.pinTop;
         }
-    };
-
-    updateStep(stepPlaced, details.step >= 1);
-    updateStep(stepPacked, details.step >= 3);
-    updateStep(stepEnroute, details.step >= 4);
-    updateStep(stepDelivered, details.step >= 5);
-
-    // 4. Map Runner Pin Position, Icon & Badge
-    const pin = document.getElementById('rider-pin');
-    if (pin) {
-        pin.style.left = details.pinLeft;
-        pin.style.top = details.pinTop;
-    }
-    const pinIcon = document.getElementById('rider-pin-icon');
-    if (pinIcon) pinIcon.textContent = details.icon;
-    const pinBox = document.getElementById('rider-icon-box');
-    if (pinBox) {
-        pinBox.classList.remove('animate-bounce');
-        if (details.step === 4) {
-            pinBox.classList.add('animate-bounce');
-        } else if (details.step === 5) {
-            pinBox.classList.add('shadow-[0_0_20px_#10b981]');
+        const pinIcon = document.getElementById('rider-pin-icon');
+        if (pinIcon) pinIcon.textContent = details.icon;
+        const pinBox = document.getElementById('rider-icon-box');
+        if (pinBox) {
+            pinBox.classList.remove('animate-bounce');
+            if (details.step === 4) {
+                pinBox.classList.add('animate-bounce');
+            } else if (details.step === 5) {
+                pinBox.classList.add('shadow-[0_0_20px_#10b981]');
+            }
         }
-    }
-    const pinBadge = document.getElementById('rider-badge');
-    if (pinBadge) pinBadge.textContent = details.badge;
+        const pinBadge = document.getElementById('rider-badge');
+        if (pinBadge) pinBadge.textContent = details.badge;
 
-    // 5. Status Description Message
-    const statusMsg = document.getElementById('tracking-status-msg');
-    if (statusMsg) {
-        statusMsg.innerHTML = `
-            <span class="material-symbols-outlined text-base text-emerald">${details.icon}</span>
-            <span>${details.msg}</span>
+        // 5. Status Description Message
+        const statusMsg = document.getElementById('tracking-status-msg');
+        if (statusMsg) {
+            statusMsg.innerHTML = `
+            <span class="material-symbols-outlined text-base text-emerald">${escapeHtml(details.icon)}</span>
+            <span>${escapeHtml(details.msg)}</span>
         `;
-    }
-
-    // 6. Runner Profile Info
-    const riderNameDisplay = document.getElementById('rider-name-display');
-    if (riderNameDisplay && effectiveRider) riderNameDisplay.textContent = effectiveRider;
-    const riderAvatar = document.getElementById('rider-avatar');
-    if (riderAvatar && effectiveRider) riderAvatar.textContent = effectiveRider[0].toUpperCase();
-    const riderCallBtn = document.getElementById('rider-call-btn');
-    if (riderCallBtn && riderPhone) riderCallBtn.href = `tel:${riderPhone}`;
-
-    // 7. Soft Arrival Audio Chime
-    try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) {
-            const ctx = new AudioCtx();
-            if (ctx.state === 'suspended') ctx.resume();
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = 'sine';
-            osc.frequency.setValueAtTime(details.step === 5 ? 880 : 659.25, ctx.currentTime);
-            gain.gain.setValueAtTime(0.12, ctx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(ctx.currentTime);
-            osc.stop(ctx.currentTime + 0.4);
         }
-    } catch (e) { }
 
-    // 8. If order delivered or cancelled, update past orders list in place without wiping the map
-    if (details.step === 5 || details.step === 0) {
-        setTimeout(async () => {
-            if (typeof window.api?.getOrders === 'function') {
-                try {
-                    const refreshed = await window.api.getOrders(window.CURRENT_USER_ID, true);
-                    const pastList = document.getElementById('past-orders-list');
-                    if (pastList && refreshed?.past) {
-                        const isClientOwner = isClientPlatformOwner();
-                        const pastRowsHtml = refreshed.past.map(o => {
-                            const isCancelled = ['Cancelled', 'cancelled'].includes(o.status);
-                            const statusBadgeClass = isCancelled
-                                ? 'bg-rose-500/10 text-rose-500 border border-rose-500/25'
-                                : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25';
-                            return `
+        // 6. Runner Profile Info
+        const riderNameDisplay = document.getElementById('rider-name-display');
+        if (riderNameDisplay && effectiveRider) riderNameDisplay.textContent = effectiveRider;
+        const riderAvatar = document.getElementById('rider-avatar');
+        if (riderAvatar && effectiveRider) riderAvatar.textContent = effectiveRider[0].toUpperCase();
+        const riderCallBtn = document.getElementById('rider-call-btn');
+        if (riderCallBtn && riderPhone) {
+            const safeTel = String(riderPhone).replace(/[^\d+\-() ]/g, '');
+            if (safeTel) riderCallBtn.href = `tel:${safeTel}`;
+        }
+
+        // 7. Soft Arrival Audio Chime
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {
+                const ctx = new AudioCtx();
+                if (ctx.state === 'suspended') ctx.resume();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(details.step === 5 ? 880 : 659.25, ctx.currentTime);
+                gain.gain.setValueAtTime(0.12, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(ctx.currentTime);
+                osc.stop(ctx.currentTime + 0.4);
+            }
+        } catch (e) { }
+
+        // 8. If order delivered or cancelled, update past orders list in place without wiping the map
+        if (details.step === 5 || details.step === 0) {
+            setTimeout(async () => {
+                if (typeof window.api?.getOrders === 'function') {
+                    try {
+                        const refreshed = await window.api.getOrders(window.CURRENT_USER_ID, true);
+                        const pastList = document.getElementById('past-orders-list');
+                        if (pastList && refreshed?.past) {
+                            const isClientOwner = isClientPlatformOwner();
+                            const pastRowsHtml = refreshed.past.map(o => {
+                                const isCancelled = ['Cancelled', 'cancelled'].includes(o.status);
+                                const statusBadgeClass = isCancelled
+                                    ? 'bg-rose-500/10 text-rose-500 border border-rose-500/25'
+                                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25';
+                                return `
                             <div class="glass-panel card-pedestal rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row justify-between sm:items-center gap-3.5 hover:translate-y-[-2px] transition-all shadow-md">
                                 <div class="space-y-1.5">
                                     <div class="flex items-center gap-2">
-                                        <span class="font-black text-xs sm:text-sm text-slate-900 dark:text-white tracking-tight">Order #${o.id.replace('order_', '').toUpperCase()}</span>
-                                        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${statusBadgeClass}">${o.status}</span>
+                                        <span class="font-black text-xs sm:text-sm text-slate-900 dark:text-white tracking-tight">Order #${escapeHtml(String(o.id || '').replace('order_', '').toUpperCase())}</span>
+                                        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${statusBadgeClass}">${escapeHtml(o.status)}</span>
                                     </div>
-                                    <p class="text-xs text-slate-500 dark:text-slate-400 font-medium line-clamp-1">${o.item_names || 'Campus Groceries & Essentials'}</p>
-                                    <p class="text-[11px] text-slate-400">Total: ₹${o.total} · ${formatCustomerPaymentMethod(o.payment_method)}</p>
+                                    <p class="text-xs text-slate-500 dark:text-slate-400 font-medium line-clamp-1">${escapeHtml(o.item_names || 'Campus Groceries & Essentials')}</p>
+                                    <p class="text-[11px] text-slate-400">Total: ₹${Number(o.total || 0)} · ${escapeHtml(formatCustomerPaymentMethod(o.payment_method))}</p>
                                 </div>
                                 <div class="flex items-center gap-2">
-                                    <button type="button" class="reorder-btn clay-pill px-4 py-2 text-xs font-black text-emerald dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95" data-order-id="${o.id}">
+                                    <button type="button" class="reorder-btn clay-pill px-4 py-2 text-xs font-black text-emerald dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95" data-order-id="${escapeHtml(o.id)}">
                                         <span class="material-symbols-outlined text-sm">repeat</span>
                                         <span>Reorder</span>
                                     </button>
 
                                 </div>
                             </div>`;
-                        }).join('');
-                        pastList.innerHTML = pastRowsHtml;
-                    }
-                } catch (e) { }
-            }
-        }, 1200);
-    }
-};
+                            }).join('');
+                            pastList.innerHTML = pastRowsHtml;
+                        }
+                    } catch (e) { }
+                }
+            }, 1200);
+        }
+    };
 
-window.pages.orders = async function () {
-    if (!window.isUserLoggedIn()) {
-        return `
+    window.pages.orders = async function () {
+        if (!window.isUserLoggedIn()) {
+            return `
 <div class="bg-background text-on-background min-h-screen pb-32">
     <!-- Floating Dynamic Island Header -->
     <header class="sticky top-2 z-40 px-3 sm:px-6 pt-1">
@@ -506,70 +492,70 @@ window.pages.orders = async function () {
         </nav>
     </div>`}
 </div>`;
-    }
-
-    const userId = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
-    const [ordersDataRes, activeDataRes] = await Promise.allSettled([
-        (typeof window.api?.getOrders === 'function' ? window.api.getOrders(userId, false) : Promise.resolve({ active: [], past: [] })),
-        (typeof window.api?.getActiveOrder === 'function' ? window.api.getActiveOrder(userId, false) : Promise.resolve({ active: null }))
-    ]);
-
-    const ordersData = (ordersDataRes.status === 'fulfilled' && ordersDataRes.value) ? ordersDataRes.value : { active: [], past: [] };
-    const activeData = (activeDataRes.status === 'fulfilled' && activeDataRes.value) ? activeDataRes.value : { active: null };
-
-    let activeOrder = activeData?.active || (Array.isArray(ordersData?.active) && ordersData.active[0]) || null;
-
-    // If no ongoing active order, check if user's latest order was Delivered within last 30 minutes
-    // so the student can see their Delivered order on the map with full celebratory HUD instead of blank 'No active' card
-    if (!activeOrder && Array.isArray(ordersData?.past) && ordersData.past.length > 0) {
-        const latestPast = ordersData.past[0];
-        const normalizeId = id => String(id || '').replace(/^order_/, '').trim().toLowerCase();
-        const isRecentDelivered = latestPast && ['Delivered', 'delivered'].includes(latestPast.status) && (
-            window.CURRENT_ACTIVE_ORDER_STATUS === 'Delivered' ||
-            (window.CURRENT_ACTIVE_ORDER_ID && normalizeId(window.CURRENT_ACTIVE_ORDER_ID) === normalizeId(latestPast.id)) ||
-            (Date.now() - new Date(latestPast.created_at || Date.now()).getTime() < 30 * 60 * 1000)
-        );
-        if (isRecentDelivered) {
-            activeOrder = latestPast;
         }
-    }
-    const savedRoom = localStorage.getItem('lpuquick_room') || window.currentRoom;
-    const savedBlock = localStorage.getItem('lpuquick_block') || window.currentBlock || 'Block A';
-    const savedHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
-    const activeRiderInfo = formatClientRiderInfo(activeOrder?.rider_name);
-    const activeRiderName = activeRiderInfo.name;
-    const activeRiderPhone = activeOrder?.rider_phone || activeRiderInfo.phone || '7671836211';
-    const activeEdit = activeOrder?.delivery_assignment?.latest_edit || null;
-    const pastOrders = Array.isArray(ordersData?.past) ? ordersData.past : [];
-    const currentH = window.currentAddress || (savedHostel ? savedHostel.replace('-', '') : 'Campus');
-    const hostelAddress = savedRoom ? `${currentH} (${savedBlock}), Room ${savedRoom}` : `${currentH} (${savedBlock})`;
-    const hostelShort = currentH;
 
-    const isFoodOrder = checkOrderIsFood(activeOrder);
-    window.__activeOrderIsFood = isFoodOrder;
-    const effectiveActiveStatus = isFoodOrder
-        ? (activeOrder?.food_status || activeOrder?.status || 'Pending Cook Acceptance')
-        : (activeOrder ? activeOrder.status : 'Order Placed');
+        const userId = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
+        const [ordersDataRes, activeDataRes] = await Promise.allSettled([
+            (typeof window.api?.getOrders === 'function' ? window.api.getOrders(userId, false) : Promise.resolve({ active: [], past: [] })),
+            (typeof window.api?.getActiveOrder === 'function' ? window.api.getActiveOrder(userId, false) : Promise.resolve({ active: null }))
+        ]);
 
-    window.CURRENT_ACTIVE_ORDER_ID = activeOrder ? activeOrder.id : null;
-    window.CURRENT_ACTIVE_ORDER_STATUS = effectiveActiveStatus;
+        const ordersData = (ordersDataRes.status === 'fulfilled' && ordersDataRes.value) ? ordersDataRes.value : { active: [], past: [] };
+        const activeData = (activeDataRes.status === 'fulfilled' && activeDataRes.value) ? activeDataRes.value : { active: null };
 
-    // Accurate calculation for initial screen render based on real activeOrder status
-    const initialTracking = getOrderTrackingDetails(
-        effectiveActiveStatus,
-        activeRiderName,
-        activeOrder?.delivery_address || hostelAddress,
-        isFoodOrder
-    );
+        let activeOrder = activeData?.active || (Array.isArray(ordersData?.active) && ordersData.active[0]) || null;
 
-    const isClientOwner = isClientPlatformOwner();
-    const pastRows = pastOrders.map(o => {
-        const isCancelled = ['Cancelled', 'cancelled'].includes(o.status);
-        const statusBadgeClass = isCancelled
-            ? 'bg-rose-500/10 text-rose-500 border border-rose-500/25'
-            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25';
-        const orderItems = Array.isArray(o.items) ? o.items : [];
-        return `
+        // If no ongoing active order, check if user's latest order was Delivered within last 30 minutes
+        // so the student can see their Delivered order on the map with full celebratory HUD instead of blank 'No active' card
+        if (!activeOrder && Array.isArray(ordersData?.past) && ordersData.past.length > 0) {
+            const latestPast = ordersData.past[0];
+            const normalizeId = id => String(id || '').replace(/^order_/, '').trim().toLowerCase();
+            const isRecentDelivered = latestPast && ['Delivered', 'delivered'].includes(latestPast.status) && (
+                window.CURRENT_ACTIVE_ORDER_STATUS === 'Delivered' ||
+                (window.CURRENT_ACTIVE_ORDER_ID && normalizeId(window.CURRENT_ACTIVE_ORDER_ID) === normalizeId(latestPast.id)) ||
+                (Date.now() - new Date(latestPast.created_at || Date.now()).getTime() < 30 * 60 * 1000)
+            );
+            if (isRecentDelivered) {
+                activeOrder = latestPast;
+            }
+        }
+        const savedRoom = localStorage.getItem('lpuquick_room') || window.currentRoom;
+        const savedBlock = localStorage.getItem('lpuquick_block') || window.currentBlock || 'Block A';
+        const savedHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        const activeRiderInfo = formatClientRiderInfo(activeOrder?.rider_name);
+        const activeRiderName = activeRiderInfo.name;
+        const activeRiderPhone = activeOrder?.rider_phone || activeRiderInfo.phone || '7671836211';
+        const activeEdit = activeOrder?.delivery_assignment?.latest_edit || null;
+        const pastOrders = Array.isArray(ordersData?.past) ? ordersData.past : [];
+        const currentH = window.currentAddress || (savedHostel ? savedHostel.replace('-', '') : 'Campus');
+        const hostelAddress = savedRoom ? `${currentH} (${savedBlock}), Room ${savedRoom}` : `${currentH} (${savedBlock})`;
+        const hostelShort = currentH;
+
+        const isFoodOrder = checkOrderIsFood(activeOrder);
+        window.__activeOrderIsFood = isFoodOrder;
+        const effectiveActiveStatus = isFoodOrder
+            ? (activeOrder?.food_status || activeOrder?.status || 'Pending Cook Acceptance')
+            : (activeOrder ? activeOrder.status : 'Order Placed');
+
+        window.CURRENT_ACTIVE_ORDER_ID = activeOrder ? activeOrder.id : null;
+        window.CURRENT_ACTIVE_ORDER_STATUS = effectiveActiveStatus;
+
+        // Accurate calculation for initial screen render based on real activeOrder status
+        const initialTracking = getOrderTrackingDetails(
+            effectiveActiveStatus,
+            activeRiderName,
+            activeOrder?.delivery_address || hostelAddress,
+            isFoodOrder
+        );
+
+        const isClientOwner = isClientPlatformOwner();
+        const pastRows = pastOrders.map(o => {
+            const isCancelled = ['Cancelled', 'cancelled'].includes(o.status);
+            const statusBadgeClass = isCancelled
+                ? 'bg-rose-500/10 text-rose-500 border border-rose-500/25'
+                : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25';
+            const orderItems = Array.isArray(o.items) ? o.items : [];
+            return `
         <div class="glass-panel card-pedestal rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 hover:translate-y-[-2px] transition-all shadow-md">
             <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-3.5">
                 <div class="space-y-1.5">
@@ -586,7 +572,7 @@ window.pages.orders = async function () {
                         <span class="font-black text-sm sm:text-base text-slate-900 dark:text-white">₹${o.total}</span>
                     </div>
                     <div class="flex items-center gap-2">
-                        <button type="button" onclick="window.togglePastOrderSummary('${escapeHtml(o.id)}')" class="clay-btn text-xs font-bold px-3 py-2 rounded-xl text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95 cursor-pointer flex items-center gap-1" title="View Ordered Items">
+                        <button type="button" onclick="window.togglePastOrderSummary('${window.escapeClientJsArg ? window.escapeClientJsArg(o.id) : escapeHtml(o.id)}')" class="clay-btn text-xs font-bold px-3 py-2 rounded-xl text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95 cursor-pointer flex items-center gap-1" title="View Ordered Items">
                             <span class="material-symbols-outlined text-xs">receipt_long</span>
                             <span>Items</span>
                         </button>
@@ -608,7 +594,7 @@ window.pages.orders = async function () {
                     ${orderItems.map(it => `
                         <div class="flex items-center justify-between p-2 rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800/50">
                             <div class="flex items-center gap-2 min-w-0">
-                                <img src="${escapeHtml(it.image_url || it.products?.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60')}" loading="lazy" decoding="async" class="w-8 h-8 rounded-lg object-cover bg-white shrink-0 border border-slate-200 dark:border-slate-700" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
+                                <img src="${window.safeClientImageUrl ? window.safeClientImageUrl(it.image_url || it.products?.image_url, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60') : escapeHtml(it.image_url || it.products?.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60')}" loading="lazy" decoding="async" class="w-8 h-8 rounded-lg object-cover bg-white shrink-0 border border-slate-200 dark:border-slate-700" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=60'">
                                 <div class="min-w-0">
                                     <p class="font-bold text-xs text-slate-900 dark:text-white truncate">${escapeHtml(it.name || 'Campus Item')}</p>
                                     <p class="text-[10px] text-slate-500 dark:text-slate-400 font-medium">₹${it.unit_price || it.price || 0} × ${it.quantity || 1}</p>
@@ -657,9 +643,9 @@ window.pages.orders = async function () {
             </div>
         </div>
         `;
-    }).join('');
+        }).join('');
 
-    return `
+        return `
 <div class="bg-background text-on-background min-h-screen pb-32">
     <!-- Floating Dynamic Island Header -->
     <header class="sticky top-2 z-40 px-3 sm:px-6 pt-1">
@@ -783,14 +769,14 @@ window.pages.orders = async function () {
                         <div class="flex items-center justify-between">
                             <div class="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-black">
                                 <span class="material-symbols-outlined text-base">edit_notifications</span>
-                                <span id="tracking-order-edited-title">Dark Store Notice: ${activeEdit?.reason ? activeEdit.reason : 'Item Unavailable'}</span>
+                                <span id="tracking-order-edited-title">Dark Store Notice: ${escapeHtml(activeEdit?.reason ? activeEdit.reason : 'Item Unavailable')}</span>
                             </div>
                             <span id="tracking-order-edited-total" class="text-[10px] bg-amber-500/20 text-amber-700 dark:text-amber-300 font-black px-2.5 py-0.5 rounded-full">
-                                Total: ₹<span id="tracking-order-edited-total-val">${activeOrder.total}</span>
+                                Total: ₹<span id="tracking-order-edited-total-val">${Number(activeOrder.total || 0)}</span>
                             </span>
                         </div>
                         <p id="tracking-order-edited-desc" class="text-[11px] text-slate-600 dark:text-slate-300 font-medium">
-                            ${activeEdit?.notes ? activeEdit.notes : 'Unavailable items were adjusted by the Dark Store.'}
+                            ${escapeHtml(activeEdit?.notes ? activeEdit.notes : 'Unavailable items were adjusted by the Dark Store.')}
                         </p>
                     </div>
 
@@ -994,150 +980,150 @@ window.pages.orders = async function () {
         </nav>
     </div>`}
 </div>`;
-};
+    };
 
-window.pageInits.orders = function () {
-    const userId = window.CURRENT_USER_ID;
+    window.pageInits.orders = function () {
+        const userId = window.CURRENT_USER_ID;
 
-    // Clean up any existing tracking timer
-    if (window.__ordersTrackingTimer) {
-        clearInterval(window.__ordersTrackingTimer);
-        window.__ordersTrackingTimer = null;
-    }
+        // Clean up any existing tracking timer
+        if (window.__ordersTrackingTimer) {
+            clearInterval(window.__ordersTrackingTimer);
+            window.__ordersTrackingTimer = null;
+        }
 
-    // Reorder button click handlers
-    document.querySelectorAll('.reorder-btn').forEach(btn => {
-        btn.onclick = async (e) => {
-            e.stopPropagation();
-            const orderId = btn.dataset.orderId;
-            if (!orderId) return;
+        // Reorder button click handlers
+        document.querySelectorAll('.reorder-btn').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                const orderId = btn.dataset.orderId;
+                if (!orderId) return;
 
-            btn.disabled = true;
-            btn.innerHTML = `<span class="w-3.5 h-3.5 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin mr-1"></span> Adding...`;
+                btn.disabled = true;
+                btn.innerHTML = `<span class="w-3.5 h-3.5 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin mr-1"></span> Adding...`;
 
-            try {
-                const res = await window.api.reorder(orderId, userId);
-                if (res && res.success) {
-                    if (typeof window.showClientToast === 'function') {
-                        window.showClientToast('Items added to cart! Redirecting...', 'success', 'shopping_cart');
-                    }
-                    setTimeout(() => {
-                        window.location.hash = '#/cart';
-                    }, 500);
-                } else {
-                    throw new Error(res?.error || 'Reorder failed');
-                }
-            } catch (err) {
-                console.error('[Reorder Error]:', err);
-                btn.disabled = false;
-                btn.innerHTML = `<span class="material-symbols-outlined text-xs">replay</span> <span>Reorder</span>`;
-                if (typeof window.showClientToast === 'function') {
-                    window.showClientToast('Could not reorder: ' + err.message, 'warning', 'error');
-                }
-            }
-        };
-    });
-
-    // Real-time tracking telemetry: smooth local animation every 5s, failsafe DB poll every 20s (when Cloud Realtime active) or 10s
-    if (window.CURRENT_ACTIVE_ORDER_ID) {
-        let runnerWalkStep = 0;
-        let lastFailsafePollAt = 0;
-        const trackingTimer = setInterval(async () => {
-            try {
-                if (document.hidden) return;
-
-                // If order is actively "Out for Delivery", add gentle live walking motion along corridor (0 network cost)
-                const curStatus = (window.CURRENT_ACTIVE_ORDER_STATUS || '').toLowerCase();
-                if (curStatus.includes('out') || curStatus.includes('route')) {
-                    runnerWalkStep++;
-                    const pin = document.getElementById('rider-pin');
-                    if (pin) {
-                        const walkOffset = 62 + Math.sin(runnerWalkStep * 0.4) * 3;
-                        pin.style.left = `${walkOffset}%`;
-                    }
-                }
-
-                // Poll active order from database as a lightweight failsafe to Realtime Broadcast
-                const pollInterval = window.__clientSupabaseSubscribed ? 45000 : 15000;
-                const now = Date.now();
-                if (now - lastFailsafePollAt < pollInterval) return;
-                lastFailsafePollAt = now;
-
-                if (userId && window.api && window.api.getActiveOrder) {
-                    const activeRes = await window.api.getActiveOrder(userId);
-                    const currentActive = activeRes?.active;
-                    if (currentActive) {
-                        const newStatus = isFood ? (currentActive.food_status || currentActive.status) : currentActive.status;
-                        const rInfo = formatClientRiderInfo(currentActive.rider_name);
-                        const rName = rInfo.name;
-                        const rPhone = currentActive.rider_phone || rInfo.phone || '7671836211';
-                        const currentDisplayedName = document.getElementById('rider-name-display')?.textContent || '';
-                        const statusChanged = newStatus !== window.CURRENT_ACTIVE_ORDER_STATUS;
-                        const riderChanged = rName && rName !== 'Alex' && rName !== currentDisplayedName;
-                        if ((statusChanged || riderChanged) && (Date.now() - (window.__lastWsStatusTime || 0) > 4000)) {
-                            window.applyOrderStatusUI(newStatus, rName, currentActive.id, rPhone);
+                try {
+                    const res = await window.api.reorder(orderId, userId);
+                    if (res && res.success) {
+                        if (typeof window.showClientToast === 'function') {
+                            window.showClientToast('Items added to cart! Redirecting...', 'success', 'shopping_cart');
                         }
+                        setTimeout(() => {
+                            window.location.hash = '#/cart';
+                        }, 500);
                     } else {
-                        // When active order becomes null, check if our order was just delivered!
-                        if (window.CURRENT_ACTIVE_ORDER_STATUS && !['Delivered', 'Cancelled', 'delivered', 'cancelled'].includes(window.CURRENT_ACTIVE_ORDER_STATUS)) {
-                            if (window.api && window.api.getOrders) {
-                                const ordersRes = await window.api.getOrders(userId, true);
-                                const normalizeId = id => String(id || '').replace(/^order_/, '').trim().toLowerCase();
-                                const match = (ordersRes?.past || []).find(o => normalizeId(o.id) === normalizeId(window.CURRENT_ACTIVE_ORDER_ID)) || (ordersRes?.past || [])[0];
-                                if (match && ['Delivered', 'delivered'].includes(match.status)) {
-                                    const rInfo = formatClientRiderInfo(match.rider_name);
-                                    window.applyOrderStatusUI('Delivered', rInfo.name, match.id, match.rider_phone);
-                                    return;
+                        throw new Error(res?.error || 'Reorder failed');
+                    }
+                } catch (err) {
+                    console.error('[Reorder Error]:', err);
+                    btn.disabled = false;
+                    btn.innerHTML = `<span class="material-symbols-outlined text-xs">replay</span> <span>Reorder</span>`;
+                    if (typeof window.showClientToast === 'function') {
+                        window.showClientToast('Could not reorder: ' + err.message, 'warning', 'error');
+                    }
+                }
+            };
+        });
+
+        // Real-time tracking telemetry: smooth local animation every 5s, failsafe DB poll every 20s (when Cloud Realtime active) or 10s
+        if (window.CURRENT_ACTIVE_ORDER_ID) {
+            let runnerWalkStep = 0;
+            let lastFailsafePollAt = 0;
+            const trackingTimer = setInterval(async () => {
+                try {
+                    if (document.hidden) return;
+
+                    // If order is actively "Out for Delivery", add gentle live walking motion along corridor (0 network cost)
+                    const curStatus = (window.CURRENT_ACTIVE_ORDER_STATUS || '').toLowerCase();
+                    if (curStatus.includes('out') || curStatus.includes('route')) {
+                        runnerWalkStep++;
+                        const pin = document.getElementById('rider-pin');
+                        if (pin) {
+                            const walkOffset = 62 + Math.sin(runnerWalkStep * 0.4) * 3;
+                            pin.style.left = `${walkOffset}%`;
+                        }
+                    }
+
+                    // Poll active order from database as a lightweight failsafe to Realtime Broadcast
+                    const pollInterval = window.__clientSupabaseSubscribed ? 45000 : 15000;
+                    const now = Date.now();
+                    if (now - lastFailsafePollAt < pollInterval) return;
+                    lastFailsafePollAt = now;
+
+                    if (userId && window.api && window.api.getActiveOrder) {
+                        const activeRes = await window.api.getActiveOrder(userId);
+                        const currentActive = activeRes?.active;
+                        if (currentActive) {
+                            const newStatus = isFood ? (currentActive.food_status || currentActive.status) : currentActive.status;
+                            const rInfo = formatClientRiderInfo(currentActive.rider_name);
+                            const rName = rInfo.name;
+                            const rPhone = currentActive.rider_phone || rInfo.phone || '7671836211';
+                            const currentDisplayedName = document.getElementById('rider-name-display')?.textContent || '';
+                            const statusChanged = newStatus !== window.CURRENT_ACTIVE_ORDER_STATUS;
+                            const riderChanged = rName && rName !== 'Alex' && rName !== currentDisplayedName;
+                            if ((statusChanged || riderChanged) && (Date.now() - (window.__lastWsStatusTime || 0) > 4000)) {
+                                window.applyOrderStatusUI(newStatus, rName, currentActive.id, rPhone);
+                            }
+                        } else {
+                            // When active order becomes null, check if our order was just delivered!
+                            if (window.CURRENT_ACTIVE_ORDER_STATUS && !['Delivered', 'Cancelled', 'delivered', 'cancelled'].includes(window.CURRENT_ACTIVE_ORDER_STATUS)) {
+                                if (window.api && window.api.getOrders) {
+                                    const ordersRes = await window.api.getOrders(userId, true);
+                                    const normalizeId = id => String(id || '').replace(/^order_/, '').trim().toLowerCase();
+                                    const match = (ordersRes?.past || []).find(o => normalizeId(o.id) === normalizeId(window.CURRENT_ACTIVE_ORDER_ID)) || (ordersRes?.past || [])[0];
+                                    if (match && ['Delivered', 'delivered'].includes(match.status)) {
+                                        const rInfo = formatClientRiderInfo(match.rider_name);
+                                        window.applyOrderStatusUI('Delivered', rInfo.name, match.id, match.rider_phone);
+                                        return;
+                                    }
+                                }
+                                if (typeof window.renderPage === 'function' && window.location.hash.includes('orders')) {
+                                    window.renderPage();
                                 }
                             }
-                            if (typeof window.renderPage === 'function' && window.location.hash.includes('orders')) {
-                                window.renderPage();
-                            }
                         }
                     }
+                } catch (e) {
+                    // Silent catch for polling
                 }
-            } catch (e) {
-                // Silent catch for polling
-            }
-        }, 5000);
+            }, 5000);
 
-        window.__ordersTrackingTimer = trackingTimer;
-    }
-};
-
-// Cancel Order Modal Handlers & Actions
-window.promptCancelActiveOrder = function (orderId) {
-    if (!orderId) orderId = window.CURRENT_ACTIVE_ORDER_ID;
-    if (!orderId) return;
-
-    if (!isOrderCancellable(window.CURRENT_ACTIVE_ORDER_STATUS)) {
-        if (typeof window.showClientToast === 'function') {
-            window.showClientToast('Cannot cancel order: Your order is already out for delivery.', 'warning', 'block');
-        } else {
-            alert('Cannot cancel order: Your order is already out for delivery.');
+            window.__ordersTrackingTimer = trackingTimer;
         }
-        return;
-    }
-
-    const shortId = String(orderId).replace('order_', '').slice(0, 8).toUpperCase();
-    let modal = document.getElementById('cancel-order-modal');
-    if (modal) modal.remove();
-
-    modal = document.createElement('div');
-    modal.id = 'cancel-order-modal';
-    modal.onclick = function (e) {
-        if (e.target === modal) window.closeCancelOrderModal();
     };
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150';
-    modal.innerHTML = `
+
+    // Cancel Order Modal Handlers & Actions
+    window.promptCancelActiveOrder = function (orderId) {
+        if (!orderId) orderId = window.CURRENT_ACTIVE_ORDER_ID;
+        if (!orderId) return;
+
+        if (!isOrderCancellable(window.CURRENT_ACTIVE_ORDER_STATUS)) {
+            if (typeof window.showClientToast === 'function') {
+                window.showClientToast('Cannot cancel order: Your order is already out for delivery.', 'warning', 'block');
+            } else {
+                alert('Cannot cancel order: Your order is already out for delivery.');
+            }
+            return;
+        }
+
+        const shortId = String(orderId).replace('order_', '').slice(0, 8).toUpperCase();
+        let modal = document.getElementById('cancel-order-modal');
+        if (modal) modal.remove();
+
+        modal = document.createElement('div');
+        modal.id = 'cancel-order-modal';
+        modal.onclick = function (e) {
+            if (e.target === modal) window.closeCancelOrderModal();
+        };
+        modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150';
+        modal.innerHTML = `
         <div class="glass-panel card-pedestal bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 max-w-sm w-full shadow-2xl space-y-4 animate-in zoom-in-95 duration-200" onclick="event.stopPropagation()">
             <div class="flex items-center gap-3">
                 <div class="w-10 h-10 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
                     <span class="material-symbols-outlined text-2xl">cancel</span>
                 </div>
                 <div>
-                    <h3 class="font-black text-base text-slate-900 dark:text-white tracking-tight">Cancel Order #${shortId}?</h3>
-                    <p class="text-[11px] text-slate-500 dark:text-slate-400">${window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus')} Campus Express Delivery</p>
+                    <h3 class="font-black text-base text-slate-900 dark:text-white tracking-tight">Cancel Order #${escapeHtml(shortId)}?</h3>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">${escapeHtml(window.currentAddress || (window.currentHostelId ? window.currentHostelId.replace('-', '') : 'Campus'))} Campus Express Delivery</p>
                 </div>
             </div>
 
@@ -1160,78 +1146,78 @@ window.promptCancelActiveOrder = function (orderId) {
                 <button type="button" onclick="window.closeCancelOrderModal()" class="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer">
                     Keep Order
                 </button>
-                <button type="button" id="btn-confirm-cancel-order" onclick="window.executeCancelActiveOrder('${orderId}')" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-md transition-all active:scale-95 flex items-center justify-center gap-1 cursor-pointer">
+                <button type="button" id="btn-confirm-cancel-order" onclick="window.executeCancelActiveOrder('${window.escapeClientJsArg ? window.escapeClientJsArg(orderId) : escapeHtml(orderId)}')" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-md transition-all active:scale-95 flex items-center justify-center gap-1 cursor-pointer">
                     <span>Yes, Cancel</span>
                 </button>
             </div>
         </div>
     `;
 
-    document.body.appendChild(modal);
-};
+        document.body.appendChild(modal);
+    };
 
-window.closeCancelOrderModal = function () {
-    const modal = document.getElementById('cancel-order-modal');
-    if (modal) modal.remove();
-};
+    window.closeCancelOrderModal = function () {
+        const modal = document.getElementById('cancel-order-modal');
+        if (modal) modal.remove();
+    };
 
-window.executeCancelActiveOrder = async function (orderId) {
-    const confirmBtn = document.getElementById('btn-confirm-cancel-order');
-    const reasonSelect = document.getElementById('cancel-order-reason-select');
-    const reason = reasonSelect ? reasonSelect.value : 'User requested cancellation';
+    window.executeCancelActiveOrder = async function (orderId) {
+        const confirmBtn = document.getElementById('btn-confirm-cancel-order');
+        const reasonSelect = document.getElementById('cancel-order-reason-select');
+        const reason = reasonSelect ? reasonSelect.value : 'User requested cancellation';
 
-    if (confirmBtn) {
-        confirmBtn.disabled = true;
-        confirmBtn.innerHTML = `<span class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span> <span>Cancelling...</span>`;
-    }
+        if (confirmBtn) {
+            confirmBtn.disabled = true;
+            confirmBtn.innerHTML = `<span class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span> <span>Cancelling...</span>`;
+        }
 
-    try {
-        const res = await window.api.cancelOrder(orderId, reason);
-        window.closeCancelOrderModal();
+        try {
+            const res = await window.api.cancelOrder(orderId, reason);
+            window.closeCancelOrderModal();
 
-        if (res && res.success) {
-            if (typeof window.showClientToast === 'function') {
-                window.showClientToast('Order cancelled successfully', 'info', 'cancel');
-            }
-            window.applyOrderStatusUI('Cancelled', 'Alex', orderId);
-            setTimeout(() => {
-                if (typeof window.renderPage === 'function' && window.location.hash.includes('orders')) {
-                    window.renderPage();
+            if (res && res.success) {
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast('Order cancelled successfully', 'info', 'cancel');
                 }
-            }, 1200);
-        } else {
-            const errMsg = res?.error || 'Failed to cancel order';
-            if (typeof window.showClientToast === 'function') {
-                window.showClientToast(errMsg, 'warning', 'error');
+                window.applyOrderStatusUI('Cancelled', 'Alex', orderId);
+                setTimeout(() => {
+                    if (typeof window.renderPage === 'function' && window.location.hash.includes('orders')) {
+                        window.renderPage();
+                    }
+                }, 1200);
             } else {
-                alert(errMsg);
+                const errMsg = res?.error || 'Failed to cancel order';
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast(errMsg, 'warning', 'error');
+                } else {
+                    alert(errMsg);
+                }
+                // If error indicates out for delivery, update UI to disabled state
+                if (errMsg.toLowerCase().includes('out for delivery') || errMsg.toLowerCase().includes('delivered')) {
+                    window.applyOrderStatusUI(errMsg.includes('delivered') ? 'Delivered' : 'Out for Delivery', 'Alex', orderId);
+                }
             }
-            // If error indicates out for delivery, update UI to disabled state
-            if (errMsg.toLowerCase().includes('out for delivery') || errMsg.toLowerCase().includes('delivered')) {
-                window.applyOrderStatusUI(errMsg.includes('delivered') ? 'Delivered' : 'Out for Delivery', 'Alex', orderId);
+        } catch (err) {
+            console.error('[Cancel Order Error]:', err);
+            window.closeCancelOrderModal();
+            if (typeof window.showClientToast === 'function') {
+                window.showClientToast('Error: ' + err.message, 'warning', 'error');
+            } else {
+                alert('Error: ' + err.message);
             }
         }
-    } catch (err) {
-        console.error('[Cancel Order Error]:', err);
-        window.closeCancelOrderModal();
-        if (typeof window.showClientToast === 'function') {
-            window.showClientToast('Error: ' + err.message, 'warning', 'error');
-        } else {
-            alert('Error: ' + err.message);
+    };
+
+    // Order deletion is strictly restricted to the Admin Console only
+    window.promptDeleteOrder = function () {
+        console.warn('[Security] Order deletion is strictly restricted to the Admin Console.');
+    };
+
+    window.togglePastOrderSummary = function (orderId) {
+        if (!orderId) return;
+        const el = document.getElementById(`past-summary-${orderId}`);
+        if (el) {
+            el.classList.toggle('hidden');
         }
-    }
-};
-
-// Order deletion is strictly restricted to the Admin Console only
-window.promptDeleteOrder = function () {
-    console.warn('[Security] Order deletion is strictly restricted to the Admin Console.');
-};
-
-window.togglePastOrderSummary = function (orderId) {
-    if (!orderId) return;
-    const el = document.getElementById(`past-summary-${orderId}`);
-    if (el) {
-        el.classList.toggle('hidden');
-    }
-};
+    };
 

@@ -323,7 +323,7 @@ function resolveOrderCustomerName(order, user) {
 
 // Memory fallback caches to protect against transient gateway or Supabase sleep stalls
 let fallbackOrdersCache = [];
-let fallbackAnalyticsCache = null;
+let fallbackAnalyticsByScope = {};
 
 try {
     const ordersSnapPath = path.join(__dirname, '..', 'data', 'orders_snapshot.json');
@@ -341,18 +341,20 @@ try {
         seedProducts = JSON.parse(fs.readFileSync(prodsSnapPath, 'utf8'));
     }
     const delivered = fallbackOrdersCache.filter(o => ['Delivered', 'delivered'].includes(o.status));
-    fallbackAnalyticsCache = {
-        metrics: {
-            totalProducts: seedProducts.length || 0,
-            totalStock: seedProducts.reduce((s, p) => s + (p.stock_left || 0), 0) || 0,
-            lowStockCount: seedProducts.filter(p => p.stock_left > 0 && p.stock_left <= 4).length,
-            outOfStockCount: seedProducts.filter(p => !p.in_stock || p.stock_left === 0).length,
-            totalOrdersCount: fallbackOrdersCache.length || 0,
-            pendingOrdersCount: fallbackOrdersCache.filter(o => ACTIVE_STATUSES.includes(o.status)).length || 0,
-            deliveredOrdersCount: delivered.length || 0
-        },
-        lowStockItems: seedProducts.filter(p => p.stock_left > 0 && p.stock_left <= 4).slice(0, 5),
-        topProducts: []
+    fallbackAnalyticsByScope = {
+        all: {
+            metrics: {
+                totalProducts: seedProducts.length || 0,
+                totalStock: seedProducts.reduce((s, p) => s + (p.stock_left || 0), 0) || 0,
+                lowStockCount: seedProducts.filter(p => p.stock_left > 0 && p.stock_left <= 4).length,
+                outOfStockCount: seedProducts.filter(p => !p.in_stock || p.stock_left === 0).length,
+                totalOrdersCount: fallbackOrdersCache.length || 0,
+                pendingOrdersCount: fallbackOrdersCache.filter(o => ACTIVE_STATUSES.includes(o.status)).length || 0,
+                deliveredOrdersCount: delivered.length || 0
+            },
+            lowStockItems: seedProducts.filter(p => p.stock_left > 0 && p.stock_left <= 4).slice(0, 5),
+            topProducts: []
+        }
     };
 } catch (e) { }
 
@@ -377,19 +379,21 @@ function withTimeout(promise, ms = 6000, fallback = null) {
 
 // POST /api/orders/admin/invalidate-cache (Admin manual refresh cache burst)
 router.post('/admin/invalidate-cache', requireAdmin, requireRole('owner', 'store_manager'), (req, res) => {
+    fallbackAnalyticsByScope = {};
     cache.invalidateOrders();
     res.json({ success: true, message: 'Orders and analytics cache invalidated.' });
 });
 
 function isCookOnlyOrdersCaller(admin) {
     if (!admin || admin.is_owner) return false;
+    if (!admin || admin.is_owner || admin.isOwner) return false;
     const roles = Array.isArray(admin.roles) ? admin.roles : [];
     const hasBroaderRole = roles.some(r => ['owner', 'store_manager', 'delivery_person', 'inventory_manager'].includes(r));
     return !hasBroaderRole && roles.some(r => ['cook', 'food_department', 'food'].includes(r));
 }
 
 // GET /api/orders/admin/all (All orders for admin dashboard)
-router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person', 'cook', 'inventory_manager'), async (req, res) => {
+router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person', 'cook'), async (req, res) => {
     const isOwner = Boolean(req.admin && req.admin.is_owner);
     let hostelId = req.query.hostel_id || req.query.hostel || null;
     try {
@@ -696,7 +700,7 @@ router.get('/admin/all', requireAdmin, requireRole('owner', 'store_manager', 'de
 });
 
 // GET /api/orders/admin/analytics (Dashboard KPIs & metrics - strictly hostel-scoped for non-owners)
-router.get('/admin/analytics', requireAdmin, requireRole('owner', 'store_manager', 'inventory_manager'), async (req, res) => {
+router.get('/admin/analytics', requireAdmin, requireRole('owner', 'store_manager'), async (req, res) => {
     try {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
         res.setHeader('Pragma', 'no-cache');
@@ -748,10 +752,17 @@ router.get('/admin/analytics', requireAdmin, requireRole('owner', 'store_manager
                     : supabaseDb.products.getAll({}));
 
             // Run independent queries concurrently
+            const ordersPromise = supabase
+                ? supabase.from('orders').select('id, status, total, delivery_address, hostel_id, created_at').order('created_at', { ascending: false })
+                : supabaseDb.orders.getAllOrders().then(list => ({ data: Array.isArray(list) ? list : [] }));
+            const topItemsPromise = supabase
+                ? supabase.from('order_items').select('order_id, product_id, quantity, unit_price')
+                : Promise.resolve({ data: [] });
+
             const queryPromise = Promise.all([
-                supabase.from('orders').select('id, status, total, delivery_address, hostel_id, created_at').order('created_at', { ascending: false }),
+                ordersPromise,
                 productsPromise,
-                supabase.from('order_items').select('order_id, product_id, quantity, unit_price')
+                topItemsPromise
             ]);
 
             const [ordersRes, productsRes, topItemsRes] = await withTimeout(queryPromise, 15000, [
@@ -846,17 +857,22 @@ router.get('/admin/analytics', requireAdmin, requireRole('owner', 'store_manager
                 hostel_id: cleanHostel || 'all'
             };
 
-            fallbackAnalyticsCache = result;
+            if (isOwner && !cleanHostel) {
+                fallbackAnalyticsCache = result;
+            }
+            fallbackAnalyticsByScope[scopeCacheSegment] = result;
             return result;
         }, forceFresh ? 0 : 5000); // Short analytics micro-cache bypassed by force=true or invalidated on mutations
 
+        const scopedFallback = fallbackAnalyticsByScope[scopeCacheSegment] || (isOwner ? fallbackAnalyticsByScope.all : null) || { metrics: {} };
         res.json({
-            ...(payload || fallbackAnalyticsCache || { metrics: {} }),
+            ...(payload || scopedFallback),
             hostel_id: cleanHostel || 'all'
         });
     } catch (err) {
         console.error('[Admin Analytics Error]:', err.message);
-        res.json(fallbackAnalyticsCache || { metrics: {} });
+        const scopedFallback = fallbackAnalyticsByScope[typeof scopeCacheSegment === 'string' ? scopeCacheSegment : ''] || { metrics: {} };
+        res.json(scopedFallback);
     }
 });
 
@@ -877,16 +893,20 @@ function getScopedHostelsForOrdersAdmin(admin) {
 }
 
 function canAdminAccessOrder(admin, order) {
-    if (!admin) return false;
+    if (!admin || !order) return false;
     if (admin.is_owner || admin.isOwner || (Array.isArray(admin.roles) && admin.roles.includes('owner')) || admin.role === 'owner') {
         return true;
     }
     const hId = extractHostelId(order);
-    if (typeof admin.canAccessHostel === 'function') {
-        return Boolean(admin.canAccessHostel(hId));
+    const hostelAllowed = (typeof admin.canAccessHostel === 'function')
+        ? Boolean(admin.canAccessHostel(hId))
+        : getScopedHostelsForOrdersAdmin(admin).some(h => matchHostel(h, hId));
+    if (!hostelAllowed) return false;
+    if (isCookOnlyOrdersCaller(admin)) {
+        const actorId = admin.id || admin.userId;
+        return Boolean(order.cook_id && actorId && order.cook_id === actorId);
     }
-    const allowed = getScopedHostelsForOrdersAdmin(admin);
-    return allowed.some(h => matchHostel(h, hId));
+    return true;
 }
 
 // GET /api/orders/admin/customers (Customers list with aggregated metrics - Owner & Store Manager only, hostel-scoped)
@@ -972,7 +992,7 @@ router.get('/admin/detail/:orderId', requireAdmin, requireRole('owner', 'store_m
             ]);
             foodMetaRecord = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
             orderNotes = notes || {};
-        } catch (e) {}
+        } catch (e) { }
         const snap = typeof supabaseDb.orders.getOrderSnapshot === 'function' ? supabaseDb.orders.getOrderSnapshot(order.id) : null;
         const isFoodOrder = Boolean(
             (foodMetaRecord && Array.isArray(foodMetaRecord.food_items) && foodMetaRecord.food_items.length > 0) ||
@@ -1021,26 +1041,51 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
     }
 
     // Verify hostel permission unconditionally for all non-owners (including null assigned_hostel_id)
+    const isOwnerOrStoreMgr = Boolean(
+        req.admin?.is_owner ||
+        (req.admin?.roles || []).includes('owner') ||
+        (req.admin?.roles || []).includes('store_manager')
+    );
+    const isCookCaller = isCookOnlyOrdersCaller(req.admin);
+
+    // Verify order & hostel permission from authoritative database BEFORE any mutation when needed
+    const isDelivered = status === 'Delivered' || (status || '').toLowerCase() === 'delivered';
+    const needsPreLookup = Boolean(
+        !req.admin?.is_owner ||
+        isCookCaller ||
+        req.body?.refund_amount !== undefined ||
+        (isDelivered && !paymentMethod)
+    );
+    let existingOrder = null;
+    if (needsPreLookup) {
+        try {
+            existingOrder = await supabaseDb.orders.getOrderById(orderId);
+        } catch (e) { }
+        if (!existingOrder && !getSupabaseClient() && Array.isArray(fallbackOrdersCache)) {
+            existingOrder = fallbackOrdersCache.find(x => x.id === orderId) || null;
+        }
+    }
+
+    const cleanId = String(orderId || '').replace(/^#/, '').trim();
+    let foodMeta = {};
+    try {
+        foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
+            ? await foodOrderService.syncFoodMetaFromCloud(true)
+            : ((typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {});
+    } catch (e) { }
+    const foodKey = Object.keys(foodMeta || {}).find(k =>
+        k === cleanId ||
+        k.toLowerCase() === cleanId.toLowerCase() ||
+        k === `order_${cleanId}` ||
+        k.toLowerCase() === `order_${cleanId}`.toLowerCase() ||
+        cleanId === `order_${k}` ||
+        cleanId.toLowerCase() === `order_${k}`.toLowerCase()
+    );
+    if (!existingOrder && foodKey) {
+        existingOrder = foodMeta[foodKey];
+    }
+
     if (!req.admin.is_owner) {
-        let existingOrder = Array.isArray(fallbackOrdersCache) ? fallbackOrdersCache.find(x => x.id === orderId) : null;
-        if (!existingOrder) {
-            try {
-                existingOrder = await supabaseDb.orders.getOrderById(orderId);
-            } catch (e) { }
-        }
-        if (!existingOrder) {
-            try {
-                const cleanId = String(orderId || '').replace(/^#/, '').trim();
-                const foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
-                    ? await foodOrderService.syncFoodMetaFromCloud(true)
-                    : ((typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {});
-                const foodKey = Object.keys(foodMeta || {}).find(k =>
-                    k === cleanId || k.toLowerCase() === cleanId.toLowerCase() ||
-                    k === `order_${cleanId}` || cleanId === `order_${k}`
-                );
-                if (foodKey) existingOrder = foodMeta[foodKey];
-            } catch (e) { }
-        }
         if (!existingOrder) {
             return res.status(404).json({ success: false, error: 'Order not found or inaccessible for your assigned hostel.' });
         }
@@ -1049,16 +1094,21 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
         }
     }
 
+    if (isCookCaller) {
+        if (!foodKey && !existingOrder?.is_food_order) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Cooks may only update assigned food orders.' });
+        }
+        if (paymentMethod !== undefined || paymentStatus !== undefined || req.body.refund_amount !== undefined) {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Cooks cannot modify payment status or refunds.' });
+        }
+        if (String(status || '').trim().toLowerCase() === 'cancelled') {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Cooks cannot cancel orders; use Reject instead.' });
+        }
+    }
+
     // Auto-resolve payment collection mode & status if marking as Delivered
-    const isDelivered = status === 'Delivered' || (status || '').toLowerCase() === 'delivered';
     if (isDelivered) {
         if (!paymentMethod) {
-            let existingOrder = Array.isArray(fallbackOrdersCache) ? fallbackOrdersCache.find(x => x.id === orderId) : null;
-            if (!existingOrder) {
-                try {
-                    existingOrder = await supabaseDb.orders.getOrderById(orderId);
-                } catch (e) { }
-            }
             const existingMethod = (existingOrder?.payment_method || '').toLowerCase();
             if (existingMethod.includes('upi')) {
                 paymentMethod = 'UPI';
@@ -1075,80 +1125,47 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
 
     // Resolve payment collection defaults safely WITHOUT mutating in-memory caches prior to confirmed DB persistence
     let riderName = 'Alex';
+    let sanitizedRefund = undefined;
     try {
         const updateOptions = {};
         if (paymentMethod) updateOptions.payment_method = paymentMethod;
         if (paymentStatus) updateOptions.payment_status = paymentStatus;
-
-        // Check if this order is a Quick's Instant Food order
-        const cleanId = String(orderId || '').replace(/^#/, '').trim();
-        const foodMeta = (typeof foodOrderService?.syncFoodMetaFromCloud === 'function')
-            ? await foodOrderService.syncFoodMetaFromCloud(true)
-            : ((typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {});
-        const foodKey = Object.keys(foodMeta).find(k =>
-            k === cleanId ||
-            k.toLowerCase() === cleanId.toLowerCase() ||
-            k === `order_${cleanId}` ||
-            k.toLowerCase() === `order_${cleanId}`.toLowerCase() ||
-            cleanId === `order_${k}` ||
-            cleanId.toLowerCase() === `order_${k}`.toLowerCase()
-        );
+        if (isOwnerOrStoreMgr && req.body.refund_amount !== undefined && !isNaN(Number(req.body.refund_amount))) {
+            const orderTotal = Math.max(0, Number(existingOrder?.total ?? 0));
+            const rawRefund = Math.max(0, Number(req.body.refund_amount));
+            sanitizedRefund = orderTotal > 0 ? Math.min(rawRefund, orderTotal) : rawRefund;
+            updateOptions.refund_amount = sanitizedRefund;
+        }
 
         let updated = null;
         let updatedFoodMeta = null;
 
-        if (getSupabaseClient()) {
-            // Authoritative database write FIRST so we never falsely report success or diverge SQL vs registry
-            if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
-                const currentRec = foodMeta[foodKey];
-                const mappedFoodStatus = foodOrderService.normalizeFoodStatus(status);
-                updateOptions.is_food_order = true;
-                updateOptions.food_status = mappedFoodStatus;
-                if (req.body.refund_amount !== undefined) updateOptions.refund_amount = req.body.refund_amount;
-                updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
-                try {
-                    updatedFoodMeta = await foodOrderService.updateFoodOrderStatus(
-                        foodKey,
-                        mappedFoodStatus,
-                        req.admin?.name || 'Admin',
-                        req.body.reason || '',
-                        {
-                            fromMainOrderDrawer: true,
-                            allowIdempotent: true,
-                            skipMainOrderSync: true,
-                            overrideMainStatus: status,
-                            actor: req.admin,
-                            refund_amount: req.body.refund_amount
-                        }
-                    );
-                } catch (foodSyncErr) {
-                    console.warn('[Food Registry Post-DB Sync Note]:', foodSyncErr.message);
+        // Enforce food workflow / cook assignment rules FIRST before writing SQL order state
+        if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
+            const mappedFoodStatus = foodOrderService.normalizeFoodStatus(status);
+            updateOptions.is_food_order = true;
+            updateOptions.food_status = mappedFoodStatus;
+            updatedFoodMeta = await foodOrderService.updateFoodOrderStatus(
+                foodKey,
+                mappedFoodStatus,
+                req.admin?.name || 'Admin',
+                req.body.reason || '',
+                {
+                    fromMainOrderDrawer: true,
+                    allowIdempotent: true,
+                    skipMainOrderSync: true,
+                    overrideMainStatus: status,
+                    actor: req.admin,
+                    refund_amount: sanitizedRefund
                 }
-            } else {
-                updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
-            }
-        } else {
-            updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
-            if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
-                updatedFoodMeta = await foodOrderService.updateFoodOrderStatus(
-                    foodKey,
-                    status,
-                    req.admin?.name || 'Admin',
-                    req.body.reason || '',
-                    {
-                        fromMainOrderDrawer: true,
-                        allowIdempotent: true,
-                        skipMainOrderSync: true,
-                        overrideMainStatus: status,
-                        actor: req.admin,
-                        refund_amount: req.body.refund_amount
-                    }
-                ).catch(() => null);
-            }
+            );
         }
+        updated = await supabaseDb.orders.updateStatus(orderId, status, updateOptions);
 
         if (updated && updated.rider_name) {
-            riderName = typeof updated.rider_name === 'string' && updated.rider_name.startsWith('{') ? (JSON.parse(updated.rider_name).name || riderName) : updated.rider_name;
+            try {
+                riderName = typeof updated.rider_name === 'string' && updated.rider_name.startsWith('{') ? (JSON.parse(updated.rider_name).name || riderName) : updated.rider_name;
+            } catch (e) { }
         }
 
         // Update local fallback cache ONLY after confirmed database write
@@ -1161,6 +1178,7 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
             }
         }
         fallbackAnalyticsCache = null;
+        fallbackAnalyticsByScope = {};
         cache.invalidateOrders();
 
         broadcastStatusUpdate(updated?.id || orderId, updated?.status || status, riderName, {
@@ -1173,28 +1191,26 @@ router.post('/admin/status', requireAdmin, requireRole('owner', 'store_manager',
     } catch (err) {
         console.error('[Admin Status Update Exception]:', err.message);
 
-        // Only allow offline food-meta fallback when PostgreSQL is genuinely unconfigured/offline
-        if (!getSupabaseClient()) {
-            const cleanId = String(orderId || '').replace(/^#/, '').trim();
-            const foodMeta = (typeof foodOrderService?.loadFoodMeta === 'function') ? foodOrderService.loadFoodMeta() : {};
-            const foodKey = Object.keys(foodMeta || {}).find(k =>
-                k === cleanId || k.toLowerCase() === cleanId.toLowerCase() ||
-                k === `order_${cleanId}` || cleanId === `order_${k}`
-            );
+        // Only allow offline food-meta fallback when PostgreSQL is genuinely unconfigured/offline and error isn't a workflow/auth rejection
+        if (!getSupabaseClient() && !err.status) {
             if (foodKey && typeof foodOrderService?.updateFoodOrderStatus === 'function') {
                 try {
                     const updatedFood = await foodOrderService.updateFoodOrderStatus(
                         foodKey, status, req.admin?.name || 'Admin', req.body.reason || '',
-                        { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, overrideMainStatus: status, refund_amount: req.body.refund_amount }
+                        { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, overrideMainStatus: status, actor: req.admin, refund_amount: sanitizedRefund }
                     );
                     cache.invalidateOrders();
                     return res.json({ success: true, order: { ...updatedFood, id: foodKey, status } });
-                } catch (fErr) {}
+                } catch (fErr) { }
             }
         }
 
         const errStatus = err.status || (/not found/i.test(err.message) ? 404 : 500);
-        res.status(errStatus).json({ success: false, error: err.message || 'Failed to update order status in database.' });
+        res.status(errStatus).json({
+            success: false,
+            ...(err.code ? { code: err.code } : {}),
+            error: err.status ? err.message : 'Failed to update order status in database.'
+        });
     }
 });
 
@@ -1217,7 +1233,8 @@ router.get('/admin/live', requireAdmin, requireRole('owner', 'store_manager', 'd
 router.get('/admin/metrics', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person', 'cook'), async (req, res) => {
     try {
         const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
-        const scopeKey = isOwner ? 'OWNER' : (getScopedHostelsForOrdersAdmin(req.admin).sort().join(',') || 'NONE');
+        const cookOnly = isCookOnlyOrdersCaller(req.admin);
+        const scopeKey = isOwner ? 'OWNER' : (cookOnly ? `COOK:${req.admin.id}` : (getScopedHostelsForOrdersAdmin(req.admin).sort().join(',') || 'NONE'));
         const payload = await cache.wrap(`orders:admin:metrics:${scopeKey}`, async () => {
             const orders = (await supabaseDb.orders.getAllOrders() || []).filter(o => canAdminAccessOrder(req.admin, o));
             const deliveredOrders = orders.filter(o => financialEngine.isDelivered(o.status));
@@ -1245,7 +1262,7 @@ router.get('/admin/metrics', requireAdmin, requireRole('owner', 'store_manager',
 // ============================================================
 
 // GET /api/orders/admin/delivery-staff (List hostel-scoped active delivery personnel for transfer modal)
-router.get('/admin/delivery-staff', requireAdmin, async (req, res) => {
+router.get('/admin/delivery-staff', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     try {
         const forceFresh = req.query.force === 'true';
         const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
@@ -1319,7 +1336,7 @@ router.get('/admin/delivery-staff', requireAdmin, async (req, res) => {
 // ============================================================
 
 // GET /api/orders/delivery-pricing-config (Authenticated Admin/Delivery Staff only)
-router.get('/delivery-pricing-config', requireAdmin, async (req, res) => {
+router.get('/delivery-pricing-config', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     try {
         const config = await getDeliveryPricingSettingsAsync(true);
         res.json({ success: true, config });
@@ -1373,7 +1390,7 @@ router.post('/delivery-pricing-config', requireAdmin, requireRole('owner'), asyn
 });
 
 // GET /api/orders/delivery-duty-status (Check current rider duty status - Admin/Delivery Staff only)
-router.get('/delivery-duty-status', requireAdmin, async (req, res) => {
+router.get('/delivery-duty-status', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     try {
         const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
         const requestedId = req.query.riderId ? String(req.query.riderId).trim() : null;
@@ -1392,7 +1409,7 @@ router.get('/delivery-duty-status', requireAdmin, async (req, res) => {
 });
 
 // POST /api/orders/delivery-duty-status (Toggle Active / Offline duty availability)
-router.post('/delivery-duty-status', requireAdmin, async (req, res) => {
+router.post('/delivery-duty-status', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     try {
         const adminId = req.admin.id;
         const adminName = req.admin.name || 'Delivery Rider';
@@ -1439,7 +1456,7 @@ router.post('/delivery-duty-status', requireAdmin, async (req, res) => {
 // ============================================================
 
 // GET /api/orders/delivery-earnings (Authenticated Staff / Owner only)
-router.get('/delivery-earnings', requireAdmin, async (req, res) => {
+router.get('/delivery-earnings', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     try {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
         const period = (req.query.period || 'weekly').toLowerCase();
@@ -2164,10 +2181,7 @@ async function withOrderClaimLock(orderId, fn) {
 router.post('/:orderId/claim', requireAdmin, requireRole('delivery_person'), async (req, res) => {
     const { orderId } = req.params;
     const adminId = req.admin.id;
-    // Prefer explicit adminName passed from active staff profile, fallback to req.admin.name
-    const adminName = (req.body && req.body.adminName && typeof req.body.adminName === 'string' && req.body.adminName.trim())
-        ? req.body.adminName.trim()
-        : (req.admin.name || 'Delivery Rider');
+    const adminName = req.admin.name || 'Delivery Rider';
 
     if (!isRiderOnline(adminId)) {
         return res.status(400).json({
@@ -2178,11 +2192,12 @@ router.post('/:orderId/claim', requireAdmin, requireRole('delivery_person'), asy
 
     // Strictly enforce assigned hostel scoping for all non-owners (including unassigned staff)
     if (!req.admin.is_owner) {
-        let existingOrder = Array.isArray(fallbackOrdersCache) ? fallbackOrdersCache.find(x => x.id === orderId) : null;
-        if (!existingOrder) {
-            try {
-                existingOrder = await supabaseDb.orders.getOrderById(orderId);
-            } catch (e) { }
+        let existingOrder = null;
+        try {
+            existingOrder = await supabaseDb.orders.getOrderById(orderId);
+        } catch (e) { }
+        if (!existingOrder && Array.isArray(fallbackOrdersCache)) {
+            existingOrder = fallbackOrdersCache.find(x => x.id === orderId) || null;
         }
         if (!existingOrder) {
             return res.status(404).json({ success: false, error: 'Order not found.' });
@@ -2196,7 +2211,7 @@ router.post('/:orderId/claim', requireAdmin, requireRole('delivery_person'), asy
     }
 
     try {
-        const adminPhone = req.admin?.phone || '7671836211';
+        const adminPhone = req.admin?.phone || '';
         const updated = await withOrderClaimLock(orderId, async () => {
             return await supabaseDb.orders.claimOrder(orderId, adminId, adminName, adminPhone);
         });
@@ -2232,6 +2247,7 @@ router.post('/:orderId/claim', requireAdmin, requireRole('delivery_person'), asy
 
         // Trigger background Push notification to other admins
         pushService.notifyOrderClaimed(orderId, resolvedRiderName, adminId).catch(() => { });
+        pushService.notifyOrderClaimed(orderId, resolvedRiderName, adminId, extractHostelId(updated)).catch(() => { });
 
         res.json({
             success: true,
@@ -2277,6 +2293,11 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
         });
     }
 
+    const orderStatusLower = String(order.status || '').trim().toLowerCase();
+    if (orderStatusLower === 'delivered' || orderStatusLower === 'cancelled') {
+        return res.status(400).json({ success: false, error: `Cannot transfer an order that is already ${order.status}.` });
+    }
+
     const currentMeta = supabaseDb.orders.parseDeliveryMeta(order.rider_name);
     const currentlyAssignedId = currentMeta.assigned_to;
 
@@ -2287,40 +2308,61 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
 
     const adminRoles = req.admin.roles || [];
     const isOwnerOrStoreMgr = adminRoles.includes('owner') || adminRoles.includes('store_manager') || Boolean(req.admin.is_owner);
-    if (!isOwnerOrStoreMgr && currentlyAssignedId && currentlyAssignedId !== reqAdminId && toAdminId !== reqAdminId) {
+    if (!isOwnerOrStoreMgr && ((currentlyAssignedId && currentlyAssignedId !== reqAdminId) || (!currentlyAssignedId && toAdminId !== reqAdminId))) {
         return res.status(403).json({
             success: false,
             code: 'FORBIDDEN',
-            error: 'Forbidden: You may only initiate transfers for orders assigned to you.'
+            error: 'Forbidden: You may only transfer orders currently assigned to you.'
         });
     }
 
+    let toUser = null;
     try {
-        const toUser = await supabaseDb.users.getUserById(toAdminId);
-        if (toUser) {
-            const toRoles = resolveAdminRoles(toUser);
-            const hasDelivery = toRoles.includes('delivery_person') || toRoles.includes('owner') || Boolean(toUser.is_owner);
-            if (!hasDelivery) {
-                return res.status(400).json({ success: false, error: 'Selected recipient is not assigned the delivery role' });
-            }
+        toUser = await supabaseDb.users.getUserById(toAdminId);
+    } catch (e) {
+        console.error('[Transfer Recipient Lookup Error]:', e.message);
+        return res.status(500).json({ success: false, error: 'Failed to validate delivery partner recipient.' });
+    }
+    if (!toUser || (toUser.account_status && toUser.account_status !== 'ACTIVE')) {
+        return res.status(404).json({ success: false, error: 'Target delivery partner not found or inactive.' });
+    }
+    const toRoles = resolveAdminRoles(toUser);
+    const toIsOwner = Boolean(toUser.is_owner) || toRoles.includes('owner');
+    const hasDelivery = toRoles.includes('delivery_person') || toIsOwner;
+    if (!hasDelivery) {
+        return res.status(400).json({ success: false, error: 'Selected recipient is not assigned the delivery role' });
+    }
+    const orderHostel = extractHostelId(order);
+    if (!toIsOwner) {
+        const toHostels = (Array.isArray(toUser.assigned_hostels) && toUser.assigned_hostels.length > 0)
+            ? toUser.assigned_hostels
+            : (toUser.assigned_hostel_id ? [toUser.assigned_hostel_id] : []);
+        if (!toHostels.some(h => matchHostel(h, orderHostel))) {
+            return res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN_HOSTEL',
+                error: `Selected delivery partner is not assigned to ${orderHostel}.`
+            });
         }
-    } catch (e) { }
+    }
 
+    const resolvedTargetName = toUser.name || 'Delivery Partner';
     if (!isRiderOnline(toAdminId)) {
         return res.status(400).json({
             success: false,
-            error: `Cannot transfer delivery to ${toAdminName || 'selected partner'}: Delivery partner is currently OFFLINE and cannot receive orders.`
+            error: `Cannot transfer delivery to ${resolvedTargetName}: Delivery partner is currently OFFLINE and cannot receive orders.`
         });
     }
 
-    // Direct assignment if owner/store manager OR if taking over an order to oneself
-    if (isOwnerOrStoreMgr || toAdminId === reqAdminId) {
+    // Direct assignment if owner/store manager OR self-claiming an unassigned order
+    if (isOwnerOrStoreMgr || (!currentlyAssignedId && toAdminId === reqAdminId)) {
         try {
             const updated = await supabaseDb.orders.directAssign(
                 orderId,
                 toAdminId,
-                toAdminName || reqAdminName,
-                reqAdminName
+                resolvedTargetName,
+                reqAdminName,
+                toUser.phone || ''
             );
             cache.invalidateOrders();
 
@@ -2329,20 +2371,20 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
                 hostel_id: extractHostelId(updated),
                 userId: updated?.user_id || null,
                 adminId: toAdminId,
-                adminName: toAdminName || reqAdminName,
-                adminPhone: req.body?.toAdminPhone || req.admin?.phone || '7671836211',
+                adminName: resolvedTargetName,
+                adminPhone: toUser.phone || '',
                 claimedAt: updated.delivery_assignment?.claimed_at || new Date().toISOString()
             });
 
             if (updated.status) {
-                broadcastStatusUpdate(orderId, updated.status, toAdminName || reqAdminName, { hostel_id: extractHostelId(updated) });
+                broadcastStatusUpdate(orderId, updated.status, resolvedTargetName, { hostel_id: extractHostelId(updated) });
             }
 
-            pushService.notifyOrderClaimed(orderId, toAdminName || reqAdminName).catch(() => { });
+            pushService.notifyOrderClaimed(orderId, resolvedTargetName, reqAdminId, extractHostelId(updated)).catch(() => { });
 
             return res.json({
                 success: true,
-                message: `Order successfully assigned to ${toAdminName || reqAdminName}`,
+                message: `Order successfully assigned to ${resolvedTargetName}`,
                 order: updated
             });
         } catch (err) {
@@ -2368,7 +2410,7 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
             fromAdminId,
             fromAdminName,
             toAdminId,
-            toAdminName,
+            resolvedTargetName,
             reason
         );
         cache.invalidateOrders();
@@ -2380,7 +2422,7 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
             fromId: fromAdminId,
             fromName: fromAdminName,
             toId: toAdminId,
-            toName: toAdminName,
+            toName: resolvedTargetName,
             reason
         });
 
@@ -2390,13 +2432,13 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
             fromId: fromAdminId,
             fromName: fromAdminName,
             toId: toAdminId,
-            toName: toAdminName,
+            toName: resolvedTargetName,
             reason
         }).catch(() => { });
 
         res.json({
             success: true,
-            message: `Transfer request sent to ${toAdminName || 'delivery runner'}`,
+            message: `Transfer request sent to ${resolvedTargetName}`,
             order: updated
         });
     } catch (err) {
@@ -2406,7 +2448,7 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
 });
 
 // POST /api/orders/:orderId/transfer/respond (Accept or Decline transfer request)
-router.post('/:orderId/transfer/respond', requireAdmin, async (req, res) => {
+router.post('/:orderId/transfer/respond', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     const { orderId } = req.params;
     const { accept } = req.body;
     const adminId = req.admin.id;
@@ -2489,15 +2531,33 @@ router.post('/:orderId/transfer/direct', requireAdmin, requireRole('owner', 'sto
         if (!canAdminAccessOrder(req.admin, order)) {
             return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Cannot reassign orders outside your assigned hostel.' });
         }
+        const orderStatusLower = String(order.status || '').trim().toLowerCase();
+        if (orderStatusLower === 'delivered' || orderStatusLower === 'cancelled') {
+            return res.status(400).json({ success: false, error: `Cannot reassign an order that is already ${order.status}.` });
+        }
 
         const targetUser = await supabaseDb.users.getUserById(targetAdminId);
         if (!targetUser || (targetUser.account_status && targetUser.account_status !== 'ACTIVE')) {
             return res.status(404).json({ success: false, error: 'Target staff member not found or inactive.' });
         }
         const targetRoles = resolveAdminRoles(targetUser);
-        const hasDelivery = targetRoles.includes('delivery_person') || targetRoles.includes('owner') || Boolean(targetUser.is_owner);
+        const targetIsOwner = Boolean(targetUser.is_owner) || targetRoles.includes('owner');
+        const hasDelivery = targetRoles.includes('delivery_person') || targetIsOwner;
         if (!hasDelivery) {
             return res.status(400).json({ success: false, error: 'Selected staff member is not assigned the delivery role' });
+        }
+        const orderHostel = extractHostelId(order);
+        if (!targetIsOwner) {
+            const targetHostels = (Array.isArray(targetUser.assigned_hostels) && targetUser.assigned_hostels.length > 0)
+                ? targetUser.assigned_hostels
+                : (targetUser.assigned_hostel_id ? [targetUser.assigned_hostel_id] : []);
+            if (!targetHostels.some(h => matchHostel(h, orderHostel))) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN_HOSTEL',
+                    error: `Selected delivery partner is not assigned to ${orderHostel}.`
+                });
+            }
         }
 
         if (!isRiderOnline(targetAdminId)) {
@@ -2507,8 +2567,8 @@ router.post('/:orderId/transfer/direct', requireAdmin, requireRole('owner', 'sto
             });
         }
 
-        const targetAdminPhone = targetUser.phone || '7671836211';
-        const resolvedTargetName = targetUser.name || targetAdminName || 'Delivery Partner';
+        const targetAdminPhone = targetUser.phone || '';
+        const resolvedTargetName = targetUser.name || 'Delivery Partner';
         const updated = await supabaseDb.orders.directAssign(
             orderId,
             targetAdminId,
@@ -2533,7 +2593,7 @@ router.post('/:orderId/transfer/direct', requireAdmin, requireRole('owner', 'sto
             broadcastStatusUpdate(orderId, updated.status, resolvedTargetName, { hostel_id: extractHostelId(updated) });
         }
 
-        pushService.notifyOrderClaimed(orderId, resolvedTargetName).catch(() => { });
+        pushService.notifyOrderClaimed(orderId, resolvedTargetName, req.admin?.id || null, extractHostelId(updated)).catch(() => { });
 
         res.json({
             success: true,
@@ -2707,7 +2767,7 @@ router.get('/detail/:orderId', async (req, res) => {
             ]);
             meta = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
             orderNotes = notes || {};
-        } catch (e) {}
+        } catch (e) { }
         const hasFoodMeta = Boolean(meta && Array.isArray(meta.food_items) && meta.food_items.length > 0);
         const isFood = Boolean(hasFoodMeta || order.is_food_order === true || (order.items || []).some(it => foodOrderService.isFoodProduct(it)));
         const { special_instructions: resolvedInstr, recommendations: resolvedRec } = resolveOrderTextNotes(order, meta, orderNotes);
@@ -2747,14 +2807,6 @@ router.get('/:userId', async (req, res) => {
         if (actor.isAdmin && !actor.isOwner) {
             active = (active || []).filter(o => canAdminAccessOrder(actor, o));
             past = (past || []).filter(o => canAdminAccessOrder(actor, o));
-        }
-        if (Array.isArray(fallbackOrdersCache) && fallbackOrdersCache.length > 0) {
-            const syncItem = o => {
-                const cached = fallbackOrdersCache.find(x => x.id === o.id);
-                return (cached && cached.status) ? { ...o, status: cached.status } : o;
-            };
-            active = (active || []).map(syncItem);
-            past = (past || []).map(syncItem);
         }
 
         // Re-partition cleanly so Delivered/Cancelled orders never linger in active
@@ -2849,7 +2901,7 @@ router.get('/:userId/active', async (req, res) => {
                     prep_time_minutes: fullOrder.prep_time_minutes || fm?.prep_time_minutes || null,
                     estimated_delivery_mins: isFood ? (Number(fullOrder.prep_time_minutes || fm?.prep_time_minutes) || 11) : 5,
                     rider_name: supabaseDb.orders.formatRiderDisplayName(fullOrder.rider_name, 'Alex'),
-                    rider_phone: meta.phone || '7671836211',
+                    rider_phone: meta.phone || null,
                     delivery_assignment: meta
                 };
             }
@@ -2866,7 +2918,7 @@ router.get('/:userId/active', async (req, res) => {
                 is_food_order: isFood,
                 estimated_delivery_mins: isFood ? 11 : 5,
                 rider_name: supabaseDb.orders.formatRiderDisplayName(o.rider_name, 'Alex'),
-                rider_phone: meta.phone || '7671836211',
+                rider_phone: meta.phone || null,
                 delivery_assignment: meta
             };
         }, 5000); // 5-second single-flight micro-cache (eliminates 80%+ DB egress)
@@ -2899,6 +2951,17 @@ router.post('/:orderId/status', requireAdmin, requireRole('owner', 'store_manage
             return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: You cannot modify orders from another hostel.' });
         }
 
+        const fm = await foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({}));
+        const cleanId = String(orderId || '').replace(/^#/, '').trim();
+        const fKey = Object.keys(fm || {}).find(k =>
+            k === cleanId || k === `order_${cleanId}` || cleanId === `order_${k}`
+        );
+        if (fKey) {
+            await foodOrderService.updateFoodOrderStatus(
+                fKey, foodOrderService.normalizeFoodStatus(status), req.admin?.name || 'Admin', req.body.reason || '',
+                { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, overrideMainStatus: status, actor: req.admin }
+            );
+        }
         const updated = await supabaseDb.orders.updateStatus(orderId, status);
         try {
             const fm = await foodOrderService.syncFoodMetaFromCloud(true);
@@ -2910,24 +2973,26 @@ router.post('/:orderId/status', requireAdmin, requireRole('owner', 'store_manage
                 await foodOrderService.updateFoodOrderStatus(
                     fKey, foodOrderService.normalizeFoodStatus(status), req.admin?.name || 'Admin', req.body.reason || '',
                     { fromMainOrderDrawer: true, allowIdempotent: true, skipMainOrderSync: true, overrideMainStatus: status, actor: req.admin }
-                ).catch(() => {});
+                ).catch(() => { });
             }
-        } catch (e) {}
+        } catch (e) { }
         if (Array.isArray(fallbackOrdersCache)) {
             const altId = orderId.startsWith('order_') ? orderId.replace('order_', '') : `order_${orderId}`;
             const o = fallbackOrdersCache.find(x => x.id === orderId || x.id === altId);
             if (o) o.status = updated?.status || status;
         }
         fallbackAnalyticsCache = null;
+        fallbackAnalyticsByScope = {};
         cache.invalidateOrders();
         const existingRider = updated?.rider_name
             ? (typeof updated.rider_name === 'string' && updated.rider_name.startsWith('{') ? (JSON.parse(updated.rider_name).name || 'Alex') : updated.rider_name)
             : (req.body.rider_name || 'Alex');
-        broadcastStatusUpdate(updated?.id || orderId, updated?.status || status, existingRider);
+        broadcastStatusUpdate(updated?.id || orderId, updated?.status || status, existingRider, { hostel_id: extractHostelId(updated) });
         res.json({ success: true, order: updated });
     } catch (err) {
         console.error('[Update Order Status Error]:', err.message);
-        res.status(500).json({ error: 'Failed to update order status.' });
+        const errStatus = err.status || 500;
+        res.status(errStatus).json({ success: false, ...(err.code ? { code: err.code } : {}), error: err.status ? err.message : 'Failed to update order status.' });
     }
 });
 
@@ -2948,7 +3013,7 @@ router.post('/:orderId/cancel', async (req, res) => {
             return res.status(404).json({ success: false, error: 'Order not found.' });
         }
 
-        const isAllowedAdmin = actor.isAdmin && canAdminAccessOrder(actor, order);
+        const isAllowedAdmin = actor.isAdmin && !isCookOnlyOrdersCaller(actor) && canAdminAccessOrder(actor, order);
         const isOwner = !actor.isAdmin && isOwnerMatch(actor, order.user_id, order.customer_phone);
 
         if (!isAllowedAdmin && !isOwner) {
@@ -3010,7 +3075,7 @@ router.post('/:orderId/reorder', async (req, res) => {
         if (!allowedReorder) {
             return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'You do not have permission to reorder this order.' });
         }
-        const effectiveUserId = actor.isAdmin ? (req.body?.userId || order.user_id) : actor.userId;
+        const effectiveUserId = (actor.isOwner && req.body?.userId) ? req.body.userId : (actor.isAdmin ? order.user_id : actor.userId);
 
         const items = order.items || [];
         if (items.length === 0) {
@@ -3073,8 +3138,8 @@ router.post('/:orderId/change-address', async (req, res) => {
             return res.status(404).json({ error: 'Order not found' });
         }
 
-        // Authorization Guard: Hostel-scoped Admin or Verified Order Owner
-        const allowedAddrEdit = actor.isAdmin ? canAdminAccessOrder(actor, order) : isOwnerMatch(actor, order.user_id, order.customer_phone);
+        // Authorization Guard: Hostel-scoped non-cook Admin or Verified Order Owner
+        const allowedAddrEdit = actor.isAdmin ? (!isCookOnlyOrdersCaller(actor) && canAdminAccessOrder(actor, order)) : isOwnerMatch(actor, order.user_id, order.customer_phone);
         if (!allowedAddrEdit) {
             console.warn(`[SECURITY AUDIT] UNAUTHORIZED_ADDRESS_CHANGE_ATTEMPT: orderId=${orderId} | actor=${actor.userId} | ip=${req.ip}`);
             return res.status(403).json({
@@ -3093,6 +3158,16 @@ router.post('/:orderId/change-address', async (req, res) => {
         if (typeof newAddress !== 'string' || newAddress.trim().length < 5 || newAddress.trim().length > 250) {
             return res.status(400).json({ error: 'Valid delivery address (5-250 chars) is required.' });
         }
+        if (!actor.isAdmin) {
+            const origHostel = extractHostelId(order);
+            const newHostelMatch = newAddress.match(/(?:\[)?(BH|GH)[-\s]?(\d+)(?:\])?/i);
+            if (newHostelMatch) {
+                const requestedHostel = normalizeHostelId(`${newHostelMatch[1]}-${newHostelMatch[2]}`);
+                if (requestedHostel && origHostel && requestedHostel !== origHostel) {
+                    return res.status(400).json({ success: false, error: `Cannot change delivery hostel from ${origHostel} to ${requestedHostel}.` });
+                }
+            }
+        }
 
         const supabase = getSupabaseClient();
         const { data, error } = await supabase
@@ -3103,6 +3178,7 @@ router.post('/:orderId/change-address', async (req, res) => {
             .single();
 
         if (error) throw error;
+        cache.invalidateOrders();
         res.json({ success: true, message: 'Delivery address updated successfully', order: data });
     } catch (err) {
         console.error('[Change Address Error]:', err.message);
@@ -3123,6 +3199,7 @@ async function executeAdminOrderDelete(orderId, res) {
             );
         }
         fallbackAnalyticsCache = null;
+        fallbackAnalyticsByScope = {};
         cache.invalidateOrders();
         cache.invalidateProducts();
         try {
@@ -3140,7 +3217,7 @@ async function executeAdminOrderDelete(orderId, res) {
     } catch (err) {
         console.error('[Delete Order Error]:', err.message);
         const statusCode = err.status || (/not found/i.test(err.message) ? 404 : 500);
-        res.status(statusCode).json({ success: false, error: err.message || 'Failed to delete order.' });
+        res.status(statusCode).json({ success: false, error: err.status ? err.message : 'Failed to delete order.' });
     }
 }
 

@@ -898,9 +898,20 @@ async function runTests() {
         const adminBlocked = await fetch(`${appBase}/api/orders/admin/all`);
         assert.strictEqual(adminBlocked.status, 403);
 
-        const cartAddRes = await fetch(`${appBase}/api/cart/set-quantity`, {
+        const unauthCartRes = await fetch(`${appBase}/api/cart/set-quantity`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: 'sbx_cart_u1', productId: 'SBX_PROD_MAGGI', quantity: 2, hostel_id: 'BH-13' })
+        });
+        assert.strictEqual(unauthCartRes.status, 403, 'Unauthenticated explicit sandbox userId cart mutation must return 403');
+
+        const sbxCartToken = issueSandboxSessionToken('sbx_cart_u1');
+        const cartAddRes = await fetch(`${appBase}/api/cart/set-quantity`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${sbxCartToken}`
+            },
             body: JSON.stringify({ userId: 'sbx_cart_u1', productId: 'SBX_PROD_MAGGI', quantity: 2, hostel_id: 'BH-13' })
         });
         assert.strictEqual(cartAddRes.status, 200);

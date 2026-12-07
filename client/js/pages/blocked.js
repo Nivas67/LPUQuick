@@ -1,6 +1,12 @@
 // LPUQuick Account Blocked Page
+function _escBlockedHtml(val) {
+    return (typeof window.escapeClientHtml === 'function')
+        ? window.escapeClientHtml(val)
+        : String(val ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 window.renderBlockedPage = function(reason = 'Fake Orders') {
-    const cleanReason = reason ? reason.trim() : 'Fake Orders';
+    const cleanReason = reason ? String(reason).trim() : 'Fake Orders';
     const main = document.getElementById('main-content');
     if (!main) return;
 
@@ -20,7 +26,7 @@ window.renderBlockedPage = function(reason = 'Fake Orders') {
                     </span>
                     <h1 class="text-2xl font-black text-[#181c1f] tracking-tight">Account Blocked</h1>
                     <p class="text-sm font-bold text-[#ba1a1a]">
-                        "You are blocked due to ${cleanReason.toLowerCase()}."
+                        "You are blocked due to ${_escBlockedHtml(cleanReason.toLowerCase())}."
                     </p>
                 </div>
 

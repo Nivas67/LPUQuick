@@ -215,7 +215,9 @@ function auditMiddleware(req, res, next) {
         return next();
     }
     const startTime = Date.now();
+    const { normalizeSecurityPath } = require('./securityShield');
     const originalUrl = req.originalUrl || req.path || '';
+    const canonicalPath = normalizeSecurityPath ? normalizeSecurityPath(originalUrl) : String(originalUrl).toLowerCase();
     const method = req.method;
 
     // We strictly audit:
@@ -224,14 +226,14 @@ function auditMiddleware(req, res, next) {
     // 3. Explicit page-view beacons
     const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
     const isSensitivePiiRead = method === 'GET' && (
-        originalUrl.includes('/api/orders/admin/') ||
-        originalUrl.includes('/api/admin/users') ||
-        originalUrl.includes('/api/admin/customers') ||
-        originalUrl.includes('/api/admin/backup/export') ||
-        originalUrl.includes('/api/admin/financial/data') ||
-        originalUrl.includes('/api/admin/audit-logs')
+        canonicalPath.includes('/api/orders/admin/') ||
+        canonicalPath.includes('/api/admin/users') ||
+        canonicalPath.includes('/api/admin/customers') ||
+        canonicalPath.includes('/api/admin/backup/export') ||
+        canonicalPath.includes('/api/admin/financial/data') ||
+        canonicalPath.includes('/api/admin/audit-logs')
     );
-    const isPageView = originalUrl.includes('/audit/page-view');
+    const isPageView = canonicalPath.includes('/audit/page-view');
 
     // Audit state-changing mutations, explicit page-view beacons, and sensitive PII/export reads
     if (!isMutation && !isPageView && !isSensitivePiiRead) {

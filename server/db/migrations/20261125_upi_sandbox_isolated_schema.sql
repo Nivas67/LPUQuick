@@ -65,11 +65,24 @@ CREATE TABLE IF NOT EXISTS upi_sandbox.sandbox_payment_audit_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+REVOKE ALL ON SCHEMA upi_sandbox FROM PUBLIC, anon, authenticated;
+GRANT USAGE ON SCHEMA upi_sandbox TO service_role;
+
 ALTER TABLE upi_sandbox.sandbox_payment_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE upi_sandbox.sandbox_webhook_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE upi_sandbox.sandbox_payment_audit_logs ENABLE ROW LEVEL SECURITY;
 
+REVOKE ALL ON ALL TABLES IN SCHEMA upi_sandbox FROM PUBLIC, anon, authenticated;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA upi_sandbox TO service_role;
+
+DROP POLICY IF EXISTS deny_direct_client_access ON upi_sandbox.sandbox_payment_orders;
+CREATE POLICY deny_direct_client_access ON upi_sandbox.sandbox_payment_orders AS RESTRICTIVE FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+
+DROP POLICY IF EXISTS deny_direct_client_access ON upi_sandbox.sandbox_webhook_events;
+CREATE POLICY deny_direct_client_access ON upi_sandbox.sandbox_webhook_events AS RESTRICTIVE FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+
+DROP POLICY IF EXISTS deny_direct_client_access ON upi_sandbox.sandbox_payment_audit_logs;
+CREATE POLICY deny_direct_client_access ON upi_sandbox.sandbox_payment_audit_logs AS RESTRICTIVE FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
 
 CREATE OR REPLACE FUNCTION upi_sandbox.process_sandbox_webhook_atomic(
     p_event_id TEXT,
@@ -99,6 +112,8 @@ BEGIN
     IF UPPER(COALESCE(p_currency, 'INR')) <> 'INR' THEN
         RETURN jsonb_build_object('outcome', 'rejected_mismatch', 'statusCode', 400, 'code', 'CURRENCY_MISMATCH');
     END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('sbx_wh_' || COALESCE(NULLIF(BTRIM(p_client_order_id), ''), NULLIF(BTRIM(p_gateway_order_id), ''), p_event_id)));
 
     SELECT * INTO v_existing_evt FROM upi_sandbox.sandbox_webhook_events WHERE event_id = p_event_id;
     IF FOUND THEN
@@ -144,13 +159,18 @@ BEGIN
         v_evt_row_id, p_event_id, p_event_type, p_event_sequence,
         v_order.client_order_id, COALESCE(v_order.gateway_order_id, NULLIF(p_gateway_order_id, '')),
         'sandbox', TRUE, p_signature_timestamp, COALESCE(p_payload, '{}'::jsonb), 'processed'
-    );
+    ) ON CONFLICT (event_id) DO NOTHING;
+
+    IF NOT FOUND THEN
+        SELECT * INTO v_existing_evt FROM upi_sandbox.sandbox_webhook_events WHERE event_id = p_event_id;
+        RETURN jsonb_build_object('outcome', 'duplicate_event', 'duplicate', TRUE, 'event_id', p_event_id, 'client_order_id', v_order.client_order_id);
+    END IF;
 
     v_should_fulfil := (p_mapped_status = 'Paid' AND NOT v_order.fulfilled);
 
     UPDATE upi_sandbox.sandbox_payment_orders
     SET
-        status = p_mapped_status,
+        status = CASE WHEN v_order.status = 'Paid' OR v_order.fulfilled THEN 'Paid' ELSE p_mapped_status END,
         gateway_order_id = COALESCE(upi_sandbox.sandbox_payment_orders.gateway_order_id, NULLIF(p_gateway_order_id, '')),
         utr = COALESCE(NULLIF(p_utr, ''), upi_sandbox.sandbox_payment_orders.utr),
         last_event_id = p_event_id,
@@ -177,4 +197,5 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION upi_sandbox.process_sandbox_webhook_atomic(TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT, NUMERIC, TEXT, TEXT, BIGINT, JSONB) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION upi_sandbox.process_sandbox_webhook_atomic(TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT, NUMERIC, TEXT, TEXT, BIGINT, JSONB) TO service_role;

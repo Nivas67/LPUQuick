@@ -3,7 +3,7 @@
 -- 100% Aligned with LPUQuick Web App & Express.js Backend
 -- ============================================================
 
--- 1. USERS TABLE (Matches Profile & Auth screen: Nivas, 7671836211)
+-- 1. USERS TABLE (Customer & Staff Profile Schema)
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

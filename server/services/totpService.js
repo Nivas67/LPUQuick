@@ -67,20 +67,28 @@ function hotp(secretBase32, counter) {
     return String(codeInt % 1000000).padStart(6, '0');
 }
 
-function verifyTotpCode(secretBase32, code, windowSteps = 1, nowMs = Date.now()) {
+function verifyTotpCodeDetailed(secretBase32, code, windowSteps = 1, nowMs = Date.now(), minExclusiveStep = null) {
     const cleanCode = String(code || '').replace(/\s+/g, '').trim();
-    if (!/^\d{6}$/.test(cleanCode) || !secretBase32) return false;
+    if (!/^\d{6}$/.test(cleanCode) || !secretBase32) return { valid: false, step: null };
     const currentStep = Math.floor(nowMs / 1000 / 30);
     const codeBuf = Buffer.from(cleanCode, 'utf8');
     for (let offset = -windowSteps; offset <= windowSteps; offset++) {
-        const candidate = hotp(secretBase32, currentStep + offset);
+        const candidateStep = currentStep + offset;
+        if (minExclusiveStep !== null && candidateStep <= Number(minExclusiveStep)) {
+            continue;
+        }
+        const candidate = hotp(secretBase32, candidateStep);
         if (!candidate) continue;
         const candBuf = Buffer.from(candidate, 'utf8');
         if (candBuf.length === codeBuf.length && crypto.timingSafeEqual(candBuf, codeBuf)) {
-            return true;
+            return { valid: true, step: candidateStep };
         }
     }
-    return false;
+    return { valid: false, step: null };
+}
+
+function verifyTotpCode(secretBase32, code, windowSteps = 1, nowMs = Date.now(), minExclusiveStep = null) {
+    return verifyTotpCodeDetailed(secretBase32, code, windowSteps, nowMs, minExclusiveStep).valid;
 }
 
 function encryptMfaSecret(secretBase32) {
@@ -172,6 +180,7 @@ function verifyMfaChallengeToken(token) {
 module.exports = {
     generateTotpSecret,
     verifyTotpCode,
+    verifyTotpCodeDetailed,
     encryptMfaSecret,
     decryptMfaSecret,
     generateRecoveryCodes,

@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const partnerService = require('../services/partnerService');
+const { isTokenRevoked, revokeToken } = require('../services/tokenRevocationService');
 
 function getPartnerSigningSecret() {
     const dedicated = String(process.env.PARTNER_SESSION_SECRET || '').trim();
@@ -38,6 +39,7 @@ function generatePartnerToken(partnerId) {
     const payload = {
         sub: partnerId,
         role: 'partner',
+        jti: crypto.randomUUID(),
         iat: Date.now(),
         exp: Date.now() + (30 * 24 * 60 * 60 * 1000)
     };
@@ -133,13 +135,30 @@ async function requirePartnerAuth(req, res, next) {
         });
     }
 
+    if (verified.jti && await isTokenRevoked(verified.jti)) {
+        return res.status(401).json({
+            success: false,
+            code: 'PARTNER_TOKEN_REVOKED',
+            error: 'Your partner session has been logged out. Please sign in again.'
+        });
+    }
+
     try {
+        await partnerService.init(false, 15000);
         const partner = await partnerService.getPartnerById(verified.sub);
         if (!partner) {
             return res.status(401).json({
                 success: false,
                 code: 'PARTNER_NOT_FOUND',
                 error: 'Partner account not found or removed.'
+            });
+        }
+
+        if (partner.token_revoked_before_ms && Number(verified.iat) < Number(partner.token_revoked_before_ms)) {
+            return res.status(401).json({
+                success: false,
+                code: 'PARTNER_TOKEN_REVOKED',
+                error: 'Your partner credentials were updated. Please sign in again.'
             });
         }
 
@@ -188,9 +207,25 @@ function requireOwner(req, res, next) {
     next();
 }
 
+async function revokePartnerToken(rawToken) {
+    const verified = verifyPartnerToken(rawToken);
+    if (verified && verified.jti) {
+        const expMs = verified.exp ? Number(verified.exp) : (Date.now() + (30 * 24 * 60 * 60 * 1000));
+        await revokeToken({
+            jti: verified.jti,
+            userId: verified.sub || null,
+            tokenType: 'partner',
+            expMs
+        });
+        return true;
+    }
+    return false;
+}
+
 module.exports = {
     generatePartnerToken,
     verifyPartnerToken,
+    revokePartnerToken,
     requirePartnerAuth,
     requireOwner
 };

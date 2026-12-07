@@ -112,7 +112,8 @@ BEGIN
             'users', 'orders', 'order_items', 'cart_items',
             'blacklisted_users', 'audit_logs', 'app_availability',
             'hostels', 'products', 'security_rate_limits',
-            'auth_otp_challenges', 'revoked_tokens'
+            'auth_otp_challenges', 'revoked_tokens',
+            'payment_transactions', 'payment_refunds', 'payment_audit_logs'
         ]
         LOOP
             BEGIN
@@ -132,22 +133,28 @@ SET
     allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/gif']
 WHERE id = 'products';
 
-ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+    ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS deny_anon_auth_storage_insert ON storage.objects;
-CREATE POLICY deny_anon_auth_storage_insert
-    ON storage.objects AS RESTRICTIVE FOR INSERT TO anon, authenticated
-    WITH CHECK (false);
+    DROP POLICY IF EXISTS deny_anon_auth_storage_insert ON storage.objects;
+    CREATE POLICY deny_anon_auth_storage_insert
+        ON storage.objects AS RESTRICTIVE FOR INSERT TO anon, authenticated
+        WITH CHECK (false);
 
-DROP POLICY IF EXISTS deny_anon_auth_storage_update ON storage.objects;
-CREATE POLICY deny_anon_auth_storage_update
-    ON storage.objects AS RESTRICTIVE FOR UPDATE TO anon, authenticated
-    USING (false) WITH CHECK (false);
+    DROP POLICY IF EXISTS deny_anon_auth_storage_update ON storage.objects;
+    CREATE POLICY deny_anon_auth_storage_update
+        ON storage.objects AS RESTRICTIVE FOR UPDATE TO anon, authenticated
+        USING (false) WITH CHECK (false);
 
-DROP POLICY IF EXISTS deny_anon_auth_storage_delete ON storage.objects;
-CREATE POLICY deny_anon_auth_storage_delete
-    ON storage.objects AS RESTRICTIVE FOR DELETE TO anon, authenticated
-    USING (false);
+    DROP POLICY IF EXISTS deny_anon_auth_storage_delete ON storage.objects;
+    CREATE POLICY deny_anon_auth_storage_delete
+        ON storage.objects AS RESTRICTIVE FOR DELETE TO anon, authenticated
+        USING (false);
+EXCEPTION
+    WHEN insufficient_privilege THEN
+        NULL;
+END $$;
 
 -- 6. Atomic Rate-Limiting RPC Across Stateless Vercel Functions
 CREATE OR REPLACE FUNCTION public.check_and_increment_rate_limit(

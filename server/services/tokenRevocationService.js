@@ -21,6 +21,11 @@ async function revokeToken({ jti, userId = null, tokenType = 'admin', expMs = nu
     const resolvedExp = Number(expMs) > now ? Number(expMs) : (now + 7 * 24 * 60 * 60 * 1000);
     if (localRevokedJtis.size >= MAX_LOCAL_CACHE) {
         pruneExpiredRevocations(now);
+        while (localRevokedJtis.size >= MAX_LOCAL_CACHE) {
+            const oldestKey = localRevokedJtis.keys().next().value;
+            if (!oldestKey) break;
+            localRevokedJtis.delete(oldestKey);
+        }
     }
     localRevokedJtis.set(cleanJti, resolvedExp);
 

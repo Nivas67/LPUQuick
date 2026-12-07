@@ -82,11 +82,18 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 1. Read-Only Public Catalog GET APIs: Network-First with 2.2s Low-Signal Timeout Fallback to Cache
-    const isPublicCatalogApi = (
-        url.pathname === '/api/home' ||
+    // 1. Read-Only Public Catalog GET APIs (never cache authenticated requests or no-store/private responses)
+    const hasAuthCredHeaders = Boolean(
+        event.request.headers.get('authorization') ||
+        event.request.headers.get('x-admin-token') ||
+        event.request.headers.get('x-admin-key') ||
+        event.request.headers.get('x-partner-token') ||
+        event.request.headers.get('x-financial-token') ||
+        event.request.headers.get('x-customer-token')
+    );
+    const isPublicCatalogApi = !hasAuthCredHeaders && (
         url.pathname === '/api/banners' ||
-        url.pathname.startsWith('/api/products') ||
+        (url.pathname.startsWith('/api/products') && !url.pathname.includes('/admin')) ||
         url.pathname.startsWith('/api/categories') ||
         url.pathname === '/api/client/status'
     );
@@ -95,7 +102,8 @@ self.addEventListener('fetch', (event) => {
         event.respondWith(
             fetchWithTimeout(event.request, 3500)
                 .then((networkResponse) => {
-                    if (networkResponse && networkResponse.status === 200) {
+                    const cc = String(networkResponse?.headers?.get('cache-control') || '').toLowerCase();
+                    if (networkResponse && networkResponse.status === 200 && !cc.includes('no-store') && !cc.includes('private')) {
                         const clone = networkResponse.clone();
                         caches.open(API_CACHE_NAME).then((cache) => cache.put(event.request, clone));
                     }
@@ -220,7 +228,17 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
     event.notification.close();
     const notificationData = event.notification.data || {};
-    const targetUrl = notificationData.url || '/ad-new/#orders';
+    let targetUrl = '/ad-new/#orders';
+    if (notificationData.url && typeof notificationData.url === 'string') {
+        try {
+            const parsedTarget = new URL(notificationData.url, self.location.origin);
+            if (parsedTarget.origin === self.location.origin && (parsedTarget.protocol === 'https:' || parsedTarget.protocol === 'http:')) {
+                targetUrl = parsedTarget.pathname + parsedTarget.search + parsedTarget.hash;
+            }
+        } catch (e) {
+            targetUrl = '/';
+        }
+    }
 
     // Track click for broadcast campaigns
     if (notificationData.campaignId) {

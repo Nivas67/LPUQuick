@@ -12,6 +12,19 @@ window.__riderEarningsState = {
     data: null
 };
 
+function _escRiderHtml(val) {
+    return (typeof window.escapeClientHtml === 'function')
+        ? window.escapeClientHtml(val)
+        : String(val === null || val === undefined ? '' : val)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function _escRiderJsArg(val) {
+    return (typeof window.escapeClientJsArg === 'function')
+        ? window.escapeClientJsArg(val)
+        : _escRiderHtml(String(val ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n'));
+}
+
 window.pages.rider_earnings = function () {
     return `
     <div class="min-h-screen bg-[#F8FAFD] text-[#181c1f] pb-24 font-sans select-none antialiased">
@@ -366,7 +379,7 @@ window.fetchClientDeliveryEarnings = async function () {
             if (rawUser) {
                 currentRider = JSON.parse(rawUser);
             }
-        } catch (e) {}
+        } catch (e) { }
 
         const riderId = currentRider?.id || currentRider?.phone || currentRider?.name || 'all';
 
@@ -519,22 +532,22 @@ window.renderClientLedger = function (ledger) {
         const tag = isToday ? '<span class="text-[9px] bg-[#0066cc] text-white px-1.5 py-0.5 rounded font-black ml-1">TODAY</span>' : '';
 
         html += `
-        <div class="p-3 ${rowBg} rounded-2xl border flex items-center justify-between gap-3 cursor-pointer hover:bg-blue-50/50 transition-colors" onclick="window.filterClientOrdersByDate('${entry.date}')" title="Click to view orders for ${entry.display_date}">
+        <div class="p-3 ${rowBg} rounded-2xl border flex items-center justify-between gap-3 cursor-pointer hover:bg-blue-50/50 transition-colors" onclick="window.filterClientOrdersByDate('${_escRiderJsArg(entry.date)}')" title="Click to view orders for ${_escRiderHtml(entry.display_date)}">
             <div>
                 <div class="font-bold text-xs text-[#181c1f] flex items-center">
-                    <span>${entry.display_date}</span>
+                    <span>${_escRiderHtml(entry.display_date)}</span>
                     ${tag}
                 </div>
                 <div class="text-[10px] text-[#64748b] mt-0.5">
-                    ${entry.pending_deliveries > 0 ? `<span class="text-amber-600 font-semibold">${entry.pending_deliveries} Pending</span> • ` : ''}
-                    ${entry.cancelled_deliveries > 0 ? `<span class="text-rose-600 font-semibold">${entry.cancelled_deliveries} Cancelled</span>` : '0 Cancelled'}
+                    ${Number(entry.pending_deliveries) > 0 ? `<span class="text-amber-600 font-semibold">${Number(entry.pending_deliveries)} Pending</span> • ` : ''}
+                    ${Number(entry.cancelled_deliveries) > 0 ? `<span class="text-rose-600 font-semibold">${Number(entry.cancelled_deliveries)} Cancelled</span>` : '0 Cancelled'}
                 </div>
             </div>
             <div class="text-right">
                 <div class="text-xs font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
-                    +₹${(entry.amount_credited || 0).toFixed(2)}
+                    +₹${(Number(entry.amount_credited) || 0).toFixed(2)}
                 </div>
-                <div class="text-[10px] text-[#64748b] mt-1 font-bold">${entry.completed_deliveries} Runs • Credited</div>
+                <div class="text-[10px] text-[#64748b] mt-1 font-bold">${Number(entry.completed_deliveries) || 0} Runs • Credited</div>
             </div>
         </div>
         `;
@@ -594,7 +607,7 @@ window.toggleClientDutyStatus = async function () {
     try {
         const rawUser = localStorage.getItem('lpuquick_user');
         if (rawUser) currentRider = JSON.parse(rawUser);
-    } catch (e) {}
+    } catch (e) { }
 
     const riderId = currentRider?.id || currentRider?.phone || currentRider?.name;
 
@@ -792,10 +805,10 @@ window.renderClientOrdersList = function (orders, dayFilter) {
                 </div>
                 <div class="min-w-0">
                     <div class="flex items-center gap-1.5">
-                        <span class="font-black text-xs text-slate-900">#${(o.id || '').slice(-8)}</span>
-                        <span class="text-[10px] text-slate-500 font-semibold">${o.time || ''}</span>
+                        <span class="font-black text-xs text-slate-900">#${_escRiderHtml(String(o.id || '').slice(-8))}</span>
+                        <span class="text-[10px] text-slate-500 font-semibold">${_escRiderHtml(o.time || '')}</span>
                     </div>
-                    <p class="text-[11px] text-slate-600 truncate font-medium mt-0.5">${o.address || 'Campus Room'}</p>
+                    <p class="text-[11px] text-slate-600 truncate font-medium mt-0.5">${_escRiderHtml(o.address || 'Campus Room')}</p>
                 </div>
             </div>
 
@@ -1060,8 +1073,8 @@ window.openClientPartnerShiftModal = function () {
     shifts.forEach(s => {
         const isCurrent = s.is_current;
         const borderClass = isCurrent ? 'border-2 border-[#0066cc] bg-blue-50/50' : 'border border-[#EBF0F7] bg-[#F8FAFD]';
-        const activeBadge = isCurrent 
-            ? '<span class="text-[10px] bg-emerald-100 text-emerald-800 font-black px-2 py-0.5 rounded-full border border-emerald-300 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>ACTIVE NOW</span>' 
+        const activeBadge = isCurrent
+            ? '<span class="text-[10px] bg-emerald-100 text-emerald-800 font-black px-2 py-0.5 rounded-full border border-emerald-300 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>ACTIVE NOW</span>'
             : '<span class="text-[10px] text-[#5c5f60] font-bold bg-slate-100 px-2 py-0.5 rounded-full">Scheduled</span>';
 
         shiftsHtml += `
@@ -1127,7 +1140,7 @@ window.openClientPartnerProfileModal = function () {
     try {
         const raw = localStorage.getItem('lpuquick_user');
         if (raw) user = JSON.parse(raw);
-    } catch(e) {}
+    } catch (e) { }
 
     const name = user?.name || 'Campus Delivery Partner';
     const phone = user?.phone || '+91 98765 43210';
@@ -1146,18 +1159,18 @@ window.openClientPartnerProfileModal = function () {
                 </div>
                 <div class="flex items-center gap-3 p-3 bg-blue-50/60 rounded-2xl border border-blue-200">
                     <div class="w-12 h-12 rounded-full bg-[#0066cc] text-white flex items-center justify-center text-lg font-black">
-                        ${name.charAt(0)}
+                        ${_escRiderHtml(name.charAt(0))}
                     </div>
                     <div>
-                        <div class="font-black text-sm text-[#181c1f]">${name}</div>
-                        <div class="text-[11px] text-[#5c5f60] font-semibold">${phone}</div>
+                        <div class="font-black text-sm text-[#181c1f]">${_escRiderHtml(name)}</div>
+                        <div class="text-[11px] text-[#5c5f60] font-semibold">${_escRiderHtml(phone)}</div>
                         <span class="text-[9px] font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-200">Active Runner</span>
                     </div>
                 </div>
                 <div class="space-y-2 text-xs">
                     <div class="flex justify-between py-1.5 border-b border-slate-100">
                         <span class="text-slate-500">Partner ID</span>
-                        <span class="font-bold text-[#181c1f] font-mono">${partnerId}</span>
+                        <span class="font-bold text-[#181c1f] font-mono">${_escRiderHtml(partnerId)}</span>
                     </div>
                     <div class="flex justify-between py-1.5 border-b border-slate-100">
                         <span class="text-slate-500">Assigned Hub</span>

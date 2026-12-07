@@ -183,7 +183,7 @@ window.pages.categories = async function () {
                     Bakery & Biscuits
                 </h1>
                 <button type="button" onclick="window.openAddressModal()" class="address-selector-trigger flex items-center text-[10px] text-slate-500 dark:text-slate-400 hover:text-emerald transition-colors text-left truncate cursor-pointer">
-                    <span>Delivering to Home: <strong class="text-slate-800 dark:text-slate-200 font-bold">${address}</strong></span>
+                    <span>Delivering to Home: <strong class="text-slate-800 dark:text-slate-200 font-bold">${window.escapeClientHtml(address)}</strong></span>
                     <span class="material-symbols-outlined text-[13px] text-emerald ml-0.5">expand_more</span>
                 </button>
             </div>
@@ -557,8 +557,11 @@ window.pageInits.categories = async function () {
             const isLowStock = stockLeft > 0 && stockLeft <= 4;
             const isWishlisted = wishlistItems.has(String(p.id));
 
+            const safeProdId = window.escapeClientHtml(p.id);
+            const safeCatId = window.escapeClientHtml(activeCatId);
+
             return `
-            <div class="product-card-item product-detail-trigger rounded-2xl p-2.5 sm:p-3 flex flex-col justify-between cursor-pointer group bg-white/75 dark:bg-slate-900/70 border border-[var(--glass-border)] shadow-xs transition-all hover:shadow-md ${isOutOfStock ? 'opacity-75' : ''}" data-product-id="${p.id}" data-id="${p.id}" data-category="${activeCatId}" data-out-of-stock="${isOutOfStock}">
+            <div class="product-card-item product-detail-trigger rounded-2xl p-2.5 sm:p-3 flex flex-col justify-between cursor-pointer group bg-white/75 dark:bg-slate-900/70 border border-[var(--glass-border)] shadow-xs transition-all hover:shadow-md ${isOutOfStock ? 'opacity-75' : ''}" data-product-id="${safeProdId}" data-id="${safeProdId}" data-category="${safeCatId}" data-out-of-stock="${isOutOfStock}">
                 <div>
                     <!-- Image Pedestal Container -->
                     <div class="card-pedestal h-32 sm:h-36 rounded-xl relative overflow-hidden flex items-center justify-center p-2 mb-2 bg-slate-100/60 dark:bg-slate-800/50 border border-[var(--glass-border)]">
@@ -569,13 +572,13 @@ window.pageInits.categories = async function () {
                                 ${discountPercent}% OFF
                             </span>
                             ` : ''}
-                            <span class="stock-badge text-[8px] font-bold px-1.5 py-0.5 rounded-full shadow-xs ${isOutOfStock ? 'bg-rose-600 text-white block' : (isLowStock ? 'bg-amber-500 text-white block' : 'hidden')}" data-id="${p.id}" style="${(!isOutOfStock && !isLowStock) ? 'display: none;' : ''}">
+                            <span class="stock-badge text-[8px] font-bold px-1.5 py-0.5 rounded-full shadow-xs ${isOutOfStock ? 'bg-rose-600 text-white block' : (isLowStock ? 'bg-amber-500 text-white block' : 'hidden')}" data-id="${safeProdId}" style="${(!isOutOfStock && !isLowStock) ? 'display: none;' : ''}">
                                 ${isOutOfStock ? 'Out of Stock' : (isLowStock ? `Only ${stockLeft} left` : '')}
                             </span>
                         </div>
 
                         <!-- Wishlist Heart Button -->
-                        <button type="button" class="wishlist-btn absolute top-2 right-2 z-10 w-6 h-6 rounded-full bg-white/90 dark:bg-slate-900/90 flex items-center justify-center text-slate-400 hover:text-rose-500 transition-colors shadow-xs cursor-pointer ${isWishlisted ? 'text-rose-500' : ''}" data-wishlist-id="${p.id}" title="Save to wishlist">
+                        <button type="button" class="wishlist-btn absolute top-2 right-2 z-10 w-6 h-6 rounded-full bg-white/90 dark:bg-slate-900/90 flex items-center justify-center text-slate-400 hover:text-rose-500 transition-colors shadow-xs cursor-pointer ${isWishlisted ? 'text-rose-500' : ''}" data-wishlist-id="${safeProdId}" title="Save to wishlist">
                             <span class="material-symbols-outlined text-xs" style="${isWishlisted ? "font-variation-settings: 'FILL' 1;" : ''}">favorite</span>
                         </button>
 
@@ -633,13 +636,13 @@ window.pageInits.categories = async function () {
                         ` : ''}
                     </div>
 
-                    <div class="product-action-slot shrink-0" data-id="${p.id}" data-out-of-stock="${isOutOfStock}" data-stock-left="${stockLeft}">
+                    <div class="product-action-slot shrink-0" data-id="${safeProdId}" data-out-of-stock="${isOutOfStock}" data-stock-left="${stockLeft}">
                         ${isOutOfStock ? `
                         <span class="clay-pill text-[9px] font-bold text-slate-400 px-2.5 py-1 cursor-not-allowed select-none">
                             Out
                         </span>
                         ` : `
-                        <button type="button" class="add-to-cart-btn uppercase" data-id="${p.id}" data-stock-left="${stockLeft}">ADD</button>
+                        <button type="button" class="add-to-cart-btn uppercase" data-id="${safeProdId}" data-stock-left="${stockLeft}">ADD</button>
                         `}
                     </div>
                 </div>

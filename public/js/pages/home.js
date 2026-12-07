@@ -353,7 +353,7 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
 
                 <!-- Title (Balanced 2-line container) -->
                 <h3 class="font-bold text-[11px] sm:text-xs md:text-sm text-slate-900 dark:text-slate-100 line-clamp-2 leading-tight min-h-[28px] sm:min-h-[32px] group-hover:text-amber-500 dark:group-hover:text-amber-400 transition-colors overflow-hidden">
-                    ${p.name}${isCookedFood && !p.name.toLowerCase().includes('cooked') ? ' <span class="text-amber-500 dark:text-amber-400 font-extrabold text-[9px] sm:text-xs tracking-tight">(Cooked)</span>' : ''}
+                    ${(window.escapeClientHtml ? window.escapeClientHtml(p.name) : String(p.name || ''))}${isCookedFood && !String(p.name || '').toLowerCase().includes('cooked') ? ' <span class="text-amber-500 dark:text-amber-400 font-extrabold text-[9px] sm:text-xs tracking-tight">(Cooked)</span>' : ''}
                 </h3>
 
                 <!-- Rating line (Instamart style) -->
@@ -527,93 +527,109 @@ window.handleBannerTargetClick = function (targetUrl, event) {
 
     if (isExternalHttp) {
         try {
-            const newWin = window.open(url, '_blank', 'noopener,noreferrer');
-            if (!newWin || newWin.closed || typeof newWin.closed === 'undefined') {
-                window.location.href = url;
+            const parsedUrl = new URL(url, window.location.origin);
+            if (!['https:', 'http:'].includes(parsedUrl.protocol)) return;
+            const hostLower = parsedUrl.hostname.toLowerCase();
+            const isAllowedExternalHost = (
+                parsedUrl.origin === window.location.origin ||
+                hostLower === 'wa.me' ||
+                hostLower.endsWith('.whatsapp.com') ||
+                hostLower === 'lpuquick.in' ||
+                hostLower.endsWith('.lpuquick.in') ||
+                hostLower.endsWith('.lpuquick.vercel.app') ||
+                hostLower === 'maps.google.com' ||
+                hostLower === 'maps.app.goo.gl'
+            );
+            if (!isAllowedExternalHost) {
+                console.warn('[Banner Security]: Blocked unallowlisted external banner URL host:', hostLower);
+                return;
             }
-        } catch (e) {
-            window.location.href = url;
-        }
-        return;
-    }
+            const newWin = window.open(parsedUrl.toString(), '_blank', 'noopener,noreferrer');
+            if (!newWin || newWin.closed || typeof newWin.closed === 'undefined') {
+                window.location.href = parsedUrl.toString();
+            }
+    } catch (e) { }
+    return;
+}
 
-    // 2. In-Page Section Anchors on Current Page (e.g. #shop-catalog-section)
-    const cleanAnchorId = url.replace(/^[#/]+/, '');
-    const isAnchorRequest = url.startsWith('#') && !url.startsWith('#/');
-    const targetEl = document.getElementById(cleanAnchorId) || (isAnchorRequest ? document.querySelector(url) : null);
+// 2. In-Page Section Anchors on Current Page (e.g. #shop-catalog-section)
+const cleanAnchorId = url.replace(/^[#/]+/, '');
+const isAnchorRequest = url.startsWith('#') && !url.startsWith('#/');
+const targetEl = document.getElementById(cleanAnchorId) || (isAnchorRequest ? document.querySelector(url) : null);
 
-    if (targetEl) {
-        const headerOffset = 76;
-        const elementPosition = targetEl.getBoundingClientRect().top;
-        const offsetPosition = elementPosition + window.pageYOffset - headerOffset;
-        window.scrollTo({
-            top: Math.max(0, offsetPosition),
-            behavior: 'smooth'
-        });
+if (targetEl) {
+    const headerOffset = 76;
+    const elementPosition = targetEl.getBoundingClientRect().top;
+    const offsetPosition = elementPosition + window.pageYOffset - headerOffset;
+    window.scrollTo({
+        top: Math.max(0, offsetPosition),
+        behavior: 'smooth'
+    });
 
-        // Subtle focus highlight ring
-        targetEl.classList.add('ring-2', 'ring-emerald-500/60', 'transition-all');
-        setTimeout(() => {
-            targetEl.classList.remove('ring-2', 'ring-emerald-500/60');
-        }, 1500);
-        return;
-    }
+    // Subtle focus highlight ring
+    targetEl.classList.add('ring-2', 'ring-emerald-500/60', 'transition-all');
+    setTimeout(() => {
+        targetEl.classList.remove('ring-2', 'ring-emerald-500/60');
+    }, 1500);
+    return;
+}
 
-    // 3. Category Filter Shortcuts (e.g. category:chips, cat:chips, #cat-drinks, chips)
-    const catMatch = url.match(/^(category:|cat:|#cat-)?(all|chips|biscuits|namkeen|chocolates|instant|snacks|bakery|sweets|candies|drinks|juices|popcorn|others)$/i);
-    if (catMatch) {
-        const catId = catMatch[2].toLowerCase();
-        if (typeof window.selectHomeCategory === 'function') {
-            window.selectHomeCategory(catId);
-        } else {
-            const catBtn = document.querySelector(`[data-cat-id="${catId}"]`);
-            if (catBtn) catBtn.click();
-        }
-        const catalogSec = document.getElementById('shop-catalog-section');
-        if (catalogSec) {
-            const headerOffset = 76;
-            const offsetPosition = catalogSec.getBoundingClientRect().top + window.pageYOffset - headerOffset;
-            window.scrollTo({ top: Math.max(0, offsetPosition), behavior: 'smooth' });
-        }
-        return;
-    }
-
-    // 4. Anchor on Home Page when currently on another page
-    if (cleanAnchorId === 'shop-catalog-section' || cleanAnchorId === 'home-main-products-grid') {
-        sessionStorage.setItem('lpuquick_pending_scroll', cleanAnchorId);
-        window.location.hash = '#/';
-        return;
-    }
-
-    // 5. SPA Route Navigation (e.g. #/categories, /categories, categories, #/flow-assist, etc.)
-    let routePath = url;
-    if (routePath.startsWith('#/')) {
-        routePath = routePath.slice(2);
-    } else if (routePath.startsWith('#')) {
-        routePath = routePath.slice(1);
-    } else if (routePath.startsWith('/')) {
-        routePath = routePath.slice(1);
-    }
-
-    const targetHash = '#/' + (routePath || '');
-    if (window.location.hash === targetHash) {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        if (typeof window.router === 'function') window.router();
+// 3. Category Filter Shortcuts (e.g. category:chips, cat:chips, #cat-drinks, chips)
+const catMatch = url.match(/^(category:|cat:|#cat-)?(all|chips|biscuits|namkeen|chocolates|instant|snacks|bakery|sweets|candies|drinks|juices|popcorn|others)$/i);
+if (catMatch) {
+    const catId = catMatch[2].toLowerCase();
+    if (typeof window.selectHomeCategory === 'function') {
+        window.selectHomeCategory(catId);
     } else {
-        window.location.hash = targetHash;
+        const catBtn = document.querySelector(`[data-cat-id="${catId}"]`);
+        if (catBtn) catBtn.click();
     }
+    const catalogSec = document.getElementById('shop-catalog-section');
+    if (catalogSec) {
+        const headerOffset = 76;
+        const offsetPosition = catalogSec.getBoundingClientRect().top + window.pageYOffset - headerOffset;
+        window.scrollTo({ top: Math.max(0, offsetPosition), behavior: 'smooth' });
+    }
+    return;
+}
+
+// 4. Anchor on Home Page when currently on another page
+if (cleanAnchorId === 'shop-catalog-section' || cleanAnchorId === 'home-main-products-grid') {
+    sessionStorage.setItem('lpuquick_pending_scroll', cleanAnchorId);
+    window.location.hash = '#/';
+    return;
+}
+
+// 5. SPA Route Navigation (e.g. #/categories, /categories, categories, #/flow-assist, etc.)
+let routePath = url;
+if (routePath.startsWith('#/')) {
+    routePath = routePath.slice(2);
+} else if (routePath.startsWith('#')) {
+    routePath = routePath.slice(1);
+} else if (routePath.startsWith('/')) {
+    routePath = routePath.slice(1);
+}
+
+const targetHash = '#/' + (routePath || '');
+if (window.location.hash === targetHash) {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window.router === 'function') window.router();
+} else {
+    window.location.hash = targetHash;
+}
 };
 
 function renderHomeBannerSlideHTML(poster, index) {
     const isStoreAnnounce = poster.type === 'store_announce' || poster.poster_type === 'store_announce' || (poster.image_url && (poster.is_full_poster || (!poster.subtitle && !poster.pill && !poster.badge)));
     const rawLinkUrl = poster.link_url || '#shop-catalog-section';
-    const escapedLinkUrl = rawLinkUrl.replace(/"/g, '&quot;');
-    const safeJsUrl = rawLinkUrl.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-    const isExternal = /^(https?:|\/\/|wa\.me|tel:|mailto:|whatsapp:)/i.test(rawLinkUrl);
-    const hrefAttr = isExternal ? (rawLinkUrl.startsWith('wa.me') ? 'https://' + rawLinkUrl : rawLinkUrl) : 'javascript:void(0);';
+    const safeHref = window.safeClientHref ? window.safeClientHref(rawLinkUrl, '#shop-catalog-section') : '#shop-catalog-section';
+    const escapedLinkUrl = window.escapeClientHtml(rawLinkUrl);
+    const safeJsUrl = window.escapeClientJsArg ? window.escapeClientJsArg(rawLinkUrl) : window.escapeClientHtml(rawLinkUrl);
+    const isExternal = /^(https?:|wa\.me|tel:|mailto:|whatsapp:)/i.test(rawLinkUrl);
+    const hrefAttr = isExternal ? safeHref : 'javascript:void(0);';
     const targetAttr = isExternal ? 'target="_blank" rel="noopener noreferrer"' : '';
     const imageUrl = poster.image_url ? poster.image_url : '';
-    const linkText = (poster.link_text || 'Shop Now').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const linkText = window.escapeClientHtml(poster.link_text || 'Shop Now');
     const showButton = poster.show_button !== false && Boolean(poster.link_text && poster.link_text.trim() !== '');
 
     // 1. STORE ANNOUNCE MODE (Full plain artwork image with 1 clean action button)
@@ -645,10 +661,10 @@ function renderHomeBannerSlideHTML(poster, index) {
     }
 
     // 2. CAMPUS PROMOTION MODE (Picture 1 style: styled gradient card with badges, bold headline, and CTA button)
-    const title = (poster.title || 'Campus Promotion').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const pill = (poster.pill || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const badge = (poster.badge || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const subtitle = (poster.subtitle || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const title = window.escapeClientHtml(poster.title || 'Campus Promotion');
+    const pill = window.escapeClientHtml(poster.pill || '');
+    const badge = window.escapeClientHtml(poster.badge || '');
+    const subtitle = window.escapeClientHtml(poster.subtitle || '');
     const keys = ['purple', 'emerald', 'amber', 'cyan'];
     const themeKey = (poster.gradient && HOME_GRADIENT_THEMES[poster.gradient])
         ? poster.gradient
@@ -2017,7 +2033,7 @@ window.pageInits.home = function () {
         if (matchingCards.length === 0) {
             dropdownEl.innerHTML = `
                 <div class="p-3 text-center text-xs text-slate-500 dark:text-slate-400">
-                    <p class="font-bold text-slate-800 dark:text-slate-100 mb-1">No items found for "${query}"</p>
+                    <p class="font-bold text-slate-800 dark:text-slate-100 mb-1">No items found for "${window.escapeClientHtml(query)}"</p>
                     <p class="text-[11px]">Try searching "magiee", "chips", "cold drink", "biscuit"...</p>
                 </div>
             `;
@@ -2026,12 +2042,12 @@ window.pageInits.home = function () {
 
         const topMatches = matchingCards.slice(0, 6);
         const itemsHtml = topMatches.map(card => {
-            const pid = card.dataset.productId;
-            const title = card.querySelector('h3')?.textContent?.trim() || 'Product';
-            const price = card.dataset.price || '0';
-            const img = card.querySelector('img')?.src || '/logo.png';
+            const pid = window.escapeClientHtml(card.dataset.productId || '');
+            const title = window.escapeClientHtml(card.querySelector('h3')?.textContent?.trim() || 'Product');
+            const price = window.escapeClientHtml(card.dataset.price || '0');
+            const img = window.safeClientImageUrl(card.querySelector('img')?.src, '/logo.png');
             const isOut = card.dataset.outOfStock === 'true';
-            const packSize = card.querySelector('.clay-pill')?.textContent?.trim() || '1 unit';
+            const packSize = window.escapeClientHtml(card.querySelector('.clay-pill')?.textContent?.trim() || '1 unit');
 
             return `
                 <div class="flex items-center justify-between gap-2.5 p-2 rounded-xl hover:bg-emerald-500/10 dark:hover:bg-emerald-500/20 transition-colors cursor-pointer search-dropdown-item" data-id="${pid}">

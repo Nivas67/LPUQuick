@@ -23,3 +23,6 @@ client/uploads/
 .wrangler/
 dist-cf/
 server/config/vapid.json
+server/data/*.db*
+server/data/*.json
+server/db/backups/
