@@ -14884,63 +14884,36 @@ function openStaffModalWithCookRole() {
 }
 window.openStaffModalWithCookRole = openStaffModalWithCookRole;
 
-async function loadFoodDeptAdmin() {
-    try {
-        const targetHostel = (typeof getActiveLockHostel === 'function' ? getActiveLockHostel() : null) || 'BH-13';
-        const headers = getAuthHeaders();
+let _foodCooksFetchInFlight = null;
+let _foodCooksLastFetchedAt = 0;
 
-        const fetchSafe = async (url) => {
-            try {
-                const res = await fetch(url, { headers });
-                if (res.ok) return await res.json();
-            } catch (e) {
-                console.warn('[Admin Food Safe Fetch]: ' + url, e.message);
-            }
-            return null;
-        };
-
-        const [configData, cooksData, ordersData, metricsData, productsData] = await Promise.all([
-            fetchSafe('/api/food/config'),
-            fetchSafe('/api/food/cooks'),
-            fetchSafe('/api/food/orders'),
-            fetchSafe('/api/food/metrics'),
-            fetchSafe('/api/food/products?hostel_id=' + encodeURIComponent(targetHostel))
-        ]);
-
-        if (configData && configData.success && configData.config) {
-            foodConfigCache = configData.config;
-            renderFoodConfig(configData.config);
-        }
-
-        if (cooksData && cooksData.success && Array.isArray(cooksData.cooks)) {
-            foodCooksCache = cooksData.cooks;
-            renderFoodCooks(cooksData.cooks);
-            populateSpecificCookDropdown(cooksData.cooks);
-        }
-
-        if (ordersData && ordersData.success && Array.isArray(ordersData.orders)) {
-            foodOrdersCache = ordersData.orders;
-            renderFoodOrdersAdmin(ordersData.orders);
-        }
-
-        if (metricsData && metricsData.success && metricsData.metrics) {
-            renderFoodDeptMetrics(metricsData.metrics);
-        }
-
-        if (productsData && productsData.success && Array.isArray(productsData.products) && productsData.products.length > 0) {
-            foodProductsCache = productsData.products;
-            renderFoodDeptProducts(foodProductsCache);
-        } else if (typeof fetchFoodDeptProducts === 'function') {
-            await fetchFoodDeptProducts();
-        }
-    } catch (err) {
-        console.error('[Admin Food Dept Load Error]:', err);
-        if (typeof fetchFoodDeptProducts === 'function') {
-            fetchFoodDeptProducts();
-        }
+async function ensureFoodCooksLoaded(force = false) {
+    if (!force && Array.isArray(foodCooksCache) && foodCooksCache.length > 0 && (Date.now() - _foodCooksLastFetchedAt < 15000)) {
+        return foodCooksCache;
     }
+    if (_foodCooksFetchInFlight) {
+        return _foodCooksFetchInFlight;
+    }
+    _foodCooksFetchInFlight = (async () => {
+        const res = await fetchWithTimeout(`/api/food/cooks?_t=${Date.now()}`, {
+            headers: getAuthHeaders()
+        }, 12000);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success || !Array.isArray(data.cooks)) {
+            throw new Error(data.error || `Failed to load cooks (${res.status})`);
+        }
+        foodCooksCache = data.cooks;
+        _foodCooksLastFetchedAt = Date.now();
+        if (typeof populateSpecificCookDropdown === 'function') {
+            populateSpecificCookDropdown(foodCooksCache);
+        }
+        return foodCooksCache;
+    })().finally(() => {
+        _foodCooksFetchInFlight = null;
+    });
+    return _foodCooksFetchInFlight;
 }
-window.loadFoodDeptAdmin = loadFoodDeptAdmin;
+window.ensureFoodCooksLoaded = ensureFoodCooksLoaded;
 
 function renderFoodDeptMetrics(m) {
     const onDutyCooks = foodCooksCache.filter(c => c.duty_status === 'ON_DUTY' || c.is_on_duty !== false).length;
@@ -15004,116 +14977,6 @@ function populateSpecificCookDropdown(cooks) {
     if (currentVal) select.value = currentVal;
 }
 
-window.saveFoodConfig = async function (e) {
-    if (e) e.preventDefault();
-    const method = document.getElementById('food-config-method')?.value || 'least_loaded';
-    const specificCookId = document.getElementById('food-config-specific-cook')?.value || null;
-    const prepTime = Number(document.getElementById('food-config-prep-time')?.value) || 15;
-    const btn = document.getElementById('btn-save-food-config');
-
-    if (method === 'specific_cook' && !specificCookId) {
-        showToast('Please select a specific designated cook.', 'warning');
-        return;
-    }
-
-    try {
-        if (btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="material-symbols-outlined text-sm animate-spin">sync</span> Saving...';
-        }
-
-        const res = await fetch('/api/food/config', {
-            method: 'POST',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({
-                assignment_method: method,
-                specific_cook_id: specificCookId,
-                prep_time_minutes: prepTime
-            })
-        });
-
-        const data = await res.json();
-        if (res.ok && data.success) {
-            foodConfigCache = data.config;
-            showToast('Food assignment rules saved successfully!', 'success');
-        } else {
-            throw new Error(data.error || 'Failed to save configuration');
-        }
-    } catch (err) {
-        showToast(err.message, 'error');
-    } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = '<span class="material-symbols-outlined text-sm">save</span> <span>Save Rules</span>';
-        }
-    }
-};
-
-function renderFoodCooks(cooks) {
-    const tbody = document.getElementById('food-cooks-tbody');
-    if (!tbody) return;
-
-    if (cooks.length === 0) {
-        tbody.innerHTML = `
-            <tr>
-                <td colspan="6" class="p-8 text-center text-[#5c5f60]">
-                    No kitchen staff found. Click "Add New Cook" above to designate employees to the Food Department.
-                </td>
-            </tr>
-        `;
-        return;
-    }
-
-    tbody.innerHTML = cooks.map(cook => {
-        const isOnDuty = cook.duty_status === 'ON_DUTY' || cook.is_on_duty !== false;
-        const canGrocery = Boolean(cook.permissions && cook.permissions.can_manage_grocery_inventory);
-
-        return `
-            <tr class="hover:bg-slate-50/70 transition-colors">
-                <td class="p-3.5">
-                    <div class="flex items-center gap-2.5">
-                        <div class="w-8 h-8 rounded-full bg-amber-100 text-amber-800 font-bold flex items-center justify-center text-xs">
-                            👨‍🍳
-                        </div>
-                        <div>
-                            <p class="font-bold text-[#181c1f]">${escapeHtml(cook.name)}</p>
-                            <p class="text-[11px] text-[#5c5f60]">${escapeHtml(cook.phone || cook.email)}</p>
-                        </div>
-                    </div>
-                </td>
-                <td class="p-3.5 font-medium text-[#181c1f]">
-                    ${cook.assigned_hostel_id ? `🏢 ${cook.assigned_hostel_id}` : '<span class="text-gray-400">All Hostels</span>'}
-                </td>
-                <td class="p-3.5">
-                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${isOnDuty ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-gray-100 text-gray-600 border border-gray-300'}">
-                        <span class="w-2 h-2 rounded-full ${isOnDuty ? 'bg-emerald-500' : 'bg-gray-400'}"></span>
-                        ${isOnDuty ? 'ON DUTY' : 'OFF DUTY'}
-                    </span>
-                </td>
-                <td class="p-3.5 font-bold text-sm text-[#181c1f]">
-                    ${cook.active_orders_count || 0} active
-                </td>
-                <td class="p-3.5">
-                    <button type="button" onclick="toggleCookGroceryPermission('${cook.id}', ${canGrocery})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${canGrocery ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100' : 'bg-slate-50 text-slate-600 border-slate-300 hover:bg-slate-100'}" title="Click to toggle grocery inventory management">
-                        <span class="material-symbols-outlined text-xs">${canGrocery ? 'check_circle' : 'remove_circle_outline'}</span>
-                        <span>${canGrocery ? 'Authorized' : 'Restricted'}</span>
-                    </button>
-                </td>
-                <td class="p-3.5 text-right">
-                    <div class="inline-flex items-center gap-2">
-                        <button type="button" onclick="toggleCookDutyStatus('${cook.id}', ${isOnDuty})" class="px-2.5 py-1 border border-[#DADCE0] hover:bg-gray-100 rounded-lg text-xs font-semibold text-[#5c5f60] transition-colors cursor-pointer">
-                            ${isOnDuty ? 'Set Off Duty' : 'Set On Duty'}
-                        </button>
-                        <button type="button" onclick="openStaffModal('${cook.id}')" class="p-1 text-[#1a73e8] hover:bg-blue-50 rounded-lg transition-colors cursor-pointer" title="Edit Staff Profile">
-                            <span class="material-symbols-outlined text-base">edit</span>
-                        </button>
-                    </div>
-                </td>
-            </tr>
-        `;
-    }).join('');
-}
-
 window.toggleCookDutyStatus = async function (cookId, currentDuty) {
     try {
         const nextDuty = !currentDuty;
@@ -15161,189 +15024,10 @@ window.toggleCookGroceryPermission = async function (cookId, currentPerm) {
     }
 };
 
-function renderFoodOrdersAdmin(orders) {
-    const tbody = document.getElementById('food-orders-admin-tbody');
-    if (!tbody) return;
-
-    const totalOrders = orders.length;
-    const placedOrders = orders.filter(o => ['order placed', 'placed', 'pending'].includes((o.status || '').toLowerCase())).length;
-    const preparingOrders = orders.filter(o => ['preparing', 'cooking', 'in progress'].includes((o.status || '').toLowerCase())).length;
-    const readyOrders = orders.filter(o => ['ready', 'ready in kitchen', 'cooked'].includes((o.status || '').toLowerCase())).length;
-    const completedOrders = orders.filter(o => ['completed', 'delivered', 'done'].includes((o.status || '').toLowerCase())).length;
-
-    const cAll = document.getElementById('count-food-all'); if (cAll) cAll.textContent = totalOrders;
-    const cPlaced = document.getElementById('count-food-placed'); if (cPlaced) cPlaced.textContent = placedOrders;
-    const cPrep = document.getElementById('count-food-preparing'); if (cPrep) cPrep.textContent = preparingOrders;
-    const cReady = document.getElementById('count-food-ready'); if (cReady) cReady.textContent = readyOrders;
-    const cComp = document.getElementById('count-food-completed'); if (cComp) cComp.textContent = completedOrders;
-    const badgeQueue = document.getElementById('food-orders-count-badge'); if (badgeQueue) badgeQueue.textContent = `${totalOrders} Total`;
-
-    let filtered = orders;
-    if (foodOrdersFilterActive === 'placed') {
-        filtered = orders.filter(o => ['order placed', 'placed', 'pending'].includes((o.status || '').toLowerCase()));
-    } else if (foodOrdersFilterActive === 'preparing') {
-        filtered = orders.filter(o => ['preparing', 'cooking', 'in progress'].includes((o.status || '').toLowerCase()));
-    } else if (foodOrdersFilterActive === 'ready') {
-        filtered = orders.filter(o => ['ready', 'ready in kitchen', 'cooked'].includes((o.status || '').toLowerCase()));
-    } else if (foodOrdersFilterActive === 'completed') {
-        filtered = orders.filter(o => ['completed', 'delivered', 'done'].includes((o.status || '').toLowerCase()));
-    }
-
-    if (filtered.length === 0) {
-        tbody.innerHTML = `
-            <tr>
-                <td colspan="7" class="p-8 text-center text-[#5c5f60]">
-                    <div class="max-w-xs mx-auto space-y-1">
-                        <span class="material-symbols-outlined text-3xl text-gray-300">receipt_long</span>
-                        <p class="font-bold text-[#181c1f]">No food orders in this filter</p>
-                        <p class="text-xs text-gray-500">Incoming Quick's Instant Food orders will appear here automatically.</p>
-                    </div>
-                </td>
-            </tr>
-        `;
-        return;
-    }
-
-    tbody.innerHTML = filtered.map(order => {
-        const shortId = order.order_id.replace(/^order_/, '').slice(0, 8);
-        const s = (order.status || 'Order Placed').toLowerCase();
-
-        let statusPill = '';
-        let quickActionBtn = '';
-
-        if (s === 'completed' || s === 'delivered') {
-            statusPill = '<span class="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">✓ Completed</span>';
-            quickActionBtn = '<span class="text-xs text-emerald-700 font-bold flex items-center justify-end gap-1"><span class="material-symbols-outlined text-sm">check_circle</span> Delivered</span>';
-        } else if (s === 'ready' || s === 'ready in kitchen') {
-            statusPill = '<span class="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300">🍲 Ready in Kitchen</span>';
-            quickActionBtn = `<button type="button" onclick="updateFoodOrderStatus('${order.order_id}', 'Completed')" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs active:scale-95 transition-all cursor-pointer flex items-center gap-1 ml-auto"><span>✓ Mark Completed</span></button>`;
-        } else if (s === 'preparing' || s === 'cooking') {
-            statusPill = '<span class="px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">🍳 Cooking / Preparing</span>';
-            quickActionBtn = `<button type="button" onclick="updateFoodOrderStatus('${order.order_id}', 'Ready')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs active:scale-95 transition-all cursor-pointer flex items-center gap-1 ml-auto"><span>🍲 Mark Ready</span></button>`;
-        } else {
-            statusPill = '<span class="px-2.5 py-1 rounded-full text-[10px] font-black bg-orange-100 text-orange-900 border border-orange-300 animate-pulse">⚡ Order Placed</span>';
-            quickActionBtn = `<button type="button" onclick="updateFoodOrderStatus('${order.order_id}', 'Preparing')" class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold text-xs shadow-xs active:scale-95 transition-all cursor-pointer flex items-center gap-1 ml-auto"><span>🍳 Start Cooking</span></button>`;
-        }
-
-        const itemsHtml = (order.food_items || []).map(i => `
-            <div class="inline-flex items-center gap-1 bg-amber-50 text-amber-950 border border-amber-200 px-2 py-0.5 rounded text-[11px] font-bold mr-1 mb-1">
-                <span>${escapeHtml(i.name)}</span>
-                <span class="text-amber-800">×${i.quantity}</span>
-                ${i.price ? `<span class="text-amber-600 font-semibold">(₹${i.price})</span>` : ''}
-            </div>
-        `).join('');
-
-        return `
-            <tr class="hover:bg-amber-50/40 transition-colors">
-                <td class="p-3.5">
-                    <p class="font-mono font-bold text-xs text-[#181c1f]">#${shortId.toUpperCase()}</p>
-                    <p class="text-[10px] text-[#5c5f60]">${escapeHtml(order.order_time_formatted || '')}</p>
-                    <span class="inline-block mt-0.5 text-[9px] font-black px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300">11m Food Delivery</span>
-                </td>
-                <td class="p-3.5">
-                    <p class="font-bold text-xs text-[#181c1f]">${escapeHtml(order.customer_name)}</p>
-                    <p class="text-[11px] font-semibold text-amber-900">${escapeHtml(order.delivery_address || order.hostel_id || 'Hostel')}</p>
-                    ${order.customer_phone ? `<p class="text-[10px] text-[#5c5f60]">📞 ${escapeHtml(order.customer_phone)}</p>` : ''}
-                </td>
-                <td class="p-3.5 max-w-xs">
-                    <div class="flex flex-wrap">${itemsHtml || '<span class="text-gray-400">Food Item</span>'}</div>
-                    ${order.special_instructions && order.special_instructions !== 'None' ? `<p class="text-[10px] text-amber-800 italic mt-0.5">Note: ${escapeHtml(order.special_instructions)}</p>` : ''}
-                </td>
-                <td class="p-3.5">
-                    <p class="font-bold text-xs text-[#181c1f]">₹${Number(order.total_amount || order.total || 0).toFixed(2)}</p>
-                    <span class="inline-block text-[9px] font-bold px-1.5 py-0.2 rounded bg-gray-100 text-gray-700 uppercase">${escapeHtml(order.payment_method || 'COD')}</span>
-                </td>
-                <td class="p-3.5 font-medium text-[#181c1f]">
-                    <div class="flex items-center gap-1.5">
-                        <span class="text-sm">👨‍🍳</span>
-                        <div>
-                            <p class="font-bold text-xs text-[#181c1f]">${escapeHtml(order.cook_name || 'Chef Assigned')}</p>
-                            <button type="button" onclick="openReassignFoodModal('${order.order_id}')" class="text-[10px] text-amber-700 hover:underline font-semibold flex items-center gap-0.5 cursor-pointer">
-                                <span>Reassign</span> <span class="material-symbols-outlined text-[11px]">swap_horiz</span>
-                            </button>
-                        </div>
-                    </div>
-                </td>
-                <td class="p-3.5">${statusPill}</td>
-                <td class="p-3.5 text-right">
-                    <div class="flex items-center justify-end gap-1.5">
-                        ${quickActionBtn}
-                    </div>
-                </td>
-            </tr>
-        `;
-    }).join('');
-}
-
-window.openReassignFoodModal = function (orderId) {
-    const modal = document.getElementById('modal-reassign-food-order');
-    const orderIdInput = document.getElementById('reassign-order-id');
-    const orderLabel = document.getElementById('reassign-order-label');
-    const cookSelect = document.getElementById('reassign-cook-select');
-
-    if (!modal || !orderIdInput || !orderLabel || !cookSelect) return;
-
-    orderIdInput.value = orderId;
-    orderLabel.textContent = '#' + orderId.replace(/^order_/, '').slice(0, 8);
-
-    cookSelect.innerHTML = '<option value="">Select an active cook...</option>';
-    foodCooksCache.forEach(c => {
-        const opt = document.createElement('option');
-        opt.value = c.id;
-        opt.textContent = `👨‍🍳 ${c.name} (${c.duty_status === 'ON_DUTY' ? 'On Duty' : 'Off Duty'}) - ${c.active_orders_count || 0} active`;
-        cookSelect.appendChild(opt);
-    });
-
-    modal.classList.remove('hidden');
-};
-
 window.closeReassignFoodModal = function () {
     const modal = document.getElementById('modal-reassign-food-order');
     if (modal) modal.classList.add('hidden');
 };
-
-window.submitReassignFoodOrder = async function (e) {
-    if (e) e.preventDefault();
-    const orderId = document.getElementById('reassign-order-id')?.value;
-    const cookId = document.getElementById('reassign-cook-select')?.value;
-    const reason = document.getElementById('reassign-reason-input')?.value || 'Reassigned by Admin';
-    const btn = document.getElementById('btn-submit-reassign');
-
-    if (!orderId || !cookId) {
-        showToast('Please select a target cook.', 'warning');
-        return;
-    }
-
-    try {
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = 'Reassigning...';
-        }
-
-        const res = await fetch(`/api/food/orders/${orderId}/reassign`, {
-            method: 'POST',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({ cook_id: cookId, reason: reason })
-        });
-
-        const data = await res.json();
-        if (res.ok && data.success) {
-            closeReassignFoodModal();
-            showToast('Order successfully reassigned to new cook!', 'success');
-            loadFoodDeptAdmin();
-        } else {
-            throw new Error(data.error || 'Failed to reassign order');
-        }
-    } catch (err) {
-        showToast(err.message, 'error');
-    } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.textContent = 'Reassign Now';
-        }
-    }
-};
-
 
 function openProductModalForFood() {
     openProductModal();
@@ -16384,91 +16068,6 @@ function closeFoodOrderDetailModal() {
 }
 window.closeFoodOrderDetailModal = closeFoodOrderDetailModal;
 
-// Override renderFoodOrdersAdmin to show all 10 required items with receipt links
-function renderFoodOrdersAdmin(orders) {
-    const tbody = document.getElementById('food-orders-admin-tbody');
-    if (!tbody) return;
-
-    currentFoodOrdersCache = orders || [];
-
-    if (!orders || orders.length === 0) {
-        tbody.innerHTML = `
-            <tr>
-                <td colspan="8" class="p-8 text-center text-[#5c5f60]">
-                    <span class="text-2xl block mb-1">🍳</span>
-                    <p class="font-bold text-xs text-[#181c1f]">No food orders in the queue</p>
-                    <p class="text-[11px] text-[#5c5f60]">Orders for Quick's Instant Food will automatically appear here with real-time assignment.</p>
-                </td>
-            </tr>
-        `;
-        return;
-    }
-
-    tbody.innerHTML = orders.map(order => {
-        const shortId = (order.order_id || '').replace(/^order_/, '').slice(0, 8);
-        const items = Array.isArray(order.food_items) ? order.food_items : [];
-        const itemsDetail = items.map(i => `${i.name || "Quick's Instant Food"} (×${i.quantity || 1} @ ₹${i.price || 0})`).join(', ') || "Quick's Instant Food";
-        const hasInstructions = order.special_instructions && order.special_instructions !== 'None';
-        const formattedDate = order.order_time_formatted || (order.created_at ? new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--');
-
-        let statusClass = 'bg-amber-100 text-amber-800 border-amber-300';
-        const st = (order.status || '').toLowerCase();
-        if (st.includes('prep') || st.includes('cook')) statusClass = 'bg-orange-100 text-orange-800 border-orange-300 animate-pulse';
-        else if (st.includes('ready')) statusClass = 'bg-emerald-100 text-emerald-800 border-emerald-300';
-        else if (st.includes('complete') || st.includes('deliver')) statusClass = 'bg-blue-100 text-blue-800 border-blue-300';
-        else if (st.includes('reject') || st.includes('cancel')) statusClass = 'bg-rose-100 text-rose-800 border-rose-300';
-
-        return `
-            <tr class="hover:bg-slate-50/80 transition-colors">
-                <td class="p-3 font-mono font-bold text-[#181c1f]">
-                    <button type="button" onclick="openFoodOrderDetailModal('${order.order_id}')" class="text-blue-600 hover:underline flex items-center gap-1 font-mono cursor-pointer" title="Click to view full receipt details">
-                        #${shortId}
-                        <span class="material-symbols-outlined text-[13px]">receipt_long</span>
-                    </button>
-                    <span class="text-[10px] text-gray-500 block">${formattedDate}</span>
-                </td>
-                <td class="p-3">
-                    <p class="font-bold text-[#181c1f] text-xs">${escapeHtml(order.customer_name || 'Student')}</p>
-                    <p class="text-[11px] text-[#5c5f60] font-mono">${escapeHtml(order.customer_phone || '')}</p>
-                </td>
-                <td class="p-3 text-xs">
-                    <span class="inline-flex items-center gap-1 font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-200">
-                        🏢 ${escapeHtml(order.delivery_address || 'Hostel')}
-                    </span>
-                    ${order.room_number ? `<span class="text-[10px] text-gray-500 block mt-0.5">Room ${escapeHtml(order.room_number)}</span>` : ''}
-                </td>
-                <td class="p-3 text-xs max-w-xs">
-                    <p class="font-bold text-[#181c1f] truncate" title="${escapeHtml(itemsDetail)}">🍲 ${escapeHtml(itemsDetail)}</p>
-                    ${hasInstructions ? `<p class="text-[10px] text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 mt-1 truncate" title="Special Instructions: ${escapeHtml(order.special_instructions)}">📝 ${escapeHtml(order.special_instructions)}</p>` : ''}
-                </td>
-                <td class="p-3 font-mono text-xs">
-                    <span class="font-black text-[#181c1f]">₹${order.total_amount || order.total || 0}</span>
-                    <span class="text-[9px] block text-gray-500">${escapeHtml(order.payment_method || 'COD')}</span>
-                </td>
-                <td class="p-3 font-semibold text-xs text-amber-900">
-                    👨‍🍳 ${escapeHtml(order.cook_name || 'Unassigned')}
-                </td>
-                <td class="p-3">
-                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black border ${statusClass}">
-                        ${escapeHtml(order.status || 'Order Placed')}
-                    </span>
-                </td>
-                <td class="p-3 text-right">
-                    <div class="flex items-center gap-1 justify-end">
-                        <button type="button" onclick="openFoodOrderDetailModal('${order.order_id}')" class="px-2.5 py-1 rounded-lg border border-gray-300 hover:bg-gray-100 text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1" title="View complete details">
-                            <span>Details</span>
-                        </button>
-                        <button type="button" onclick="openReassignFoodModal('${order.order_id}')" class="p-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 cursor-pointer" title="Reassign Cook">
-                            <span class="material-symbols-outlined text-sm">swap_horiz</span>
-                        </button>
-                    </div>
-                </td>
-            </tr>
-        `;
-    }).join('');
-}
-window.renderFoodOrdersAdmin = renderFoodOrdersAdmin;
-
 
 // ============================================================
 // FOOD DEPARTMENT & QUICK'S INSTANT FOOD ORDER DIFFERENTIATION
@@ -17169,6 +16768,9 @@ async function loadDashboardFoodQueue() {
 
         const all = (ordData.orders || []).filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id));
         foodOrdersCache = all;
+        if ((!Array.isArray(foodCooksCache) || foodCooksCache.length === 0) && typeof ensureFoodCooksLoaded === 'function') {
+            ensureFoodCooksLoaded().catch(() => { });
+        }
         // Exclude Cancelled & Picked Up / Delivered from active kitchen queue display
         const activeOrders = all.filter(o => {
             const st = normalizeKitchenStatusClient(o.food_status || o.status);
@@ -17461,20 +17063,26 @@ async function loadFoodDeptAdmin() {
         const reqStartedAt = Date.now();
         const cacheBust = `_t=${reqStartedAt}`;
 
-        const [cfgRes, cooksRes, ordersRes, revRes] = await Promise.all([
-            fetch(`/api/food/config?${cacheBust}`, { headers }),
-            fetch(`/api/food/cooks?${cacheBust}`, { headers }),
-            fetch(`/api/food/orders?${cacheBust}`, { headers }),
-            fetch(`/api/food/revenue?range=${encodeURIComponent(range)}&hostel_id=${encodeURIComponent(revHostel)}&${cacheBust}`, { headers })
-        ]);
+        const fetchJsonSafe = async (url, timeoutMs = 15000) => {
+            try {
+                const res = await fetchWithTimeout(url, { headers }, timeoutMs);
+                return res.ok ? await res.json().catch(() => ({})) : {};
+            } catch (e) {
+                return {};
+            }
+        };
 
-        const cfgData = cfgRes.ok ? await cfgRes.json() : {};
-        const cooksData = cooksRes.ok ? await cooksRes.json() : {};
-        const ordersData = ordersRes.ok ? await ordersRes.json() : {};
-        const revData = revRes.ok ? await revRes.json() : {};
+        const [cfgData, cooksData, ordersData, revData] = await Promise.all([
+            fetchJsonSafe(`/api/food/config?${cacheBust}`, 12000),
+            fetchJsonSafe(`/api/food/cooks?${cacheBust}`, 12000),
+            fetchJsonSafe(`/api/food/orders?${cacheBust}`, 15000),
+            fetchJsonSafe(`/api/food/revenue?range=${encodeURIComponent(range)}&hostel_id=${encodeURIComponent(revHostel)}&${cacheBust}`, 15000),
+            (typeof fetchFoodDeptProducts === 'function' ? fetchFoodDeptProducts().catch(() => { }) : Promise.resolve())
+        ]);
 
         if (cfgData.success && cfgData.config) {
             const c = cfgData.config;
+            foodConfigCache = c;
             const mEl = document.getElementById('food-config-method');
             const pEl = document.getElementById('food-config-prep-time');
             const bEl = document.getElementById('food-config-busy-threshold');
@@ -17488,6 +17096,7 @@ async function loadFoodDeptAdmin() {
 
         if (cooksData.success && Array.isArray(cooksData.cooks)) {
             foodCooksCache = cooksData.cooks;
+            _foodCooksLastFetchedAt = Date.now();
             renderFoodCooks(foodCooksCache);
             if (typeof populateSpecificCookDropdown === 'function') populateSpecificCookDropdown(foodCooksCache);
             const cookFilter = document.getElementById('food-orders-filter-cook');
@@ -17529,8 +17138,6 @@ async function loadFoodDeptAdmin() {
             setEl('stat-food-today-revenue', `₹${Math.round(k.today_kitchen_revenue || 0).toLocaleString('en-IN')}`);
             renderFoodRevenueDashboard(revData);
         }
-
-        await fetchFoodDeptProducts();
     } catch (e) {
         console.warn('[Load Food Dept Admin Error]:', e);
     }
@@ -17558,30 +17165,88 @@ window.saveFoodConfig = async function (e) {
     }
 };
 
-function openReassignFoodModal(orderId, currentCookId) {
-    const order = (foodOrdersCache || []).find(o => (o.order_id || o.id) === orderId);
+function populateReassignCookSelect(sel, orderHostel, currentCookId) {
+    if (!sel) return;
+    const eligibleCooks = (foodCooksCache || []).filter(c => {
+        if (!orderHostel) return true;
+        const rawList = [
+            ...(Array.isArray(c.assigned_hostels) ? c.assigned_hostels : []),
+            ...(c.assigned_hostel_id ? [c.assigned_hostel_id] : [])
+        ];
+        const ch = rawList.map(x => String(x).toUpperCase().replace(/[^A-Z0-9]/g, ''));
+        return ch.includes(orderHostel);
+    });
+
+    if (eligibleCooks.length === 0) {
+        const msg = orderHostel
+            ? `No cooks assigned to ${escapeHtml(orderHostel)} — check Cook Roster`
+            : 'No cooks found in Cook Roster';
+        sel.innerHTML = `<option value="">${msg}</option>`;
+        return;
+    }
+
+    sel.innerHTML = '<option value="">Select an eligible cook...</option>' + eligibleCooks.map(c => {
+        const avail = c.availability || 'Available';
+        const isOffline = avail === 'Offline';
+        const disabledAttr = isOffline ? 'disabled' : '';
+        const selectedAttr = c.id === currentCookId ? 'selected' : '';
+        const statusTag = isOffline ? 'Offline — Set Available first' : `${avail} · ${c.active_orders || 0} active`;
+        return `<option value="${escapeHtml(c.id)}" ${disabledAttr} ${selectedAttr}>👨‍🍳 ${escapeHtml(c.name)} (${escapeHtml(statusTag)})</option>`;
+    }).join('');
+}
+
+async function openReassignFoodModal(orderId, currentCookId) {
+    const normTarget = typeof normalizeSyncOrderId === 'function' ? normalizeSyncOrderId(orderId) : String(orderId || '').replace(/^order_/i, '');
+    const order = (foodOrdersCache || []).find(o => (o.order_id || o.id) === orderId || (normTarget && normalizeSyncOrderId(o.order_id || o.id) === normTarget)) ||
+        (ordersCache || []).find(o => o.id === orderId || (normTarget && normalizeSyncOrderId(o.id) === normTarget));
     const idInput = document.getElementById('reassign-order-id');
     const lbl = document.getElementById('reassign-order-label');
     const sel = document.getElementById('reassign-cook-select');
+    const reasonInput = document.getElementById('reassign-reason-input');
+    const submitBtn = document.getElementById('btn-submit-reassign');
     const modal = document.getElementById('modal-reassign-food-order');
     if (!modal || !sel) return;
 
     if (idInput) idInput.value = orderId;
-    if (lbl) lbl.textContent = `#${String(orderId).replace(/^order_/, '')} • ${order?.hostel_id || ''} (${order?.customer_name || 'Student'})`;
+    if (lbl) lbl.textContent = `#${String(orderId).replace(/^order_/, '')}${order?.hostel_id ? ' • ' + order.hostel_id : ''}${order?.customer_name ? ' (' + order.customer_name + ')' : ''}`;
+    if (reasonInput) reasonInput.value = '';
+    if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Assign Now';
+    }
 
     const orderHostel = order?.hostel_id ? String(order.hostel_id).toUpperCase().replace(/[^A-Z0-9]/g, '') : null;
-    const eligibleCooks = (foodCooksCache || []).filter(c => {
-        if (!orderHostel) return true;
-        const ch = (c.assigned_hostels || []).map(x => String(x).toUpperCase().replace(/[^A-Z0-9]/g, ''));
-        return ch.includes(orderHostel);
-    });
-
-    sel.innerHTML = '<option value="">Select an eligible cook...</option>' + eligibleCooks.map(c => {
-        const disabledAttr = c.availability === 'Offline' ? 'disabled' : '';
-        const selectedAttr = c.id === currentCookId ? 'selected' : '';
-        return `<option value="${c.id}" ${disabledAttr} ${selectedAttr}>👨‍🍳 ${escapeHtml(c.name)} (${escapeHtml(c.availability || 'Available')} · ${c.active_orders || 0} active)</option>`;
-    }).join('');
     modal.classList.remove('hidden');
+
+    if (!Array.isArray(foodCooksCache) || foodCooksCache.length === 0) {
+        sel.disabled = true;
+        sel.innerHTML = '<option value="">Loading eligible cooks...</option>';
+        try {
+            await ensureFoodCooksLoaded(true);
+            if (idInput && idInput.value !== orderId) return;
+            populateReassignCookSelect(sel, orderHostel, currentCookId);
+        } catch (err) {
+            if (idInput && idInput.value !== orderId) return;
+            sel.innerHTML = '<option value="">Failed to load cooks — close and retry</option>';
+            showToast(err.message || 'Could not load cooks list.', 'error');
+        } finally {
+            sel.disabled = false;
+        }
+        return;
+    }
+
+    sel.disabled = false;
+    populateReassignCookSelect(sel, orderHostel, currentCookId);
+
+    // Refresh stale cache silently in background so availability counts stay current
+    if (Date.now() - _foodCooksLastFetchedAt >= 15000) {
+        ensureFoodCooksLoaded(true).then(() => {
+            if (!modal.classList.contains('hidden') && (!idInput || idInput.value === orderId)) {
+                const prevSelected = sel.value || currentCookId;
+                populateReassignCookSelect(sel, orderHostel, prevSelected);
+            }
+        }).catch(() => { });
+    }
 }
 window.openReassignFoodModal = openReassignFoodModal;
 
@@ -17590,23 +17255,56 @@ window.submitReassignFoodOrder = async function (e) {
     const orderId = document.getElementById('reassign-order-id')?.value;
     const cookId = document.getElementById('reassign-cook-select')?.value;
     const reason = document.getElementById('reassign-reason-input')?.value || '';
+    const btn = document.getElementById('btn-submit-reassign');
     if (!orderId || !cookId) {
         showToast('Please select an authorized cook.', 'error');
         return;
     }
+    if (btn && btn.disabled) return;
+
+    const origBtnText = btn ? btn.textContent : 'Assign Now';
+    let mutationActive = true;
+    activeOrderMutationsCount++;
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Assigning...';
+    }
     try {
-        const res = await fetch(`/api/food/orders/${encodeURIComponent(orderId)}/reassign`, {
+        const res = await fetchWithTimeout(`/api/food/orders/${encodeURIComponent(orderId)}/reassign`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
             body: JSON.stringify({ cook_id: cookId, reason })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) throw new Error(data.error || 'Assignment failed');
+        }, 15000);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || `Assignment failed (${res.status})`);
+        if (typeof syncLocalFoodOrderUpdate === 'function') {
+            syncLocalFoodOrderUpdate(orderId, data.order, data.order?.food_status || 'Pending Cook Acceptance');
+        } else {
+            latestOrdersMutationAt = Date.now();
+        }
         document.getElementById('modal-reassign-food-order')?.classList.add('hidden');
         showToast(data.message || 'Cook assigned!', 'success');
-        await Promise.all([loadFoodDeptAdmin(), loadDashboardFoodQueue()]);
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
+        await Promise.all([
+            typeof loadFoodDeptAdmin === 'function' ? loadFoodDeptAdmin() : Promise.resolve(),
+            typeof loadDashboardFoodQueue === 'function' ? loadDashboardFoodQueue() : Promise.resolve()
+        ]);
+        if (typeof filterOrders === 'function') filterOrders();
+        if (activeView === 'dashboard' && typeof renderRecentOrdersTable === 'function') renderRecentOrdersTable(ordersCache);
     } catch (err) {
-        showToast(err.message, 'error');
+        showToast(err.message || 'Assignment failed', 'error');
+    } finally {
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = origBtnText || 'Assign Now';
+        }
     }
 };
 

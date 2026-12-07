@@ -5191,7 +5191,7 @@ const supabaseDb = {
 
                 const { data: admins, error } = await supabase
                     .from('users')
-                    .select('id, name, email, phone, role, dob, account_status, created_at')
+                    .select('id, name, email, phone, role, roles, assigned_hostels, is_owner, dob, account_status, created_at')
                     .or('role.eq.admin,role.eq.owner')
                     .order('created_at', { ascending: true });
 
@@ -5222,7 +5222,19 @@ const supabaseDb = {
                         } catch (e) { }
                     }
 
-                    const isOwner = a.role === 'owner' || (Array.isArray(roles) && roles.includes('owner'));
+                    if (Array.isArray(a.roles) && a.roles.length > 0) {
+                        roles = Array.from(new Set([...roles, ...a.roles].map(r => String(r || '').trim().toLowerCase()).filter(Boolean)));
+                    } else {
+                        roles = Array.from(new Set(roles.map(r => String(r || '').trim().toLowerCase()).filter(Boolean)));
+                    }
+                    if (Array.isArray(a.assigned_hostels) && a.assigned_hostels.length > 0) {
+                        for (const h of a.assigned_hostels) {
+                            const normH = String(h || '').trim().toUpperCase();
+                            if (normH && !assignedHostels.includes(normH)) assignedHostels.push(normH);
+                        }
+                    }
+
+                    const isOwner = Boolean(a.is_owner) || a.role === 'owner' || (Array.isArray(roles) && roles.includes('owner'));
 
                     if (hostels.length > 0) {
                         const managedHostels = hostels.filter(h => h.manager_user_id === a.id).map(h => h.id);

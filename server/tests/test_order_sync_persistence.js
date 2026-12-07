@@ -1089,7 +1089,132 @@ async function runTests() {
             await refreshVm.handleAdminFoodAccept('order_ui_refresh_1');
             assert.strictEqual(observedMutationsInRefresh, 0, 'activeOrderMutationsCount must return to 0 before refreshing dashboard food queue');
 
-            console.log('✓ 6. Cancellation requires SQL update, food status updates fail closed on SQL error, and food UI refreshes without self-blocking');
+            // Verify uppercase PostgreSQL roles + full admin.js Assign Cook modal lazy fetch & non-sticking submit
+            const upperParsed = foodOrderService.parseStaffRolesAndHostels({
+                id: 'cook_upper_1',
+                role: 'admin',
+                roles: ['STORE_MANAGER', 'COOK', 'FOOD_DEPARTMENT'],
+                assigned_hostels: ['GH-12']
+            });
+            assert.strictEqual(upperParsed.hasExplicitCookRole, true, 'Uppercase SQL roles must be recognized as Cook');
+            assert(upperParsed.assignedHostels.includes('GH-12'), 'SQL assigned_hostels must normalize cleanly');
+
+            const fullAdminSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'admin', 'js', 'admin.js'), 'utf8');
+            const fullElMap = new Map();
+            const fullNoop = () => {};
+            const getFullEl = (id) => {
+                if (!fullElMap.has(id)) {
+                    fullElMap.set(id, {
+                        id,
+                        addEventListener: fullNoop,
+                        removeEventListener: fullNoop,
+                        classList: {
+                            _s: new Set(['hidden']),
+                            add(c) { this._s.add(c); },
+                            remove(c) { this._s.delete(c); },
+                            toggle(c, f) { if (f === undefined) { if (this._s.has(c)) this._s.delete(c); else this._s.add(c); } else if (f) this._s.add(c); else this._s.delete(c); },
+                            contains(c) { return this._s.has(c); }
+                        },
+                        style: {},
+                        dataset: {},
+                        innerHTML: '',
+                        textContent: '',
+                        value: '',
+                        disabled: false,
+                        options: [],
+                        querySelector: () => getFullEl(`${id}_child`),
+                        querySelectorAll: () => [],
+                        appendChild: fullNoop,
+                        insertAdjacentHTML: fullNoop,
+                        remove: fullNoop,
+                        cloneNode: () => getFullEl(`${id}_clone`),
+                        closest: () => null
+                    });
+                }
+                return fullElMap.get(id);
+            };
+            let reassignCooksFetches = 0;
+            let reassignSubmitPostHit = false;
+            const fullCtx = {
+                console, Math, Date, JSON, Array, Object, String, Number, Boolean, Map, Set, RegExp, Error, Promise, URLSearchParams, URL, Intl, AbortController,
+                encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+                setTimeout: () => 1, clearTimeout: fullNoop, setInterval: () => 1, clearInterval: fullNoop, requestAnimationFrame: fullNoop,
+                addEventListener: fullNoop, removeEventListener: fullNoop,
+                fetch: async (url, opts) => {
+                    const sUrl = String(url);
+                    if (sUrl.startsWith('/api/food/cooks')) {
+                        reassignCooksFetches++;
+                        return {
+                            ok: true,
+                            status: 200,
+                            json: async () => ({
+                                success: true,
+                                cooks: [
+                                    { id: 'cook_gh_busy', name: 'Dharshana', assigned_hostels: ['GH-1', 'GH-12'], availability: 'Busy', active_orders: 1 },
+                                    { id: 'cook_gh_off', name: 'Anvitha', assigned_hostels: ['GH-12'], availability: 'Offline', active_orders: 0 },
+                                    { id: 'cook_bh_only', name: 'Siva', assigned_hostels: ['BH-13'], availability: 'Available', active_orders: 0 }
+                                ]
+                            })
+                        };
+                    }
+                    if (sUrl.includes('/api/food/orders/order_sf8b8vcl/reassign')) {
+                        reassignSubmitPostHit = true;
+                        assert.strictEqual(getFullEl('btn-submit-reassign').disabled, true, 'Submit button must show disabled loading state during POST');
+                        return {
+                            ok: true,
+                            status: 200,
+                            json: async () => ({
+                                success: true,
+                                message: 'Order assigned to Dharshana.',
+                                order: { order_id: 'order_sf8b8vcl', hostel_id: 'GH-12', cook_id: 'cook_gh_busy', cook_name: 'Dharshana', food_status: 'Pending Cook Acceptance' }
+                            })
+                        };
+                    }
+                    return { ok: true, status: 200, json: async () => ({ success: true, orders: [], cooks: [] }) };
+                },
+                WebSocket: function () { },
+                localStorage: { getItem: () => 'test_adm_tok', setItem: fullNoop, removeItem: fullNoop },
+                sessionStorage: { getItem: () => 'test_adm_tok', setItem: fullNoop, removeItem: fullNoop },
+                location: { hostname: 'www.lpuquick.in', protocol: 'https:', host: 'www.lpuquick.in', pathname: '/admin/', search: '', hash: '' },
+                navigator: { serviceWorker: { addEventListener: fullNoop } },
+                document: {
+                    hidden: false,
+                    readyState: 'loading',
+                    addEventListener: fullNoop,
+                    getElementById: (id) => getFullEl(id),
+                    querySelector: () => getFullEl('qs_dummy'),
+                    querySelectorAll: () => [],
+                    createElement: () => getFullEl('ce_dummy'),
+                    head: getFullEl('head'),
+                    body: getFullEl('body')
+                },
+                tailwind: {}, supabase: { createClient: fullNoop }, Chart: function () { }
+            };
+            fullCtx.window = fullCtx;
+            fullCtx.self = fullCtx;
+            fullCtx.globalThis = fullCtx;
+            vm.runInNewContext(fullAdminSrc, fullCtx, { filename: 'admin.js' });
+            assert(!String(fullCtx.window.openReassignFoodModal).includes('Select an active cook'), 'Obsolete duplicate openReassignFoodModal must not shadow modal handler');
+            assert(String(fullCtx.window.openReassignFoodModal).includes('populateReassignCookSelect') && String(fullCtx.window.openReassignFoodModal).includes('ensureFoodCooksLoaded'), 'Latest async openReassignFoodModal must bind to window');
+            vm.runInContext('ordersCache = [{ id: "order_sf8b8vcl", hostel_id: "GH-12", customer_name: "Aarti", food_status: "Pending Assignment" }]; foodOrdersCache = []; foodCooksCache = [];', fullCtx);
+
+            await fullCtx.window.openReassignFoodModal('order_sf8b8vcl', '');
+            assert.strictEqual(reassignCooksFetches, 1, 'Opening modal with empty foodCooksCache must fetch /api/food/cooks lazily');
+            assert.strictEqual(getFullEl('modal-reassign-food-order').classList.contains('hidden'), false, 'Modal must open cleanly');
+            const selectHtml = getFullEl('reassign-cook-select').innerHTML;
+            assert.strictEqual(getFullEl('reassign-cook-select').disabled, false, 'Cook select must not remain stuck disabled');
+            assert(selectHtml.includes('value="cook_gh_busy"') && !selectHtml.includes('value="cook_gh_busy" disabled'), 'Busy GH-12 cook must be selectable');
+            assert(selectHtml.includes('value="cook_gh_off" disabled'), 'Offline GH-12 cook must render disabled');
+            assert(!selectHtml.includes('value="cook_bh_only"'), 'Unassigned BH-13 cook must be excluded from GH-12 order');
+
+            getFullEl('reassign-cook-select').value = 'cook_gh_busy';
+            await fullCtx.window.submitReassignFoodOrder({ preventDefault: fullNoop });
+            assert.strictEqual(reassignSubmitPostHit, true, 'Submitting must POST to reassign endpoint');
+            assert.strictEqual(getFullEl('modal-reassign-food-order').classList.contains('hidden'), true, 'Modal must close after successful assignment');
+            assert.strictEqual(getFullEl('btn-submit-reassign').disabled, false, 'Assign button must re-enable after submit');
+            assert.strictEqual(getFullEl('btn-submit-reassign').textContent, 'Assign Now', 'Assign button label must reset cleanly');
+
+            console.log('✓ 6. Cancellation requires SQL update, food status updates fail closed on SQL error, and Assign Cook modal loads/submits without getting stuck');
             console.log('\n🎉 ALL ORDER SYNC & DELETE PERSISTENCE VERIFICATION TESTS PASSED!');
         } finally {
             await new Promise(resolve => server.close(resolve));

@@ -474,6 +474,9 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
 // GET /api/food/config
 router.get('/config', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
     try {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         const config = await foodOrderService.syncFoodConfigFromCloud(true);
         res.json({ success: true, config });
     } catch (err) {
@@ -513,6 +516,9 @@ router.post('/config', requireAdmin, requireRole('owner'), async (req, res) => {
 // GET /api/food/cooks
 router.get('/cooks', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
     try {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         const cooks = await buildEnrichedCooksList(req.admin);
         res.json({ success: true, cooks });
     } catch (err) {

@@ -693,11 +693,17 @@ function parseStaffRolesAndHostels(staff) {
         try { rawDob = JSON.parse(staff.dob); } catch (e) { }
     }
 
-    const roles = Array.from(new Set([
+    const rawRoles = [
         ...(Array.isArray(staff?.roles) ? staff.roles : []),
         ...(Array.isArray(rawDob?.roles) ? rawDob.roles : []),
         ...(staff?.role ? [staff.role] : [])
-    ].filter(Boolean)));
+    ];
+    const roles = Array.from(new Set(
+        rawRoles.map(r => String(r || '').trim().toLowerCase()).filter(Boolean)
+    ));
+    const rawDobRoles = Array.isArray(rawDob?.roles)
+        ? rawDob.roles.map(r => String(r || '').trim().toLowerCase()).filter(Boolean)
+        : [];
 
     const rawHostels = [
         ...(Array.isArray(staff?.assigned_hostels) ? staff.assigned_hostels : []),
@@ -713,13 +719,13 @@ function parseStaffRolesAndHostels(staff) {
 
     const isOwner = Boolean(
         staff?.is_owner ||
-        staff?.role === 'owner' ||
+        String(staff?.role || '').toLowerCase() === 'owner' ||
         roles.includes('owner') ||
         staff?.id === 'nivas_naidu_ad'
     );
 
     const hasExplicitCookRole = Boolean(
-        (Array.isArray(rawDob?.roles) && (rawDob.roles.includes('cook') || rawDob.roles.includes('food_department') || rawDob.roles.includes('food'))) ||
+        (rawDobRoles.includes('cook') || rawDobRoles.includes('food_department') || rawDobRoles.includes('food')) ||
         (!isOwner && (roles.includes('cook') || roles.includes('food_department') || roles.includes('food')))
     );
 
@@ -1470,6 +1476,11 @@ async function reassignFoodOrder(orderId, targetCookId, reason = '', actor = nul
             throw err;
         }
 
+        let dbOrder = null;
+        try {
+            dbOrder = await supabaseDb.orders.getOrderById(key);
+        } catch (e) { }
+
         const previousCookId = record.cook_id;
         const nowIso = new Date().toISOString();
         const resetToPendingAcceptance = ['New Order', 'Pending Assignment', 'Pending Cook Acceptance', 'Assigned to Cook', 'Rejected by Cook'].includes(currentStatus);
@@ -1495,10 +1506,7 @@ async function reassignFoodOrder(orderId, targetCookId, reason = '', actor = nul
             reason: `Assigned to ${targetCook.name}${reason ? ` (${reason})` : ''}`
         });
 
-        foodMeta[key] = record;
-        await saveFoodMeta(foodMeta, [key]);
-
-        try {
+        if (dbOrder) {
             await supabaseDb.orders.updateStatus(key, toMainOrderStatus(nextStatus), {
                 is_food_order: true,
                 food_status: nextStatus,
@@ -1509,9 +1517,10 @@ async function reassignFoodOrder(orderId, targetCookId, reason = '', actor = nul
                 cook_assigned_at: record.cook_assigned_at,
                 status_history: record.status_history
             });
-        } catch (dbErr) {
-            console.warn('[Reassign SQL Sync Warning]:', dbErr.message);
         }
+
+        foodMeta[key] = record;
+        await saveFoodMeta(foodMeta, [key]);
 
         if (previousCookId && previousCookId !== targetCook.id) {
             await recalculateCookAutoAvailability(previousCookId, foodMeta);
