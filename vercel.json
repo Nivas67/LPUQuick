@@ -4,28 +4,7 @@
     "bom1"
   ],
   "proxy": {
-    "entrypoint": "proxy.js",
-    "matcher": [
-      "/server/:path*",
-      "/api/index.js",
-      "/package.json",
-      "/package-lock.json",
-      "/.env:path*",
-      "/model_capabilities.yaml",
-      "/VERSION",
-      "/vercel.json",
-      "/proxy.js",
-      "/scratch/:path*",
-      "/scripts/:path*",
-      "/:path*.sql",
-      "/changes_review.html",
-      "/public/changes_review.html",
-      "/client/changes_review.html",
-      "/public/mobile_preview.html",
-      "/client/mobile_preview.html",
-      "/client/food.html",
-      "/public/rwp-securitynotice.html"
-    ]
+    "entrypoint": "proxy.js"
   },
   "functions": {
     "api/index.js": {
