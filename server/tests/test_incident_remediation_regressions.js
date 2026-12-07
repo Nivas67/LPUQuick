@@ -72,12 +72,26 @@ async function reqJson(base, method, urlPath, { headers = {}, body = undefined }
     console.log('==================================================================\n');
 
     // 1. Secret Separation & SUPABASE_SERVICE_ROLE_KEY Rejection
-    const savedJwt = process.env.JWT_SECRET;
+    const savedSecrets = {
+        JWT_SECRET: process.env.JWT_SECRET,
+        ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
+        CUSTOMER_SESSION_SECRET: process.env.CUSTOMER_SESSION_SECRET,
+        PARTNER_SESSION_SECRET: process.env.PARTNER_SESSION_SECRET,
+        FINANCIAL_SESSION_SECRET: process.env.FINANCIAL_SESSION_SECRET
+    };
     process.env.JWT_SECRET = '';
+    delete process.env.ADMIN_SESSION_SECRET;
+    delete process.env.CUSTOMER_SESSION_SECRET;
+    delete process.env.PARTNER_SESSION_SECRET;
+    delete process.env.FINANCIAL_SESSION_SECRET;
     assert.throws(() => adminAuth.generateAdminToken('nivas_naidu_ad', 'owner'), /secret/i, 'Admin signing must NOT fall back to SUPABASE_SERVICE_ROLE_KEY');
     assert.strictEqual(customerAuth.issueCustomerSessionToken({ id: 'u1', role: 'student' }), null, 'Customer signing must NOT fall back to SUPABASE_SERVICE_ROLE_KEY');
     assert.throws(() => partnerAuth.generatePartnerToken('p1'), /secret/i, 'Partner signing must NOT fall back to SUPABASE_SERVICE_ROLE_KEY');
-    process.env.JWT_SECRET = savedJwt;
+    Object.entries(savedSecrets).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    });
+    if (!process.env.JWT_SECRET) process.env.JWT_SECRET = 'incident_test_jwt_secret_32_bytes_minimum';
 
     // 12-hour Admin JWT TTL + unique JTI + cryptographic domain separation from raw JWT_SECRET
     const sampleAdminTok = adminAuth.generateAdminToken('owner_1', 'owner');

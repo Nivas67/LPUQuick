@@ -3078,7 +3078,7 @@ const supabaseDb = {
                 return formatted;
             },
 
-            async cancelOrder(orderId, reason = 'User requested cancellation', actor = 'system') {
+            async cancelOrder(orderId, reason = 'User requested cancellation', actor = 'system', options = {}) {
                 if (!orderId) throw new Error('Order ID is required');
 
                 return await this.withOrderCancelLock(orderId, async () => {
@@ -3135,20 +3135,25 @@ const supabaseDb = {
                     // 2. Conditional Atomic DB Update to prevent race conditions (supports order_ prefix normalization)
                     const cancelTargetId = order.id || orderId;
                     const altCancelId = cancelTargetId.startsWith('order_') ? cancelTargetId.replace('order_', '') : `order_${cancelTargetId}`;
-                    let { data: updatedOrder, error: updateErr } = await supabase
-                        .from('orders')
-                        .update({ status: 'Cancelled' })
-                        .eq('id', cancelTargetId)
-                        .select()
-                        .maybeSingle();
+                    const cancelPayload = { status: 'Cancelled' };
+                    if (options.is_food_order !== undefined) cancelPayload.is_food_order = Boolean(options.is_food_order);
+                    if (options.food_status !== undefined) cancelPayload.food_status = options.food_status;
+                    if (options.refund_amount !== undefined) cancelPayload.refund_amount = Number(options.refund_amount) || 0;
+                    if (options.cancelled_at !== undefined) cancelPayload.cancelled_at = options.cancelled_at;
+                    if (options.status_history !== undefined) cancelPayload.status_history = options.status_history;
+
+                    let { data: updatedOrder, error: updateErr } = await this._executeWithMissingColumnPruning(
+                        (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', cancelTargetId).select().maybeSingle(),
+                        cancelPayload,
+                        ['status']
+                    );
 
                     if (!updatedOrder && !updateErr && altCancelId !== cancelTargetId) {
-                        const retryCancel = await supabase
-                            .from('orders')
-                            .update({ status: 'Cancelled' })
-                            .eq('id', altCancelId)
-                            .select()
-                            .maybeSingle();
+                        const retryCancel = await this._executeWithMissingColumnPruning(
+                            (candidatePayload) => supabase.from('orders').update(candidatePayload).eq('id', altCancelId).select().maybeSingle(),
+                            cancelPayload,
+                            ['status']
+                        );
                         updatedOrder = retryCancel.data;
                         updateErr = retryCancel.error;
                     }
@@ -3156,8 +3161,11 @@ const supabaseDb = {
                     if (updateErr) {
                         throw new Error(`PostgreSQL order cancellation failed: ${updateErr.message}`);
                     }
+                    if (!updatedOrder) {
+                        throw new Error(`Order #${orderId} was not found in PostgreSQL to cancel.`);
+                    }
 
-                    const finalOrder = updatedOrder || { ...order, status: 'Cancelled' };
+                    const finalOrder = updatedOrder;
 
                     // 3. Idempotent & Isolated Stock Restoration
                     if (!this.isOrderRestocked(orderId)) {
@@ -3233,7 +3241,7 @@ const supabaseDb = {
                 const isCancelling = ['cancelled', 'canceled', 'rejected'].includes(normStatus.toLowerCase());
 
                 if (isCancelling) {
-                    const cancelRes = await this.cancelOrder(orderId, options.reason || 'Status updated to Cancelled', 'admin');
+                    const cancelRes = await this.cancelOrder(orderId, options.reason || 'Status updated to Cancelled', 'admin', options);
                     return cancelRes.order;
                 }
 

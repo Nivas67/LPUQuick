@@ -721,6 +721,9 @@ router.post('/products/:id/stock', requireAdmin, requireRole('owner', 'store_man
 // GET /api/food/orders (Backend-scoped live kitchen queue + filters)
 router.get('/orders', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
     try {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
         const managerMode = isManagerOrOwner(req.admin);
 
@@ -759,6 +762,9 @@ router.get('/orders', requireAdmin, requireRole('owner', 'store_manager', 'cook'
 // GET /api/food/orders/:id
 router.get('/orders/:id', requireAdmin, requireRole('owner', 'store_manager', 'cook', 'food_department', 'food'), async (req, res) => {
     try {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         const { orders } = await loadMergedFoodOrdersForAdmin(req.admin, {});
         const targetCanon = foodOrderService.canonicalOrderKey(req.params.id);
         const found = orders.find(o => foodOrderService.canonicalOrderKey(o.order_id || o.id) === targetCanon);
@@ -890,6 +896,9 @@ async function handleFoodStatusUpdate(req, res) {
     // GET /api/food/revenue & GET /api/food/metrics
     async function handleRevenueOrMetricsRequest(req, res) {
         try {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
             const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
             if (!isOwner && req.query.hostel_id && req.query.hostel_id !== 'ALL' && req.query.hostel_id !== 'all') {
                 if (req.admin.canAccessHostel && !req.admin.canAccessHostel(req.query.hostel_id)) {

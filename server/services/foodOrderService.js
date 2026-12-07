@@ -1353,48 +1353,35 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
 
         record.status_history.push({ status: targetStatus, at: nowIso, by: updatedBy, reason: reason || '' });
 
-        foodMeta[key] = record;
-        await saveFoodMeta(foodMeta, [key]);
-
-        // Synchronize main PostgreSQL orders table cleanly
+        // Synchronize main PostgreSQL orders table FIRST when an authoritative SQL row exists so SQL & registry never diverge
         const mainStatus = options.overrideMainStatus ? String(options.overrideMainStatus).trim() : toMainOrderStatus(targetStatus);
-        if (!options.skipMainOrderSync) {
-            try {
-                const sqlOptions = {
-                    is_food_order: true,
-                    food_status: targetStatus,
-                    cook_id: record.cook_id,
-                    cook_name: record.cook_name,
-                    cook_acceptance_status: record.cook_acceptance_status,
-                    cook_accepted_at: record.cook_accepted_at,
-                    prep_time_minutes: record.prep_time_minutes,
-                    cook_assigned_at: record.cook_assigned_at,
-                    cooking_started_at: record.cooking_started_at,
-                    ready_at: record.ready_at,
-                    completed_at: record.completed_at,
-                    cancelled_at: record.cancelled_at,
-                    refund_amount: record.refund_amount,
-                    status_history: record.status_history,
-                    reason
-                };
-                if (targetStatus === 'Cancelled') {
-                    await supabaseDb.orders.cancelOrder(key, reason || 'Kitchen order cancelled', 'admin');
-                    const supabase = getSupabaseClient();
-                    if (supabase) {
-                        await supabase.from('orders').update({
-                            food_status: 'Cancelled',
-                            cancelled_at: nowIso,
-                            refund_amount: Number(record.refund_amount) || 0,
-                            status_history: record.status_history
-                        }).eq('id', key);
-                    }
-                } else {
-                    await supabaseDb.orders.updateStatus(key, mainStatus, sqlOptions);
-                }
-            } catch (syncErr) {
-                console.warn('[Main Order Sync Warning]:', syncErr.message);
+        if (!options.skipMainOrderSync && dbOrder) {
+            const sqlOptions = {
+                is_food_order: true,
+                food_status: targetStatus,
+                cook_id: record.cook_id,
+                cook_name: record.cook_name,
+                cook_acceptance_status: record.cook_acceptance_status,
+                cook_accepted_at: record.cook_accepted_at,
+                prep_time_minutes: record.prep_time_minutes,
+                cook_assigned_at: record.cook_assigned_at,
+                cooking_started_at: record.cooking_started_at,
+                ready_at: record.ready_at,
+                completed_at: record.completed_at,
+                cancelled_at: record.cancelled_at,
+                refund_amount: record.refund_amount,
+                status_history: record.status_history,
+                reason
+            };
+            if (targetStatus === 'Cancelled') {
+                await supabaseDb.orders.cancelOrder(key, reason || 'Kitchen order cancelled', 'admin', sqlOptions);
+            } else {
+                await supabaseDb.orders.updateStatus(key, mainStatus, sqlOptions);
             }
         }
+
+        foodMeta[key] = record;
+        await saveFoodMeta(foodMeta, [key]);
 
         // Recalculate cook auto-availability after transition (e.g. Busy -> Available)
         if (record.cook_id) {

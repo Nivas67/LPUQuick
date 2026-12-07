@@ -233,7 +233,7 @@
       ]
     },
     {
-      "source": "/api/(admin|auth|cart|checkout|orders|payments|partner|notifications|security|backup|financial)/(.*)",
+      "source": "/api/(admin|auth|cart|checkout|food|orders|payments|partner|notifications|security|backup|financial)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",

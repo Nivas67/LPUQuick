@@ -1251,7 +1251,8 @@ async function loadDashboard() {
         // Ensure productsCache is populated freshly from server (never overwrite with stale non-forced fetch)
         try {
             const prodReqSeq = ++currentProductRequestSeq;
-            const prodRes = await fetchWithTimeout(`/api/products?includeInactive=true${hostelParam ? hostelParam.replace(/^\?/, '&') : ''}&force=true&_t=${Date.now()}`, { headers: getAuthHeaders() }, 8000);
+            const prodHostelParam = hostelId ? `&hostel_id=${encodeURIComponent(hostelId)}` : '';
+            const prodRes = await fetchWithTimeout(`/api/products?includeInactive=true${prodHostelParam}&force=true&_t=${Date.now()}`, { headers: getAuthHeaders() }, 8000);
             if (prodReqSeq === currentProductRequestSeq && prodRes && prodRes.ok) {
                 const prodJson = await prodRes.json();
                 const list = Array.isArray(prodJson) ? prodJson : (prodJson.products || prodJson.data || []);
@@ -4561,17 +4562,35 @@ function selectDrawerPaymentMode(mode, isInit = false) {
             if (!isInit) {
                 const s = (targetOrder.status || '').toLowerCase();
                 if (s === 'delivered' || s === 'completed') {
+                    const prevPayMethod = targetOrder.payment_method;
+                    const prevPayStatus = targetOrder.payment_status;
+                    const saveOrderId = currentDrawerOrderId;
                     targetOrder.payment_status = 'PAID';
+                    activeOrderMutationsCount++;
                     fetchWithTimeout('/api/orders/admin/status', {
                         method: 'POST',
-                        headers: getAuthHeaders(),
+                        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
                         body: JSON.stringify({
-                            orderId: currentDrawerOrderId,
+                            orderId: saveOrderId,
                             status: targetOrder.status,
                             paymentMethod: 'Cash',
                             paymentStatus: 'PAID'
                         })
-                    }, 10000).catch(err => console.warn('[Auto-save cash mode error]:', err.message));
+                    }, 10000).then(async (res) => {
+                        const resData = await res.json().catch(() => ({}));
+                        if (!res.ok || resData.success !== true) {
+                            throw new Error(resData.error || `HTTP ${res.status}`);
+                        }
+                        latestOrdersMutationAt = Date.now();
+                        registerRecentOrderStatusUpdate(saveOrderId, targetOrder.status, 'Cash', 'PAID');
+                        persistOrdersCacheToStorage();
+                    }).catch(err => {
+                        targetOrder.payment_method = prevPayMethod;
+                        targetOrder.payment_status = prevPayStatus;
+                        console.warn('[Auto-save cash mode error]:', err.message);
+                    }).finally(() => {
+                        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+                    });
                 }
                 updateDailyRevenue();
                 filterOrders();
@@ -4596,17 +4615,35 @@ function selectDrawerPaymentMode(mode, isInit = false) {
             if (!isInit) {
                 const s = (targetOrder.status || '').toLowerCase();
                 if (s === 'delivered' || s === 'completed') {
+                    const prevPayMethod = targetOrder.payment_method;
+                    const prevPayStatus = targetOrder.payment_status;
+                    const saveOrderId = currentDrawerOrderId;
                     targetOrder.payment_status = 'PAID';
+                    activeOrderMutationsCount++;
                     fetchWithTimeout('/api/orders/admin/status', {
                         method: 'POST',
-                        headers: getAuthHeaders(),
+                        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
                         body: JSON.stringify({
-                            orderId: currentDrawerOrderId,
+                            orderId: saveOrderId,
                             status: targetOrder.status,
                             paymentMethod: 'UPI',
                             paymentStatus: 'PAID'
                         })
-                    }, 10000).catch(err => console.warn('[Auto-save upi mode error]:', err.message));
+                    }, 10000).then(async (res) => {
+                        const resData = await res.json().catch(() => ({}));
+                        if (!res.ok || resData.success !== true) {
+                            throw new Error(resData.error || `HTTP ${res.status}`);
+                        }
+                        latestOrdersMutationAt = Date.now();
+                        registerRecentOrderStatusUpdate(saveOrderId, targetOrder.status, 'UPI', 'PAID');
+                        persistOrdersCacheToStorage();
+                    }).catch(err => {
+                        targetOrder.payment_method = prevPayMethod;
+                        targetOrder.payment_status = prevPayStatus;
+                        console.warn('[Auto-save upi mode error]:', err.message);
+                    }).finally(() => {
+                        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+                    });
                 }
                 updateDailyRevenue();
                 filterOrders();
@@ -16230,144 +16267,6 @@ function isFoodDeptAdmin(profile = currentAdminProfile) {
 }
 window.isFoodDeptAdmin = isFoodDeptAdmin;
 
-async function loadDashboardFoodQueue() {
-    const card = document.getElementById('dash-food-dept-card');
-    if (!card) return;
-    card.classList.remove('hidden');
-
-    const tbody = document.getElementById('dash-food-orders-tbody');
-    try {
-        const [ordersRes, metricsRes] = await Promise.all([
-            fetch('/api/food/orders', { headers: getAuthHeaders() }),
-            fetch('/api/food/metrics', { headers: getAuthHeaders() })
-        ]);
-
-        let orders = [];
-        if (ordersRes.ok) {
-            const oData = await ordersRes.json();
-            if (oData.success && Array.isArray(oData.orders)) {
-                orders = oData.orders;
-            }
-        }
-
-        let metrics = {};
-        if (metricsRes.ok) {
-            const mData = await metricsRes.json();
-            if (mData.success && mData.metrics) {
-                metrics = mData.metrics;
-            }
-        }
-
-        // Update Stats
-        const statActive = document.getElementById('dash-food-stat-active');
-        const statCooking = document.getElementById('dash-food-stat-cooking');
-        const statReady = document.getElementById('dash-food-stat-ready');
-        const statTotal = document.getElementById('dash-food-stat-total');
-
-        const activeOrders = orders.filter(o => o.status !== 'Delivered' && o.status !== 'Cancelled');
-        const cookingOrders = orders.filter(o => o.status === 'Cooking' || o.status === 'Preparing');
-        const readyOrders = orders.filter(o => o.status === 'Ready' || o.status === 'Ready for Pickup');
-
-        if (statActive) statActive.textContent = activeOrders.length;
-        if (statCooking) statCooking.textContent = metrics.preparing_count !== undefined ? metrics.preparing_count : cookingOrders.length;
-        if (statReady) statReady.textContent = metrics.ready_count !== undefined ? metrics.ready_count : readyOrders.length;
-        if (statTotal) statTotal.textContent = metrics.total_food_orders || orders.length;
-
-        if (!tbody) return;
-
-        if (orders.length === 0) {
-            tbody.innerHTML = `
-                <tr>
-                    <td colspan="6" class="p-8 text-center text-[#5c5f60]">
-                        <span class="text-2xl block mb-1">🍳</span>
-                        <p class="font-bold text-xs text-[#181c1f]">No active kitchen orders</p>
-                        <p class="text-[11px] text-[#5c5f60]">All Quick's Instant Food orders are prepped & delivered!</p>
-                    </td>
-                </tr>
-            `;
-            return;
-        }
-
-        tbody.innerHTML = orders.slice(0, 10).map(order => {
-            const shortId = (order.order_id || '').replace(/^order_/, '').slice(0, 8);
-            const itemsSummary = (order.food_items || []).map(i => `${i.name} (×${i.quantity})`).join(', ') || "Quick's Instant Food";
-            const isCooking = order.status === 'Cooking' || order.status === 'Preparing';
-            const isReady = order.status === 'Ready' || order.status === 'Ready for Pickup';
-
-            let statusBadge = '';
-            if (isReady) {
-                statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">READY</span>';
-            } else if (isCooking) {
-                statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-800 border border-orange-300 animate-pulse">COOKING</span>';
-            } else {
-                statusBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-300">${escapeHtml(order.status)}</span>`;
-            }
-
-            return `
-                <tr class="hover:bg-amber-50/50 transition-colors">
-                    <td class="p-3 font-mono font-bold text-[#181c1f]">#${shortId}</td>
-                    <td class="p-3">
-                        <p class="font-bold text-[#181c1f]">${escapeHtml(order.customer_name)}</p>
-                        <p class="text-[10px] text-[#5c5f60]">${escapeHtml(order.delivery_address)}</p>
-                    </td>
-                    <td class="p-3 text-xs text-[#181c1f] max-w-xs truncate" title="${escapeHtml(itemsSummary)}">
-                        🍜 ${escapeHtml(itemsSummary)}
-                    </td>
-                    <td class="p-3 font-medium text-xs text-amber-900">
-                        👨‍🍳 ${escapeHtml(order.cook_name || 'Assigned Chef')}
-                    </td>
-                    <td class="p-3">${statusBadge}</td>
-                    <td class="p-3 text-right">
-                        <div class="inline-flex items-center gap-1.5 justify-end">
-                            ${!isReady ? `
-                                <button type="button" onclick="updateFoodOrderStatus('${order.order_id}', 'Ready')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-all shadow-xs flex items-center gap-1 cursor-pointer" title="Mark order prepared & ready for delivery">
-                                    <span>Mark Ready</span>
-                                    <span class="material-symbols-outlined text-[13px]">check</span>
-                                </button>
-                            ` : `
-                                <span class="text-[11px] font-bold text-emerald-700 flex items-center gap-0.5">
-                                    <span class="material-symbols-outlined text-xs">done_all</span> Handed Over
-                                </span>
-                            `}
-                            <button type="button" onclick="openReassignFoodModal('${order.order_id}')" class="p-1 rounded-lg border border-[#DADCE0] hover:bg-white text-[#5c5f60]" title="Reassign Cook">
-                                <span class="material-symbols-outlined text-sm">swap_horiz</span>
-                            </button>
-                        </div>
-                    </td>
-                </tr>
-            `;
-        }).join('');
-    } catch (err) {
-        console.warn('[Dash Food Queue Load Note]:', err.message);
-        if (tbody) {
-            tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-xs text-amber-800">Kitchen queue updated.</td></tr>';
-        }
-    }
-}
-window.loadDashboardFoodQueue = loadDashboardFoodQueue;
-
-async function updateFoodOrderStatus(orderId, status) {
-    try {
-        showToast(`Updating kitchen order status to ${status}...`, 'info');
-        const res = await fetch(`/api/food/orders/${orderId}/status`, {
-            method: 'POST',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({ status })
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-            showToast(`Order marked ${status}!`, 'success');
-            loadDashboardFoodQueue();
-            if (typeof loadFoodDeptAdmin === 'function') loadFoodDeptAdmin();
-        } else {
-            throw new Error(data.error || 'Failed to update order status');
-        }
-    } catch (err) {
-        showToast(err.message, 'error');
-    }
-}
-window.updateFoodOrderStatus = updateFoodOrderStatus;
-
 
 // ============================================================
 // COMPLETE FOOD DEPARTMENT ORDER DETAILS & MODAL (LPQ FOOD)
@@ -16963,6 +16862,7 @@ function syncLocalFoodOrderUpdate(orderId, updatedOrder, fallbackFoodStatus = nu
 async function handleAdminFoodAccept(orderId, btnEl = null) {
     if (!orderId || window.__foodStatusInFlight.has(orderId)) return;
     window.__foodStatusInFlight.add(orderId);
+    let mutationActive = true;
     activeOrderMutationsCount++;
     if (btnEl) {
         btnEl.disabled = true;
@@ -16979,6 +16879,10 @@ async function handleAdminFoodAccept(orderId, btnEl = null) {
         if (!res.ok || !data.success) throw new Error(data.error || `Failed to accept order (${res.status})`);
         syncLocalFoodOrderUpdate(orderId, data.order, 'Accepted by Cook');
         showToast(`✓ Order #${String(orderId).replace(/^order_/i, '').toUpperCase()} Accepted by Cook!`, 'success');
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         await Promise.all([
             loadFoodDeptAdmin(),
             typeof loadDashboardFoodQueue === 'function' ? loadDashboardFoodQueue() : Promise.resolve()
@@ -16989,7 +16893,10 @@ async function handleAdminFoodAccept(orderId, btnEl = null) {
         showToast(e.message, 'error');
     } finally {
         window.__foodStatusInFlight.delete(orderId);
-        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         if (btnEl && btnEl.dataset.origHtml) {
             btnEl.disabled = false;
             btnEl.innerHTML = btnEl.dataset.origHtml;
@@ -17002,6 +16909,7 @@ async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
     if (!orderId || !newStatus) return;
     if (window.__foodStatusInFlight.has(orderId)) return;
     window.__foodStatusInFlight.add(orderId);
+    let mutationActive = true;
     activeOrderMutationsCount++;
     if (btnEl) {
         btnEl.disabled = true;
@@ -17019,6 +16927,10 @@ async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
         if (res.ok && data.success) {
             syncLocalFoodOrderUpdate(orderId, data.order, newStatus);
             showToast(`Order #${String(orderId).slice(0, 10)} → ${data.order?.food_status || newStatus}`, 'success');
+            if (mutationActive) {
+                activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+                mutationActive = false;
+            }
             await Promise.all([
                 loadFoodDeptAdmin(),
                 typeof loadDashboardFoodQueue === 'function' ? loadDashboardFoodQueue() : Promise.resolve()
@@ -17032,7 +16944,10 @@ async function updateFoodOrderStatus(orderId, newStatus, btnEl = null) {
         showToast(e.message, 'error');
     } finally {
         window.__foodStatusInFlight.delete(orderId);
-        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         if (btnEl && btnEl.dataset.origHtml) {
             btnEl.disabled = false;
             btnEl.innerHTML = btnEl.dataset.origHtml;
@@ -17047,6 +16962,7 @@ async function rejectFoodOrderAdmin(orderId, btnEl = null) {
     if (reason === null) return;
     if (window.__foodStatusInFlight.has(orderId)) return;
     window.__foodStatusInFlight.add(orderId);
+    let mutationActive = true;
     activeOrderMutationsCount++;
     if (btnEl) btnEl.disabled = true;
     try {
@@ -17059,6 +16975,10 @@ async function rejectFoodOrderAdmin(orderId, btnEl = null) {
         if (!res.ok || !data.success) throw new Error(data.error || 'Failed to reject order');
         syncLocalFoodOrderUpdate(orderId, data.order, 'Pending Assignment');
         showToast(`Order #${String(orderId).slice(0, 10)} rejected — queued for reassignment!`, 'warning');
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         await Promise.all([
             loadFoodDeptAdmin(),
             typeof loadDashboardFoodQueue === 'function' ? loadDashboardFoodQueue() : Promise.resolve()
@@ -17069,7 +16989,10 @@ async function rejectFoodOrderAdmin(orderId, btnEl = null) {
         showToast(e.message, 'error');
     } finally {
         window.__foodStatusInFlight.delete(orderId);
-        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         if (btnEl) btnEl.disabled = false;
     }
 }

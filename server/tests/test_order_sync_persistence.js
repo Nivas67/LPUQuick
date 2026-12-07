@@ -988,6 +988,108 @@ async function runTests() {
             assert.strictEqual(drawerVm._domElements.get('drawer-general-instructions-text').textContent, 'Call when outside door');
 
             console.log('✓ 5. Concurrent food registry save race fixed, cloud notes persist across cold restarts/42703 pruning, and Admin drawer renders instructions + Accept/Reject buttons cleanly');
+
+            // ------------------------------------------------------------------
+            // 6. Authoritative Cancellation, SQL-First Food Sync, & Mutation Counter
+            // ------------------------------------------------------------------
+            await assert.rejects(
+                () => supabaseDb.orders.cancelOrder('order_nonexistent_snap_99', 'Not in SQL', 'admin'),
+                /not found/i,
+                'cancelOrder must fail when zero SQL rows are updated'
+            );
+
+            const orderToCancel = {
+                id: 'order_cancel_auth_1',
+                user_id: 'cust_cancel_1',
+                customer_name: 'Cancel Test',
+                delivery_address: 'BH12 Room 404',
+                hostel_id: 'BH-12',
+                total: 100,
+                payment_method: 'UPI',
+                payment_status: 'PAID',
+                status: 'Order Confirmed',
+                is_food_order: true,
+                food_status: 'Accepted by Cook',
+                cook_id: 'cook_1',
+                created_at: new Date().toISOString(),
+                status_history: []
+            };
+            state.tables.orders.push(orderToCancel);
+
+            const cancelStatusRes = await makeRequest(port, 'POST', '/api/orders/admin/status', {
+                orderId: 'order_cancel_auth_1',
+                status: 'Cancelled',
+                refund_amount: 35,
+                reason: 'Customer cancelled item'
+            }, ownerToken);
+            assert.strictEqual(cancelStatusRes.status, 200, 'Cancel with refund_amount must succeed: ' + JSON.stringify(cancelStatusRes.data));
+            const sqlCancelled = state.tables.orders.find(o => o.id === 'order_cancel_auth_1');
+            assert.strictEqual(sqlCancelled.status, 'Cancelled', 'SQL status must persist Cancelled');
+            assert.strictEqual(Number(sqlCancelled.refund_amount), 35, 'SQL refund_amount must persist through cancelOrder options');
+
+            // Food status SQL write failure must fail closed and NOT save divergent foodMeta
+            state.tables.orders.push({
+                id: 'order_food_sql_fail_1',
+                user_id: 'cust_f_1',
+                customer_name: 'Food Guard',
+                delivery_address: 'BH12 Room 109',
+                hostel_id: 'BH-12',
+                total: 120,
+                status: 'Order Confirmed',
+                is_food_order: true,
+                food_status: 'Accepted by Cook',
+                cook_id: 'cook_1',
+                created_at: new Date().toISOString()
+            });
+            const existingFoodMeta = await foodOrderService.syncFoodMetaFromCloud(true);
+            await foodOrderService.saveFoodMeta({
+                ...(existingFoodMeta || {}),
+                order_food_sql_fail_1: {
+                    order_id: 'order_food_sql_fail_1',
+                    hostel_id: 'BH-12',
+                    cook_id: 'cook_1',
+                    cook_acceptance_status: 'Accepted by Cook',
+                    status: 'Accepted by Cook',
+                    food_status: 'Accepted by Cook',
+                    food_items: [{ id: 'prod_maggi', name: 'Masala Maggi', quantity: 2, price: 60 }]
+                }
+            }, ['order_food_sql_fail_1']);
+            const origDbUpdateStatus = supabaseDb.orders.updateStatus;
+            try {
+                supabaseDb.orders.updateStatus = async () => {
+                    throw new Error('Simulated SQL write failure');
+                };
+                const failFoodRes = await makeRequest(port, 'POST', '/api/food/orders/order_food_sql_fail_1/status', {
+                    status: 'Preparing'
+                }, ownerToken);
+                assert.strictEqual(failFoodRes.status, 500, 'Food status update must fail loudly when SQL update fails');
+                const metaAfterFail = await foodOrderService.syncFoodMetaFromCloud(true);
+                assert.strictEqual(metaAfterFail.order_food_sql_fail_1.food_status, 'Accepted by Cook', 'foodMeta must not diverge from failed SQL write');
+            } finally {
+                supabaseDb.orders.updateStatus = origDbUpdateStatus;
+            }
+
+            // Confirm food UI action decrements activeOrderMutationsCount BEFORE triggering loadDashboardFoodQueue/loadFoodDeptAdmin
+            let observedMutationsInRefresh = -1;
+            const refreshVm = createAdminVmHarness();
+            refreshVm.setAdminProfile({ id: 'owner_1', roles: ['owner'], is_owner: true });
+            refreshVm.isPlatformOwner = () => true;
+            refreshVm.setOrdersCache([{ ...foodDrawerOrder, id: 'order_ui_refresh_1', food_status: 'Pending Cook Acceptance' }]);
+            refreshVm.loadDashboardFoodQueue = async () => {
+                observedMutationsInRefresh = refreshVm.getStateSnapshot().activeOrderMutationsCount;
+            };
+            refreshVm.fetch = async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    success: true,
+                    order: { ...foodDrawerOrder, order_id: 'order_ui_refresh_1', food_status: 'Accepted by Cook', main_order_status: 'Order Confirmed' }
+                })
+            });
+            await refreshVm.handleAdminFoodAccept('order_ui_refresh_1');
+            assert.strictEqual(observedMutationsInRefresh, 0, 'activeOrderMutationsCount must return to 0 before refreshing dashboard food queue');
+
+            console.log('✓ 6. Cancellation requires SQL update, food status updates fail closed on SQL error, and food UI refreshes without self-blocking');
             console.log('\n🎉 ALL ORDER SYNC & DELETE PERSISTENCE VERIFICATION TESTS PASSED!');
         } finally {
             await new Promise(resolve => server.close(resolve));
