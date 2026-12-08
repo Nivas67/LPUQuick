@@ -131,6 +131,9 @@ async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false 
                     if (item.deleted) return false;
                     if (item.is_campus_baseline) return true;
                     const targetTok = normHostelToken(targetHostel);
+                    if (item.hostel_id && normHostelToken(item.hostel_id) === targetTok) {
+                        return true;
+                    }
                     if (Array.isArray(item.assigned_hostels) && item.assigned_hostels.length > 0) {
                         return item.assigned_hostels.some(h => normHostelToken(h) === targetTok);
                     }
@@ -178,6 +181,10 @@ async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false 
 
                 async function checkHostelConflict(userId, productId, hostelId = null) {
                     try {
+                        try {
+                            const hostelGroupService = require('../services/hostelGroupService');
+                            await hostelGroupService.init().catch(() => {});
+                        } catch (e) { }
                         const [cart, product] = await Promise.all([
                             supabaseDb.cart.getCart(userId, hostelId),
                             supabaseDb.products.getById(productId, hostelId)

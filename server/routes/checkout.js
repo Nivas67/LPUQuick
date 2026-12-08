@@ -423,6 +423,7 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
 
         // 2. Prevent mixing items from incompatible hostels in a single order
         const hostelGroupService = require('../services/hostelGroupService');
+        await hostelGroupService.init().catch(() => {});
         const targetPoolId = hostelGroupService.getSharedPoolId(targetHostelId);
         const itemHostels = new Set(
             orderItems

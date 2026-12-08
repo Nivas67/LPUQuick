@@ -13,8 +13,10 @@ function createFullSimulator() {
         prod_lays: { stock_left: 8, in_stock: true, deleted: false, updated_at: '2026-12-09T01:00:00.000Z' }
     });
 
-    const hostelGroupService = require('../services/hostelGroupService');
-    const rawPool = hostelGroupService.getSharedPoolId('GH-12');
+    const groupsFile = path.join(__dirname, '..', 'data', 'hostel_groups.json');
+    const groupsJson = fs.existsSync(groupsFile) ? JSON.parse(fs.readFileSync(groupsFile, 'utf8')) : [];
+    const matchedGroup = groupsJson.find(g => (g.status === 'active' || g.is_active === true) && (g.hostel_ids || []).includes('GH-12'));
+    const rawPool = matchedGroup && matchedGroup.inventory_mode === 'shared' ? `group_${matchedGroup.id}` : 'GH-12';
     const poolNorm = String(rawPool || 'GH-12').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     const sharedPoolKey = rawPool.match(/(BH|GH)[-\s]?(\d+)/i)
         ? `inventory_${rawPool.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`
@@ -194,6 +196,9 @@ function createFullSimulator() {
                 const pat = String(f.val).replace(/%/g, '').toLowerCase();
                 return String(val || '').toLowerCase().includes(pat);
             }
+            if (f.op === 'or') {
+                return f.clauses.some(cl => row[cl.col] === cl.val);
+            }
             return true;
         });
     }
@@ -241,7 +246,17 @@ function createFullSimulator() {
             in(col, val) { state.filters.push({ op: 'in', col, val }); return builder; },
             like(col, val) { state.filters.push({ op: 'like', col, val }); return builder; },
             ilike(col, val) { state.filters.push({ op: 'ilike', col, val }); return builder; },
-            or() { return builder; },
+            or(expr) {
+                const clauses = String(expr || '').split(',').map(part => {
+                    const segs = part.trim().split('.');
+                    if (segs.length >= 3 && segs[1] === 'eq') {
+                        return { col: segs[0], val: segs.slice(2).join('.') };
+                    }
+                    return null;
+                }).filter(Boolean);
+                if (clauses.length > 0) state.filters.push({ op: 'or', clauses });
+                return builder;
+            },
             order(col, opts) { state.orderBy = { col, ascending: opts?.ascending !== false }; return builder; },
             limit(n) { state.limitNum = n; return builder; },
             single() { state.singleMode = 'single'; return builder; },
@@ -572,7 +587,43 @@ async function runTests() {
             const hb = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, b))).digest('hex');
             assert.strictEqual(ha, hb, `Mirror parity mismatch: ${a} vs ${b}`);
         }
-        console.log('   [PASS] Scenario 5: UI wiring & all 9 portal file pairs SHA-256 identical.\n');
+        console.log('   [PASS] Scenario 5: UI wiring & all 9 portal file pairs SHA-256 identical.');
+
+        // 6. Live Production Parity Check: empty hostel_groups_registry (GH-1 and GH-12 independent) + Maggie-first then Coffee in GH-12
+        console.log('6. Testing independent GH-12 cart flow (hostel_groups_registry=[] and Maggie added before Coffee)...');
+        tables.app_availability.set('hostel_groups_registry', {
+            id: 'hostel_groups_registry',
+            message: '[]',
+            updated_at: new Date().toISOString()
+        });
+        const hgSvc = require('../services/hostelGroupService');
+        await hgSvc.init(true);
+        assert.strictEqual(hgSvc.getSharedPoolId('GH-12'), 'GH-12', 'When Supabase hostel_groups_registry is empty, GH-12 must be independent');
+
+        const guestInd = 'guest_gh12_independent';
+        cookieJar = '';
+        const ind1 = await api('/api/cart/set-quantity', {
+            method: 'POST',
+            headers: { 'x-hostel-id': 'GH-12' },
+            body: JSON.stringify({ userId: guestInd, productId: 'prod_maggie', quantity: 2, hostel_id: 'GH-12' })
+        });
+        assert.strictEqual(ind1.status, 200, `Adding Maggie first in independent GH-12 must succeed: ${JSON.stringify(ind1.data)}`);
+
+        const ind2 = await api('/api/cart/set-quantity', {
+            method: 'POST',
+            headers: { 'x-hostel-id': 'GH-12' },
+            body: JSON.stringify({ userId: guestInd, productId: 'prod_coffee', quantity: 1, hostel_id: 'GH-12' })
+        });
+        assert.strictEqual(ind2.status, 200, `Adding Coffee second after Maggie in independent GH-12 must NOT false-trigger GH-1 vs GH-12 conflict: ${JSON.stringify(ind2.data)}`);
+
+        const ind3 = await api('/api/cart/set-quantity', {
+            method: 'POST',
+            headers: { 'x-hostel-id': 'GH-12' },
+            body: JSON.stringify({ userId: guestInd, productId: 'prod_bh1_only', quantity: 1, hostel_id: 'GH-12' })
+        });
+        assert.strictEqual(ind3.status, 400, 'Adding BH-1 isolated item must still fail with 400');
+        assert.strictEqual(ind3.data.code, 'MIXED_HOSTELS');
+        console.log('   [PASS] Scenario 6: Independent GH-12 multi-food cart works in any order while preserving BH-1 isolation.\n');
         console.log('🎉 ALL FOOD CART & STOCK SYNC REGRESSION TESTS PASSED!');
     } finally {
         server.close();

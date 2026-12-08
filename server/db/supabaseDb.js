@@ -1323,6 +1323,7 @@ const supabaseDb = {
             let poolId = normHostel;
             try {
                 const hostelGroupService = require('../services/hostelGroupService');
+                await hostelGroupService.init(forceFresh).catch(() => {});
                 poolId = hostelGroupService.getSharedPoolId(normHostel);
             } catch (e) { }
             const key = this._getStorageKey(poolId);
@@ -1454,6 +1455,7 @@ const supabaseDb = {
             let siblingHostels = [normHostel];
             try {
                 const hostelGroupService = require('../services/hostelGroupService');
+                await hostelGroupService.init().catch(() => {});
                 poolId = hostelGroupService.getSharedPoolId(normHostel);
                 siblingHostels = hostelGroupService.getSiblingHostels(normHostel);
             } catch (e) { }

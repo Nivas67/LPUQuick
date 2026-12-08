@@ -21,35 +21,51 @@ class HostelGroupService {
         return str.replace(/[^A-Z0-9]/g, '');
     }
 
-    async init() {
-        if (this._initialized) return;
-        this._loadFromDisk();
-
-        // Authoritative sync from Supabase app_availability
-        const supabase = getSupabaseClient();
-        if (supabase) {
-            try {
-                const { data, error } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'hostel_groups_registry')
-                    .maybeSingle();
-
-                if (!error && data && data.message) {
-                    const parsed = JSON.parse(data.message);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        this._groups = parsed;
-                        this._saveToDisk();
-                    }
-                } else if (!error && (!data || !data.message) && this._groups.length > 0) {
-                    // Push local groups to Supabase if Supabase is empty
-                    await this._saveToSupabase();
-                }
-            } catch (err) {
-                console.warn('[HostelGroupService Supabase Init Note]:', err.message);
-            }
+    async init(force = false) {
+        const now = Date.now();
+        if (!force && this._initialized && (now - (this._lastSupabaseSyncAt || 0) < 15000)) {
+            return;
         }
-        this._initialized = true;
+        if (this._initPromise) return this._initPromise;
+        this._initPromise = (async () => {
+            if (!this._initialized) {
+                this._loadFromDisk();
+            }
+
+            // Authoritative sync from Supabase app_availability
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                try {
+                    const { data, error } = await supabase
+                        .from('app_availability')
+                        .select('message')
+                        .eq('id', 'hostel_groups_registry')
+                        .maybeSingle();
+
+                    if (!error && data && data.message) {
+                        const parsed = JSON.parse(data.message);
+                        if (Array.isArray(parsed)) {
+                            this._groups = parsed;
+                            if (process.env.NODE_ENV !== 'test') {
+                                this._saveToDisk();
+                            }
+                        }
+                    } else if (!error && (!data || !data.message) && !this._initialized && this._groups.length > 0) {
+                        // Push local groups to Supabase ONLY if Supabase is completely empty on first init
+                        await this._saveToSupabase();
+                    }
+                    this._lastSupabaseSyncAt = Date.now();
+                } catch (err) {
+                    console.warn('[HostelGroupService Supabase Init Note]:', err.message);
+                }
+            } else {
+                this._lastSupabaseSyncAt = Date.now();
+            }
+            this._initialized = true;
+        })().finally(() => {
+            this._initPromise = null;
+        });
+        return this._initPromise;
     }
 
     _loadFromDisk() {
@@ -132,7 +148,7 @@ class HostelGroupService {
      * Resolves the active group for a given hostel ID.
      */
     getGroupByHostelSync(hostelId) {
-        if (!this._groups || this._groups.length === 0) {
+        if (!this._initialized && (!this._groups || this._groups.length === 0)) {
             this._loadFromDisk();
         }
         const clean = this._normalizeHostelId(hostelId);
@@ -156,7 +172,7 @@ class HostelGroupService {
      * Otherwise returns cleanHostel.
      */
     getSharedPoolId(hostelId) {
-        if (!this._groups || this._groups.length === 0) {
+        if (!this._initialized && (!this._groups || this._groups.length === 0)) {
             this._loadFromDisk();
         }
         const clean = this._normalizeHostelId(hostelId) || 'BH-13';
@@ -178,7 +194,7 @@ class HostelGroupService {
      * Returns all member hostels for the hostel's group, or [cleanHostel] if not shared.
      */
     getSiblingHostels(hostelId) {
-        if (!this._groups || this._groups.length === 0) {
+        if (!this._initialized && (!this._groups || this._groups.length === 0)) {
             this._loadFromDisk();
         }
         const clean = this._normalizeHostelId(hostelId) || 'BH-13';
