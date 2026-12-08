@@ -383,7 +383,8 @@ async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false 
                         return res.status(403).json({ success: false, code: 'FORBIDDEN_CART_SCOPE', error: 'Guest cart session mismatch.' });
                     }
                     try {
-                        const cart = await supabaseDb.cart.mergeCart(guestUserId, targetUserId);
+                        const hostelId = getHostelFromReq(req);
+                        const cart = await supabaseDb.cart.mergeCart(guestUserId, targetUserId, hostelId);
                         res.json(formatCartResponse(cart));
                     } catch (err) {
                         console.error('[Cart Merge Error]:', err.message);

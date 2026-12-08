@@ -1462,6 +1462,17 @@ window.openAddressModal = function (isMandatorySetup = false, onComplete = null)
         if (window.api && typeof window.api.clearProductsCache === 'function') {
             window.api.clearProductsCache();
         }
+        if (window.api && typeof window.api.clearCartCache === 'function') {
+            window.api.clearCartCache();
+        }
+        if (window.api && typeof window.api.getCart === 'function') {
+            const activeUid = (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : window.CURRENT_USER_ID);
+            if (activeUid) {
+                window.api.getCart(activeUid, selectedHostel).then(() => {
+                    if (typeof window.syncCardSteppers === 'function') window.syncCardSteppers();
+                }).catch(() => { });
+            }
+        }
 
         if (onHostelsLiveUpdateHandler) {
             window.removeEventListener('lpuquick:hostels_updated', onHostelsLiveUpdateHandler);
@@ -3347,9 +3358,9 @@ function showClientToast(message, type = 'info', icon = 'bolt') {
 
     const toastHtml = `
         <div id="${id}" class="pointer-events-auto flex items-center justify-between gap-3 p-3.5 rounded-2xl border-l-4 ${styles[type] || styles.info} shadow-xl backdrop-blur-xl transition-all duration-300 transform translate-y-2 opacity-0">
-            <div class="flex items-center gap-2.5 min-w-0">
+            <div class="flex items-start gap-2.5 min-w-0">
                 <span class="material-symbols-outlined text-lg shrink-0 text-emerald">${window.escapeClientHtml(icon)}</span>
-                <p class="text-xs font-bold leading-tight truncate">${window.escapeClientHtml(message)}</p>
+                <p class="text-xs font-bold leading-snug break-words">${window.escapeClientHtml(message)}</p>
             </div>
             <button onclick="dismissClientToast('${window.escapeClientJsArg(id)}')" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs shrink-0 p-1">✕</button>
         </div>
@@ -3374,6 +3385,85 @@ function dismissClientToast(id) {
     el.classList.add('translate-y-2', 'opacity-0');
     setTimeout(() => { el.remove(); }, 350);
 }
+
+window.showMixedHostelClearPrompt = function ({ productId, quantity = 1, message = '', cartHostel = '', productHostel = '' } = {}) {
+    const container = document.getElementById('client-toast-container');
+    if (!container) return;
+
+    const existing = document.getElementById('mixed-hostel-clear-toast');
+    if (existing) existing.remove();
+
+    const id = 'mixed-hostel-clear-toast';
+    const fallbackMsg = cartHostel
+        ? `Your cart contains items from ${cartHostel}. Clear your old cart to add items from ${productHostel || 'this store'}?`
+        : 'Your cart contains items from another hostel. Clear your cart to add this item?';
+    const displayMsg = String(message || fallbackMsg);
+
+    const wrap = document.createElement('div');
+    wrap.id = id;
+    wrap.className = 'pointer-events-auto flex flex-col gap-2.5 p-3.5 rounded-2xl border-l-4 border-amber-500 bg-white/95 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100 shadow-2xl backdrop-blur-xl transition-all duration-300 transform translate-y-2 opacity-0 max-w-sm';
+    wrap.innerHTML = `
+        <div class="flex items-start justify-between gap-2.5">
+            <div class="flex items-start gap-2.5 min-w-0">
+                <span class="material-symbols-outlined text-lg shrink-0 text-amber-500">shopping_cart_checkout</span>
+                <p class="text-xs font-bold leading-snug break-words text-amber-900 dark:text-amber-200">${window.escapeClientHtml(displayMsg)}</p>
+            </div>
+            <button type="button" data-action="dismiss" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs shrink-0 p-1 cursor-pointer">✕</button>
+        </div>
+        <div class="flex items-center justify-end gap-2">
+            <button type="button" data-action="dismiss" class="px-3 py-1.5 rounded-xl text-[11px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer">Keep Old</button>
+            <button type="button" data-action="clear-add" class="px-3.5 py-1.5 rounded-xl text-[11px] font-black text-white bg-emerald-600 hover:bg-emerald-500 shadow-sm cursor-pointer">Clear &amp; Add</button>
+        </div>
+    `;
+
+    container.appendChild(wrap);
+    setTimeout(() => {
+        wrap.classList.remove('translate-y-2', 'opacity-0');
+        wrap.classList.add('translate-y-0', 'opacity-100');
+    }, 20);
+
+    let autoTimer = setTimeout(() => { dismissClientToast(id); }, 10000);
+
+    wrap.querySelectorAll('[data-action="dismiss"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            clearTimeout(autoTimer);
+            dismissClientToast(id);
+        });
+    });
+
+    const clearAddBtn = wrap.querySelector('[data-action="clear-add"]');
+    if (clearAddBtn) {
+        clearAddBtn.addEventListener('click', async () => {
+            clearTimeout(autoTimer);
+            clearAddBtn.disabled = true;
+            clearAddBtn.textContent = 'Clearing...';
+            try {
+                const uid = typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : window.CURRENT_USER_ID;
+                await window.api.clearCart(uid);
+                if (typeof window.api.clearCartCache === 'function') {
+                    window.api.clearCartCache();
+                }
+                dismissClientToast(id);
+                if (productId && typeof window.api.setOptimisticCartQuantity === 'function') {
+                    window.api.setOptimisticCartQuantity(productId, Math.max(1, Number(quantity) || 1), (confirmedQty) => {
+                        if (confirmedQty > 0 && typeof window.showClientToast === 'function') {
+                            window.showClientToast('✓ Old cart cleared and item added!', 'success', 'check_circle');
+                        }
+                        if (typeof window.syncCardSteppers === 'function') {
+                            window.syncCardSteppers();
+                        }
+                    });
+                }
+            } catch (resetErr) {
+                clearAddBtn.disabled = false;
+                clearAddBtn.textContent = 'Clear & Add';
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast((resetErr && resetErr.message) || 'Could not clear cart. Please retry.', 'warning', 'error');
+                }
+            }
+        });
+    }
+};
 
 // Global Client Realtime Dispatch & Supabase Integration
 let clientSupabaseClient = null;

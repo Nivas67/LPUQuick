@@ -1,5 +1,5 @@
-// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.09-V40)
-const CACHE_NAME = 'lpuquick-pwa-v40-stock-sync';
+// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.09-V41)
+const CACHE_NAME = 'lpuquick-pwa-v41-cart-sync';
 const API_CACHE_NAME = 'lpuquick-api-cache-v4';
 
 // Core lightweight shell assets only (avoid eager multi-MB assets on install)
@@ -131,37 +131,32 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 2. Application Core Shell (HTML, JS, CSS): Instant Stale-While-Revalidate for near-zero boot latency
+    // 2. Application Core Shell (HTML, JS, CSS): Network-First with fast timeout fallback so updates ship immediately
     if (url.pathname.endsWith('.js') || url.pathname === '/' || url.pathname.endsWith('.html') || url.pathname.endsWith('.css')) {
         event.respondWith(
-            caches.open(CACHE_NAME).then((cache) => {
-                return cache.match(event.request).then((cached) => {
-                    const networkFetch = fetch(event.request)
-                        .then((networkResponse) => {
-                            if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-                                const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
-                                const expectsJsOrCss = url.pathname.endsWith('.js') || url.pathname.endsWith('.css');
-                                if (!expectsJsOrCss || !ct.includes('text/html')) {
-                                    cache.put(event.request, networkResponse.clone());
-                                }
-                            }
-                            return networkResponse;
-                        })
-                        .catch(() => null);
-
-                    if (cached) {
-                        event.waitUntil(networkFetch);
-                        return cached;
-                    }
-                    return networkFetch.then((res) => {
-                        if (res) return res;
-                        if (url.pathname === '/' || url.pathname.endsWith('.html')) {
-                            return caches.match('/index.html');
+            fetchWithTimeout(event.request, 2200)
+                .then((networkResponse) => {
+                    if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+                        const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
+                        const expectsJsOrCss = url.pathname.endsWith('.js') || url.pathname.endsWith('.css');
+                        if (!expectsJsOrCss || !ct.includes('text/html')) {
+                            const clone = networkResponse.clone();
+                            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
                         }
-                        return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+                    }
+                    return networkResponse;
+                })
+                .catch(() => {
+                    return caches.open(CACHE_NAME).then((cache) => {
+                        return cache.match(event.request).then((cached) => {
+                            if (cached) return cached;
+                            if (url.pathname === '/' || url.pathname.endsWith('.html')) {
+                                return caches.match('/index.html');
+                            }
+                            return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+                        });
                     });
-                });
-            })
+                })
         );
         return;
     }

@@ -264,7 +264,15 @@ window.setOptimisticCartQuantity = function(productId, targetQty, maxStock = 50,
             if (typeof window.updateGlobalCartBadges === 'function') {
                 window.updateGlobalCartBadges();
             }
-            if (typeof window.showClientToast === 'function') {
+            if (err && err.code === 'MIXED_HOSTELS' && finalQty > 0 && typeof window.showMixedHostelClearPrompt === 'function') {
+                window.showMixedHostelClearPrompt({
+                    productId,
+                    quantity: finalQty,
+                    message: err.message,
+                    cartHostel: err.cartHostel,
+                    productHostel: err.productHostel
+                });
+            } else if (typeof window.showClientToast === 'function') {
                 window.showClientToast(err.message || 'Cart sync error', 'warning', 'inventory_2');
             }
             if (typeof onSynced === 'function') onSynced(syncInfo.confirmedQty);
@@ -832,7 +840,11 @@ const api = {
         });
         const result = await res.json();
         if (!res.ok || result.error) {
-            throw new Error(result.error || 'Failed to update item quantity');
+            const err = new Error(result.error || 'Failed to update item quantity');
+            err.code = result.code || null;
+            err.cartHostel = result.cart_hostel || null;
+            err.productHostel = result.product_hostel || null;
+            throw err;
         }
         if (result && Array.isArray(result.items)) {
             cartMemoryCache = result;
@@ -855,7 +867,11 @@ const api = {
         });
         const result = await res.json();
         if (!res.ok || result.error) {
-            throw new Error(result.error || 'Failed to add item to cart');
+            const err = new Error(result.error || 'Failed to add item to cart');
+            err.code = result.code || null;
+            err.cartHostel = result.cart_hostel || null;
+            err.productHostel = result.product_hostel || null;
+            throw err;
         }
         if (result && Array.isArray(result.items)) {
             cartMemoryCache = result;
@@ -878,7 +894,11 @@ const api = {
         });
         const result = await res.json();
         if (!res.ok || result.error) {
-            throw new Error(result.error || 'Failed to update item quantity');
+            const err = new Error(result.error || 'Failed to update item quantity');
+            err.code = result.code || null;
+            err.cartHostel = result.cart_hostel || null;
+            err.productHostel = result.product_hostel || null;
+            throw err;
         }
         if (result && Array.isArray(result.items)) {
             cartMemoryCache = result;
@@ -927,19 +947,28 @@ const api = {
         }
         return result;
     },
-    async mergeCart(guestUserId, targetUserId) {
+    clearCartCache() {
+        cartMemoryCache = null;
+        cartMemoryCacheTime = 0;
+    },
+    async mergeCart(guestUserId, targetUserId, hostelId = null) {
         if (!guestUserId || !targetUserId || guestUserId === targetUserId) return;
+        const hid = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         try {
             const res = await fetch(`${API_BASE}/cart/merge`, {
                 method: 'POST',
-                headers: getCustomerAuthHeaders({ 'Content-Type': 'application/json' }),
+                headers: getCustomerAuthHeaders({
+                    'Content-Type': 'application/json',
+                    'x-hostel-id': hid
+                }),
                 credentials: 'same-origin',
-                body: JSON.stringify({ guestUserId, targetUserId })
+                body: JSON.stringify({ guestUserId, targetUserId, hostel_id: hid })
             });
             const result = await res.json();
             if (result && Array.isArray(result.items)) {
                 cartMemoryCache = result;
                 cartMemoryCacheTime = Date.now();
+                window.__lastCartHostel = hid;
                 updateLocalCartState(result);
             }
             return result;

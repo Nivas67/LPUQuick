@@ -1793,6 +1793,28 @@ const supabaseDb = {
             }
 
             const rawItems = Array.from(itemMap.values());
+            const orphanedCartIds = [];
+            const validRawItems = [];
+            for (const item of rawItems) {
+                const prod = item && item.products;
+                if (!prod || !prod.id || prod.deleted === true) {
+                    if (item && item.id) orphanedCartIds.push(item.id);
+                    continue;
+                }
+                validRawItems.push(item);
+            }
+
+            if (orphanedCartIds.length > 0) {
+                Promise.resolve(
+                    supabase
+                        .from('cart_items')
+                        .delete()
+                        .eq('user_id', userId)
+                        .in('id', orphanedCartIds)
+                ).then(({ error }) => {
+                    if (error) console.warn('[Cart Orphan Prune Note]:', error.message);
+                }).catch(() => { });
+            }
 
             // 🏬 Resolve dark store inventory for the specified hostel
             let cleanHostel = (hostelId && hostelId !== 'all' && hostelId !== 'ALL') ? String(hostelId).trim().toUpperCase() : null;
@@ -1812,7 +1834,7 @@ const supabaseDb = {
                 }
             }
 
-            const items = rawItems.map(item => {
+            const items = validRawItems.map(item => {
                 const prod = item.products || {};
                 const formatted = supabaseDb.products && typeof supabaseDb.products._formatProduct === 'function'
                     ? supabaseDb.products._formatProduct(prod)
@@ -2086,13 +2108,13 @@ const supabaseDb = {
                 if (error) throw new Error(`Cart clear error: ${error.message}`);
             },
 
-        async mergeCart(guestUserId, targetUserId) {
-                return await this.mergeGuestCart(guestUserId, targetUserId);
+        async mergeCart(guestUserId, targetUserId, hostelId = null) {
+                return await this.mergeGuestCart(guestUserId, targetUserId, hostelId);
             },
 
-        async mergeGuestCart(guestUserId, targetUserId) {
+        async mergeGuestCart(guestUserId, targetUserId, hostelId = null) {
                 if (!guestUserId || !targetUserId || guestUserId === targetUserId) {
-                    return await this.getCart(targetUserId || guestUserId);
+                    return await this.getCart(targetUserId || guestUserId, hostelId);
                 }
                 const supabase = getSupabaseClient();
                 if (!supabase) return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
@@ -2110,13 +2132,56 @@ const supabaseDb = {
                         guestMap.set(item.product_id, (guestMap.get(item.product_id) || 0) + (Number(item.quantity) || 1));
                     }
 
+                    // Prevent old abandoned cart rows on targetUserId (e.g. another hostel) from creating
+                    // a mixed-hostel zombie cart when merging active guest items.
+                    if (guestMap.size > 0) {
+                        try {
+                            const existingTargetCart = await this.getCart(targetUserId, hostelId);
+                            const existingItems = Array.isArray(existingTargetCart?.items) ? existingTargetCart.items : [];
+                            if (existingItems.length > 0) {
+                                const hostelGroupService = require('../services/hostelGroupService');
+                                await hostelGroupService.init().catch(() => { });
+                                const normTok = (h) => String(h || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+                                let activeTargetHostel = hostelId;
+                                if (!activeTargetHostel) {
+                                    const firstGuestPid = Array.from(guestMap.keys())[0];
+                                    const firstGuestProd = await supabaseDb.products.getById(firstGuestPid, null).catch(() => null);
+                                    if (firstGuestProd && !firstGuestProd.is_campus_baseline) {
+                                        activeTargetHostel = firstGuestProd.hostel_id || firstGuestProd.origin_hostel || null;
+                                    }
+                                }
+
+                                if (activeTargetHostel) {
+                                    const activeTok = normTok(activeTargetHostel);
+                                    const hasIncompatibleTarget = existingItems.some(it => {
+                                        if (it.deleted) return true;
+                                        if (it.is_campus_baseline) return false;
+                                        const assigned = Array.isArray(it.assigned_hostels) && it.assigned_hostels.length > 0
+                                            ? it.assigned_hostels.map(normTok)
+                                            : null;
+                                        if (assigned) return !assigned.includes(activeTok);
+                                        const itemHostel = it.origin_hostel || it.hostel_id || 'BH-13';
+                                        if (normTok(itemHostel) === activeTok) return false;
+                                        return hostelGroupService.getSharedPoolId(itemHostel) !== hostelGroupService.getSharedPoolId(activeTargetHostel);
+                                    });
+                                    if (hasIncompatibleTarget) {
+                                        await this.clearCart(targetUserId);
+                                    }
+                                }
+                            }
+                        } catch (compatErr) {
+                            console.warn('[Cart Merge Compatibility Check Note]:', compatErr.message);
+                        }
+                    }
+
                     for (const [productId, guestQty] of guestMap.entries()) {
-                        await this.addItem(targetUserId, productId, guestQty);
+                        await this.addItem(targetUserId, productId, guestQty, hostelId);
                     }
                     await this.clearCart(guestUserId);
                 }
 
-                return await this.getCart(targetUserId);
+                return await this.getCart(targetUserId, hostelId);
             }
         },
 

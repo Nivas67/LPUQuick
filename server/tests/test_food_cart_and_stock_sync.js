@@ -624,6 +624,76 @@ async function runTests() {
         assert.strictEqual(ind3.status, 400, 'Adding BH-1 isolated item must still fail with 400');
         assert.strictEqual(ind3.data.code, 'MIXED_HOSTELS');
         console.log('   [PASS] Scenario 6: Independent GH-12 multi-food cart works in any order while preserving BH-1 isolation.\n');
+
+        // ------------------------------------------------------------------
+        // SCENARIO 7: Orphaned/deleted product row in cart_items must NOT poison food cart with BH-13 error
+        // ------------------------------------------------------------------
+        console.log('7. Testing orphaned/deleted cart_items cleanup when adding LPU Quick Food...');
+        const guestOrphan = 'guest_orphan_probe';
+        cookieJar = '';
+        tables.cart_items.set('orphan_row_1', {
+            id: 'orphan_row_1',
+            user_id: guestOrphan,
+            product_id: 'prod_permanently_deleted_legacy',
+            quantity: 1
+        });
+        const rOrph1 = await api('/api/cart/set-quantity', {
+            method: 'POST',
+            headers: { 'x-hostel-id': 'GH-1' },
+            body: JSON.stringify({ userId: guestOrphan, productId: 'prod_coffee', quantity: 1, hostel_id: 'GH-1' })
+        });
+        assert.strictEqual(rOrph1.status, 200, `Adding Coffee with orphaned row must succeed, got ${rOrph1.status}: ${JSON.stringify(rOrph1.data)}`);
+        await new Promise(r => setTimeout(r, 20));
+        assert.strictEqual(tables.cart_items.has('orphan_row_1'), false, 'Orphaned cart_items row must be pruned from DB');
+        const rOrph2 = await api('/api/cart/set-quantity', {
+            method: 'POST',
+            headers: { 'x-hostel-id': 'GH-1' },
+            body: JSON.stringify({ userId: guestOrphan, productId: 'prod_maggie', quantity: 1, hostel_id: 'GH-1' })
+        });
+        assert.strictEqual(rOrph2.status, 200, 'Adding Double Masala Maggie after orphan cleanup must return 200');
+        assert.ok(ind3.data.cart_hostel && ind3.data.product_hostel, 'MIXED_HOSTELS error must include cart_hostel and product_hostel metadata');
+        console.log('   [PASS] Scenario 7: Orphaned cart rows auto-pruned cleanly with zero BH-13 conflict.\n');
+
+        // ------------------------------------------------------------------
+        // SCENARIO 8: Signed-in guest merge drops stale incompatible target items & client recovery hooks match
+        // ------------------------------------------------------------------
+        console.log('8. Testing mergeGuestCart conflict guard & client Clear & Retry + SW cache parity...');
+        const staleCustomer = 'cust_stale_merge';
+        const staleGuest = 'guest_fresh_food';
+        tables.cart_items.set('stale_bh1_row', {
+            id: 'stale_bh1_row',
+            user_id: staleCustomer,
+            product_id: 'prod_bh1_only',
+            quantity: 1
+        });
+        tables.cart_items.set('guest_coffee_row', {
+            id: 'guest_coffee_row',
+            user_id: staleGuest,
+            product_id: 'prod_coffee',
+            quantity: 2
+        });
+        const merged = await supabaseDb.cart.mergeGuestCart(staleGuest, staleCustomer, 'GH-1');
+        assert.ok(Array.isArray(merged.items) && merged.items.length === 1, 'Merged cart should contain only fresh GH-1 Coffee');
+        assert.strictEqual(merged.items[0].product_id, 'prod_coffee');
+        const afterMerge = await supabaseDb.cart.addItem(staleCustomer, 'prod_maggie', 1, 'GH-1');
+        assert.strictEqual(afterMerge.items.length, 2, 'Adding 2nd LPU Quick Food item after login cart merge must keep both items');
+
+        const apiJsSrc = fs.readFileSync(path.join(root, 'client/js/api.js'), 'utf8');
+        const appJsSrc = fs.readFileSync(path.join(root, 'client/js/app.js'), 'utf8');
+        const swJsSrc = fs.readFileSync(path.join(root, 'client/sw.js'), 'utf8');
+        const idxHtmlSrc = fs.readFileSync(path.join(root, 'client/index.html'), 'utf8');
+        assert.ok(apiJsSrc.includes('showMixedHostelClearPrompt') && apiJsSrc.includes('clearCartCache()'), 'api.js must wire mixed hostel reset & clearCartCache');
+        assert.ok(appJsSrc.includes('window.showMixedHostelClearPrompt'), 'app.js must implement interactive Clear & Add prompt');
+        assert.ok(swJsSrc.includes('lpuquick-pwa-v41-cart-sync') && swJsSrc.includes('fetchWithTimeout(event.request, 2200)'), 'sw.js must use v41 Network-First shell fetch');
+        assert.ok(idxHtmlSrc.includes('api.js?v=20261209_cart_sync2') && idxHtmlSrc.includes('app.js?v=20261209_cart_sync2'), 'index.html must bump cart_sync2 cache busters');
+        for (const rel of ['client/js/api.js', 'client/js/app.js', 'client/sw.js', 'client/index.html']) {
+            const pubRel = rel.replace(/^client\//, 'public/');
+            const hA = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, rel))).digest('hex');
+            const hB = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, pubRel))).digest('hex');
+            assert.strictEqual(hA, hB, `Mirror parity mismatch: ${rel} vs ${pubRel}`);
+        }
+        console.log('   [PASS] Scenario 8: Guest merge isolation, Clear & Add UX, SW Network-First & mirror parity verified.\n');
+
         console.log('🎉 ALL FOOD CART & STOCK SYNC REGRESSION TESTS PASSED!');
     } finally {
         server.close();
