@@ -1,5 +1,5 @@
-// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.06-V39)
-const CACHE_NAME = 'lpuquick-pwa-v39-fast-boot';
+// LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.09-V40)
+const CACHE_NAME = 'lpuquick-pwa-v40-stock-sync';
 const API_CACHE_NAME = 'lpuquick-api-cache-v4';
 
 // Core lightweight shell assets only (avoid eager multi-MB assets on install)

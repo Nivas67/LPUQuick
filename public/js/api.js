@@ -1198,6 +1198,10 @@ const api = {
         categoriesCacheTime = 0;
         categoriesCacheHostel = null;
         window.__fullCatalogIndexed = false;
+        window.__earlyHomeFetch = null;
+        if (window.__homeInFlight && typeof window.__homeInFlight.clear === 'function') {
+            window.__homeInFlight.clear();
+        }
         if (productsMemoryCache && typeof productsMemoryCache.clear === 'function') {
             productsMemoryCache.clear();
         }
@@ -1227,7 +1231,7 @@ const api = {
         }
     },
 
-    patchCachedProduct(productId, patch = {}) {
+    patchCachedProduct(productId, patch = {}, hostelId = null) {
         if (!productId || !patch) return;
         if (window.__cachedProducts && window.__cachedProducts.has(productId)) {
             window.__cachedProducts.set(productId, { ...window.__cachedProducts.get(productId), ...patch });
@@ -1250,6 +1254,41 @@ const api = {
                     productsMemoryCache.set(key, val);
                 }
             }
+        }
+        if (typeof localStorage !== 'undefined') {
+            try {
+                const targetNorm = hostelId ? String(hostelId).trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+                for (let i = localStorage.length - 1; i >= 0; i--) {
+                    const k = localStorage.key(i);
+                    if (!k || !k.startsWith('lpuquick_home_snap_v1:')) continue;
+                    if (targetNorm) {
+                        const keyHostel = k.slice('lpuquick_home_snap_v1:'.length).toUpperCase().replace(/[^A-Z0-9]/g, '');
+                        if (keyHostel && keyHostel !== targetNorm) continue;
+                    }
+                    try {
+                        const snap = JSON.parse(localStorage.getItem(k) || 'null');
+                        if (!snap || !Array.isArray(snap.all_products)) continue;
+                        let changed = false;
+                        ['all_products', 'default_buy_again'].forEach(listKey => {
+                            if (Array.isArray(snap[listKey])) {
+                                snap[listKey] = snap[listKey].map(item => {
+                                    if (item && item.id === productId) {
+                                        changed = true;
+                                        return { ...item, ...patch };
+                                    }
+                                    return item;
+                                });
+                            }
+                        });
+                        if (changed) {
+                            const serialized = JSON.stringify(snap);
+                            if (serialized.length <= 450000) {
+                                localStorage.setItem(k, serialized);
+                            }
+                        }
+                    } catch (e2) { }
+                }
+            } catch (e) { }
         }
     },
 

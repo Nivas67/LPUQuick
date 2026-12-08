@@ -3995,6 +3995,10 @@
                                     placeholder="Search food items..."
                                     class="w-full pl-8 pr-3 py-1.5 bg-white border border-[#DADCE0] rounded-xl text-xs focus:border-amber-500 outline-none">
                             </div>
+                            <select id="food-products-hostel-filter" onchange="onFoodProductsHostelFilterChange(this.value)"
+                                class="text-xs border border-amber-300 rounded-xl px-2.5 py-1.5 bg-white text-amber-950 font-bold outline-none cursor-pointer">
+                                <option value="ALL">🏢 All Campus Hostels</option>
+                            </select>
                             <select id="food-products-filter-status" onchange="filterFoodDeptProducts()"
                                 class="text-xs border border-[#DADCE0] rounded-xl px-2.5 py-1.5 bg-white text-[#181c1f] font-semibold outline-none cursor-pointer">
                                 <option value="all">All Availability</option>
@@ -9720,7 +9724,7 @@
     <div id="partner-modal-container"></div>
 
     <!-- Application Script Reference -->
-    <script src="/ad-new/js/admin.js?v=20261208_order_sync1"></script>
+    <script src="/ad-new/js/admin.js?v=20261209_stock_sync1"></script>
 
     <!-- Food Order Full Receipt Details Modal -->
     <div id="modal-food-order-details"

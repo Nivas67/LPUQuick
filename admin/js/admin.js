@@ -693,7 +693,7 @@ function applyAdminRolePermissions(profile) {
     if (!isOwner) {
         if (myAssignedHostels.length === 1) {
             const single = myAssignedHostels[0];
-            ['products-hostel-filter', 'inventory-hostel-filter', 'orders-hostel-filter', 'dr-hostel-filter', 'lock-hostel-filter'].forEach(id => {
+            ['products-hostel-filter', 'inventory-hostel-filter', 'orders-hostel-filter', 'dr-hostel-filter', 'lock-hostel-filter', 'food-products-hostel-filter'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) {
                     el.value = single;
@@ -705,10 +705,11 @@ function applyAdminRolePermissions(profile) {
                 activeAdminHostelFilter.products = single;
                 activeAdminHostelFilter.inventory = single;
                 activeAdminHostelFilter.clientLock = single;
+                activeAdminHostelFilter.foodProducts = single;
             }
         } else if (myAssignedHostels.length > 1) {
             // Enable selector so admin can view all assigned hostels or pick a specific one
-            ['products-hostel-filter', 'inventory-hostel-filter', 'orders-hostel-filter', 'dr-hostel-filter', 'lock-hostel-filter'].forEach(id => {
+            ['products-hostel-filter', 'inventory-hostel-filter', 'orders-hostel-filter', 'dr-hostel-filter', 'lock-hostel-filter', 'food-products-hostel-filter'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) {
                     el.disabled = false;
@@ -720,6 +721,7 @@ function applyAdminRolePermissions(profile) {
                 activeAdminHostelFilter.products = 'ALL';
                 activeAdminHostelFilter.inventory = 'ALL';
                 activeAdminHostelFilter.clientLock = 'ALL';
+                activeAdminHostelFilter.foodProducts = 'ALL';
             }
         }
     }
@@ -2641,14 +2643,20 @@ async function executeStockMutation({ productId, targetHostel, optimisticStock, 
     const prevStockUpdatedAt = p ? (p.stock_updated_at || null) : null;
     const optimisticInStock = optimisticStock > 0;
 
+    const fp = Array.isArray(foodProductsCache) ? foodProductsCache.find(x => x.id === productId) : null;
     if (p) {
         p.stock_left = optimisticStock;
         p.in_stock = optimisticInStock;
         registerRecentStockUpdate(productId, optimisticStock, optimisticInStock, targetHostel, { pending: true });
         try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
     }
+    if (fp) {
+        fp.stock_left = optimisticStock;
+        fp.in_stock = optimisticInStock;
+    }
     filterProducts();
     if (typeof filterInventory === 'function') filterInventory();
+    if (typeof filterFoodDeptProducts === 'function' && activeView === 'food-dept') filterFoodDeptProducts();
 
     try {
         const res = await fetchWithTimeout('/api/products/admin/adjust-stock', {
@@ -2669,8 +2677,14 @@ async function executeStockMutation({ productId, targetHostel, optimisticStock, 
                 p.stock_updated_at = data.latestStock.updated_at || p.stock_updated_at;
                 try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
             }
+            if (fp && data.latestStock) {
+                fp.stock_left = Number(data.latestStock.stock_left) || 0;
+                fp.in_stock = Boolean(data.latestStock.in_stock);
+                fp.stock_updated_at = data.latestStock.updated_at || fp.stock_updated_at;
+            }
             if (typeof loadProducts === 'function') await loadProducts(true);
             if (typeof loadInventory === 'function') await loadInventory(true);
+            if (typeof fetchFoodDeptProducts === 'function' && activeView === 'food-dept') await fetchFoodDeptProducts();
             const conflictMsg = data.error || 'Another admin updated this product stock just before you. Latest stock loaded.';
             if (typeof showToast === 'function') showToast(conflictMsg, 'warning');
             alert(conflictMsg);
@@ -2691,8 +2705,14 @@ async function executeStockMutation({ productId, targetHostel, optimisticStock, 
             });
             try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
         }
+        if (fp) {
+            fp.stock_left = data.stock_left;
+            fp.in_stock = data.in_stock;
+            fp.stock_updated_at = data.stock_updated_at || fp.stock_updated_at;
+        }
         filterProducts();
         if (typeof filterInventory === 'function') filterInventory();
+        if (typeof filterFoodDeptProducts === 'function' && activeView === 'food-dept') filterFoodDeptProducts();
         if (successToastMsg && typeof showToast === 'function') {
             showToast(typeof successToastMsg === 'function' ? successToastMsg(data) : successToastMsg, 'success');
         }
@@ -2706,6 +2726,12 @@ async function executeStockMutation({ productId, targetHostel, optimisticStock, 
             try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
             filterProducts();
             if (typeof filterInventory === 'function') filterInventory();
+        }
+        if (fp) {
+            fp.stock_left = prevStock;
+            fp.in_stock = prevInStock;
+            fp.stock_updated_at = prevStockUpdatedAt;
+            if (typeof filterFoodDeptProducts === 'function' && activeView === 'food-dept') filterFoodDeptProducts();
         }
         const errMsg = 'Stock update failed: ' + err.message;
         if (typeof showToast === 'function') showToast(errMsg, 'error');
@@ -7496,6 +7522,7 @@ function handleRealtimeCatalogUpdate(data) {
 
     if (typeof loadProducts === 'function') loadProducts(true);
     if (typeof loadInventory === 'function') loadInventory(true);
+    if (typeof fetchFoodDeptProducts === 'function' && activeView === 'food-dept') fetchFoodDeptProducts();
 }
 
 // Handle real-time inventory update
@@ -7503,28 +7530,37 @@ function handleRealtimeInventoryUpdate(data) {
     if (!data) return;
     const { productId, stock_left, in_stock, hostel_id } = data;
 
-    // Strict Dark-Store Hostel Isolation: Only update in-memory cache if viewing matching hostel (or ALL)
+    // Strict Dark-Store Hostel Isolation: Only update in-memory cache if viewing matching hostel (or sibling/ALL)
+    const activeScope = activeView === 'inventory'
+        ? 'inventory'
+        : (activeView === 'food-dept' ? 'foodProducts' : 'products');
     const currentFilter = (typeof getActiveAdminHostelFilter === 'function')
-        ? getActiveAdminHostelFilter(activeView === 'inventory' ? 'inventory' : 'products')
+        ? getActiveAdminHostelFilter(activeScope)
         : null;
 
     if (hostel_id && currentFilter && String(currentFilter).toUpperCase() !== 'ALL') {
         const normEvent = String(hostel_id).toLowerCase().replace(/[^a-z0-9]/g, '');
         const normFilter = String(currentFilter).toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (normEvent !== normFilter) {
+        const sharedMatches = Array.isArray(data.shared_hostels)
+            && data.shared_hostels.some(h => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '') === normFilter);
+        if (normEvent !== normFilter && !sharedMatches) {
             // Event is for a different hostel dark-store; do not overwrite current view
             return;
         }
     }
 
     // Record as confirmed realtime server state (only supersedes fetches older than now)
-    registerRecentStockUpdate(productId, stock_left, in_stock, hostel_id, {
+    const regOpts = {
         pending: false,
         confirmedAt: Date.now(),
         stock_updated_at: data.timestamp || null
-    });
+    };
+    registerRecentStockUpdate(productId, stock_left, in_stock, hostel_id || currentFilter, regOpts);
+    if (Array.isArray(data.shared_hostels)) {
+        data.shared_hostels.forEach(sib => registerRecentStockUpdate(productId, stock_left, in_stock, sib, regOpts));
+    }
 
-    // Update products cache in-place
+    // Update both productsCache and foodProductsCache in-place
     const p = productsCache.find(x => x.id === productId);
     if (p) {
         p.stock_left = stock_left;
@@ -7534,6 +7570,15 @@ function handleRealtimeInventoryUpdate(data) {
     } else {
         if (typeof loadProducts === 'function') loadProducts(true);
         if (typeof loadInventory === 'function') loadInventory(true);
+    }
+
+    const fp = Array.isArray(foodProductsCache) ? foodProductsCache.find(x => x.id === productId) : null;
+    if (fp) {
+        fp.stock_left = stock_left;
+        fp.in_stock = in_stock;
+        if (data.timestamp) fp.stock_updated_at = data.timestamp;
+    } else if (activeView === 'food-dept' && typeof fetchFoodDeptProducts === 'function') {
+        fetchFoodDeptProducts();
     }
 
     // Surgically recalculate total stock KPI without full network reload
@@ -7546,6 +7591,7 @@ function handleRealtimeInventoryUpdate(data) {
     // Refresh current view in-place
     if (activeView === 'inventory') filterInventory();
     else if (activeView === 'products') filterProducts();
+    else if (activeView === 'food-dept' && typeof filterFoodDeptProducts === 'function') filterFoodDeptProducts();
 }
 
 // Handle Incoming Order in Real-Time (Strict Single Alert Deduplication)
@@ -9288,7 +9334,8 @@ let activeAdminHostelFilter = {
     inventory: 'ALL',
     orders: 'ALL',
     dailyRevenue: 'ALL',
-    clientLock: 'ALL'
+    clientLock: 'ALL',
+    foodProducts: 'ALL'
 };
 
 function getActiveAdminHostelFilter(view = 'products') {
@@ -9323,6 +9370,7 @@ function populateHostelDropdowns() {
         { id: 'orders-hostel-filter', view: 'orders', allowAll: true },
         { id: 'dr-hostel-filter', view: 'dailyRevenue', allowAll: true },
         { id: 'lock-hostel-filter', view: 'clientLock', allowAll: true },
+        { id: 'food-products-hostel-filter', view: 'foodProducts', allowAll: true },
         { id: 'form-product-hostel', view: null, allowAll: false }
     ];
 
@@ -9426,6 +9474,11 @@ function onProductsHostelFilterChange(val) {
 function onInventoryHostelFilterChange(val) {
     activeAdminHostelFilter.inventory = val;
     loadInventory(true);
+}
+
+function onFoodProductsHostelFilterChange(val) {
+    activeAdminHostelFilter.foodProducts = val;
+    if (typeof fetchFoodDeptProducts === 'function') fetchFoodDeptProducts();
 }
 
 function onOrdersHostelFilterChange(val) {
@@ -10001,6 +10054,7 @@ window.populateHostelDropdowns = populateHostelDropdowns;
 window.getActiveAdminHostelFilter = getActiveAdminHostelFilter;
 window.onProductsHostelFilterChange = onProductsHostelFilterChange;
 window.onInventoryHostelFilterChange = onInventoryHostelFilterChange;
+window.onFoodProductsHostelFilterChange = onFoodProductsHostelFilterChange;
 window.onOrdersHostelFilterChange = onOrdersHostelFilterChange;
 window.loadHostels = loadHostels;
 window.openHostelModal = openHostelModal;
@@ -16215,18 +16269,31 @@ window.isOrderFoodDept = isOrderFoodDept;
 
 let foodProductsCache = [];
 let foodOrdersFilterActive = 'all';
+let currentFoodProductsRequestSeq = 0;
 
 async function fetchFoodDeptProducts() {
+    const reqSeq = ++currentFoodProductsRequestSeq;
+    const fetchStartedAt = Date.now();
     try {
-        const targetHostel = (typeof getActiveLockHostel === 'function' ? getActiveLockHostel() : null) || 'BH-13';
-        const res = await fetch('/api/food/products?hostel_id=' + encodeURIComponent(targetHostel), { headers: getAuthHeaders() });
+        const isOwner = isPlatformOwner(currentAdminProfile);
+        const filterHostel = typeof getActiveAdminHostelFilter === 'function' ? getActiveAdminHostelFilter('foodProducts') : null;
+        const targetHostel = filterHostel || (isOwner ? 'ALL' : (currentAdminProfile?.assigned_hostel_id || 'ALL'));
+        const res = await fetchWithTimeout(`/api/food/products?hostel_id=${encodeURIComponent(targetHostel)}&force=true&_t=${fetchStartedAt}`, {
+            headers: getAuthHeaders(),
+            cache: 'no-store'
+        }, 10000);
+        if (reqSeq !== currentFoodProductsRequestSeq) return;
         if (res.ok) {
             const data = await res.json();
-            if (data.success && Array.isArray(data.products) && data.products.length > 0) {
-                foodProductsCache = data.products;
-                renderFoodDeptProducts(foodProductsCache);
+            if (reqSeq !== currentFoodProductsRequestSeq) return;
+            if (data.success && Array.isArray(data.products)) {
+                foodProductsCache = reconcileWithRecentStockUpdates(data.products, targetHostel !== 'ALL' ? targetHostel : null, fetchStartedAt);
+                filterFoodDeptProducts();
                 return;
             }
+        } else if (res.status === 401) {
+            handleAdminAuthError(res);
+            return;
         }
     } catch (e) {
         console.warn('[Fetch Food Products API Notice]:', e.message);
@@ -16236,7 +16303,8 @@ async function fetchFoodDeptProducts() {
     let list = Array.isArray(productsCache) ? productsCache : [];
     if (list.length === 0) {
         try {
-            const pRes = await fetch('/api/products?includeInactive=true', { headers: getAuthHeaders() });
+            const filterHostel = typeof getActiveAdminHostelFilter === 'function' ? getActiveAdminHostelFilter('foodProducts') : null;
+            const pRes = await fetchWithTimeout(`/api/products?includeInactive=true${filterHostel ? `&hostel_id=${encodeURIComponent(filterHostel)}` : ''}&force=true&_t=${Date.now()}`, { headers: getAuthHeaders() }, 8000);
             if (pRes.ok) {
                 const pData = await pRes.json();
                 list = pData.products || [];
@@ -16254,7 +16322,7 @@ async function fetchFoodDeptProducts() {
             if (/bhelpuri|namkeen|bhujia|chips|wafer|biscuit|cookie|kurkure|crisp|sev|mixture|top ramen|yippee|cup noodles|crax|parle|britannia|oreo|lays|lay's/i.test(n)) return false;
             return c === "quick's instant food" || c === "quicks instant food" || sc === "quick's instant food" || sc === "quicks instant food" || (c.includes('food') && !c.includes('snacks') && !c.includes('grocery'));
         });
-        renderFoodDeptProducts(foodProductsCache);
+        filterFoodDeptProducts();
     } else {
         renderFoodDeptProducts([]);
     }
@@ -16334,7 +16402,7 @@ function renderFoodDeptProducts(products) {
                 <td class="p-3.5">
                     <div class="inline-flex items-center gap-1.5 bg-white border border-[#DADCE0] rounded-xl px-2 py-1 shadow-2xs">
                         <button type="button" onclick="updateFoodItemStock('${escapeJsArg(p.id)}', ${stock - 1})" class="w-6 h-6 flex items-center justify-center rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-black text-xs cursor-pointer active:scale-95">−</button>
-                        <button type="button" onclick="promptCustomStock('${escapeJsArg(p.id)}', '${escapeJsArg(p.name || '')}', ${stock})" class="font-bold text-xs text-[#181c1f] px-1 hover:text-amber-700 cursor-pointer" title="Click to enter exact stock">${stock}</button>
+                        <button type="button" onclick="promptFoodItemStock('${escapeJsArg(p.id)}', '${escapeJsArg(p.name || '')}', ${stock})" class="font-bold text-xs text-[#181c1f] px-1 hover:text-amber-700 cursor-pointer" title="Click to enter exact stock">${stock}</button>
                         <button type="button" onclick="updateFoodItemStock('${escapeJsArg(p.id)}', ${stock + 1})" class="w-6 h-6 flex items-center justify-center rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-black text-xs cursor-pointer active:scale-95">+</button>
                     </div>
                 </td>
@@ -16372,44 +16440,136 @@ function filterFoodDeptProducts() {
 }
 window.filterFoodDeptProducts = filterFoodDeptProducts;
 
+async function promptFoodItemStock(productId, name, current) {
+    const prod = foodProductsCache.find(x => x.id === productId);
+    const prevStock = prod ? (prod.stock_left !== undefined ? Number(prod.stock_left) : 0) : (current !== undefined ? Number(current) : 0);
+    const input = prompt(`Enter exact stock quantity for "${name || prod?.name || 'Food Item'}":`, prevStock);
+    if (input === null) return;
+    const parsed = parseInt(input, 10);
+    if (isNaN(parsed) || parsed < 0 || String(parsed) !== String(input).trim()) {
+        alert('Please enter a valid non-negative integer.');
+        return;
+    }
+    await updateFoodItemStock(productId, parsed);
+}
+window.promptFoodItemStock = promptFoodItemStock;
+
 async function updateFoodItemStock(productId, newStock) {
     const safeStock = Math.max(0, Number(newStock) || 0);
     const prod = foodProductsCache.find(x => x.id === productId);
-    const activeHostel = prod?.hostel_id || (typeof getActiveLockHostel === 'function' ? getActiveLockHostel() : null) || currentAdminProfile?.assigned_hostel_id || 'BH-13';
+    const activeFoodFilter = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('foodProducts') : 'ALL';
+    const isOwner = isPlatformOwner(currentAdminProfile);
+    const rawHostel = (activeFoodFilter && activeFoodFilter !== 'ALL')
+        ? canonicalAdminHostel(activeFoodFilter)
+        : (prod?.hostel_id || prod?.origin_hostel || currentAdminProfile?.assigned_hostel_id || 'BH-13');
+    const targetHostel = rawHostel === 'ALL' ? (prod?.origin_hostel || 'BH-13') : (canonicalAdminHostel(rawHostel) || rawHostel);
+
+    const mutationKey = getRecentStockKey(productId, targetHostel);
+    if (inflightStockMutations.has(mutationKey)) return;
+    inflightStockMutations.add(mutationKey);
+
+    const prevStock = prod ? (prod.stock_left !== undefined ? Number(prod.stock_left) : 0) : 0;
+    const prevInStock = prod ? Boolean(prod.in_stock) : false;
+    const prevUpdatedAt = prod ? (prod.stock_updated_at || null) : null;
+    const pGlob = (typeof productsCache !== 'undefined') ? productsCache.find(x => x.id === productId) : null;
+
+    if (prod) {
+        prod.stock_left = safeStock;
+        prod.in_stock = safeStock > 0;
+    }
+    if (pGlob) {
+        pGlob.stock_left = safeStock;
+        pGlob.in_stock = safeStock > 0;
+    }
+    registerRecentStockUpdate(productId, safeStock, safeStock > 0, targetHostel, { pending: true });
+    filterFoodDeptProducts();
+    if (typeof filterProducts === 'function') filterProducts();
+    if (typeof filterInventory === 'function') filterInventory();
+
     try {
-        const res = await fetch(`/api/food/products/${productId}/stock`, {
+        const res = await fetchWithTimeout(`/api/food/products/${productId}/stock`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
             body: JSON.stringify({
-                hostel_id: activeHostel === 'ALL' ? (prod?.origin_hostel || 'BH-13') : activeHostel,
+                hostel_id: targetHostel,
                 stock_left: safeStock,
-                in_stock: safeStock > 0
+                in_stock: safeStock > 0,
+                ...(isOwner && activeFoodFilter === 'ALL' ? { sync_assigned_hostels: true } : {}),
+                expected_stock_updated_at: prevUpdatedAt
             })
-        });
-        const data = await res.json();
-        if (data.success) {
+        }, 12000);
+        if (res.status === 401) {
+            handleAdminAuthError(res);
+            return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 || data.code === 'CONFLICT') {
+            clearRecentStockUpdate(productId, targetHostel);
+            await fetchFoodDeptProducts();
+            showToast(data.error || 'Stock was updated by another admin. Latest values loaded.', 'warning');
+            return;
+        }
+        if (res.ok && data.success) {
+            const finalStock = data.stock_left !== undefined ? Number(data.stock_left) : safeStock;
+            const finalInStock = data.in_stock !== undefined ? Boolean(data.in_stock) : (finalStock > 0);
+            const finalUpdatedAt = data.stock_updated_at || data.product?.stock_updated_at || prevUpdatedAt;
             if (prod) {
-                prod.stock_left = safeStock;
-                prod.in_stock = safeStock > 0;
+                prod.stock_left = finalStock;
+                prod.in_stock = finalInStock;
+                prod.stock_updated_at = finalUpdatedAt;
             }
-            const pGlob = (typeof productsCache !== 'undefined') ? productsCache.find(x => x.id === productId) : null;
             if (pGlob) {
-                pGlob.stock_left = safeStock;
-                pGlob.in_stock = safeStock > 0;
+                pGlob.stock_left = finalStock;
+                pGlob.in_stock = finalInStock;
+                pGlob.stock_updated_at = finalUpdatedAt;
+                try { localStorage.setItem('lpuquick_admin_products_cache', JSON.stringify(productsCache)); } catch (e) { }
             }
-            renderFoodDeptProducts(foodProductsCache);
-            showToast(`Stock updated to ${safeStock}`, 'success');
+            registerRecentStockUpdate(productId, finalStock, finalInStock, data.hostel_id || targetHostel, {
+                pending: false,
+                confirmedAt: Date.now(),
+                stock_updated_at: finalUpdatedAt || null
+            });
+            filterFoodDeptProducts();
+            if (typeof filterProducts === 'function') filterProducts();
+            if (typeof filterInventory === 'function') filterInventory();
+            showToast(`Stock updated to ${finalStock} (${data.hostel_id || targetHostel})`, 'success');
         } else {
             throw new Error(data.error || 'Failed to update stock');
         }
     } catch (e) {
+        clearRecentStockUpdate(productId, targetHostel);
+        if (prod) {
+            prod.stock_left = prevStock;
+            prod.in_stock = prevInStock;
+            prod.stock_updated_at = prevUpdatedAt;
+        }
+        if (pGlob) {
+            pGlob.stock_left = prevStock;
+            pGlob.in_stock = prevInStock;
+            pGlob.stock_updated_at = prevUpdatedAt;
+        }
+        filterFoodDeptProducts();
+        if (typeof filterProducts === 'function') filterProducts();
+        if (typeof filterInventory === 'function') filterInventory();
         showToast(e.message, 'error');
+    } finally {
+        inflightStockMutations.delete(mutationKey);
     }
 }
 window.updateFoodItemStock = updateFoodItemStock;
 
 async function toggleFoodItemStock(productId, setInStock) {
-    const targetStock = setInStock ? 5 : 0;
+    const prod = foodProductsCache.find(x => x.id === productId);
+    let targetStock = 0;
+    if (setInStock) {
+        const input = prompt(`Enter exact stock quantity for "${prod?.name || 'Food Item'}":`, (prod?.stock_left > 0 ? prod.stock_left : '5'));
+        if (input === null) return;
+        targetStock = parseInt(input, 10);
+        if (isNaN(targetStock) || targetStock <= 0 || String(targetStock) !== String(input).trim()) {
+            alert('Please enter a positive integer (> 0) to mark this item Available.');
+            return;
+        }
+    }
     await updateFoodItemStock(productId, targetStock);
 }
 window.toggleFoodItemStock = toggleFoodItemStock;

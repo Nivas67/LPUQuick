@@ -302,29 +302,38 @@ const supabaseDb = {
 
         async ensureFreshCache(force = false) {
             const now = Date.now();
-            if (!force && (now - this._lastCatalogVersionCheck < 5000)) {
+            if (!force && (now - (this._lastCatalogVersionCheck || 0) < 750)) {
                 return;
             }
-            this._lastCatalogVersionCheck = now;
-            try {
-                const supabase = getSupabaseClient();
-                if (!supabase) return;
-                const { data, error } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'catalog_version')
-                    .maybeSingle();
-                if (!error && data && data.message) {
-                    const remoteVer = String(data.message);
-                    if (this._localCatalogVersion && this._localCatalogVersion !== remoteVer) {
-                        cache.invalidateProducts();
-                        if (supabaseDb.inventory && supabaseDb.inventory._memoryHostelInventory) {
-                            supabaseDb.inventory._memoryHostelInventory.clear();
+            if (!force && this._catalogVersionPromise) {
+                return this._catalogVersionPromise;
+            }
+            this._catalogVersionPromise = (async () => {
+                try {
+                    const supabase = getSupabaseClient();
+                    if (!supabase) return;
+                    const { data, error } = await supabase
+                        .from('app_availability')
+                        .select('message')
+                        .eq('id', 'catalog_version')
+                        .maybeSingle();
+                    if (!error && data && data.message) {
+                        const remoteVer = String(data.message);
+                        if (this._localCatalogVersion !== remoteVer) {
+                            cache.invalidateProducts();
+                            if (supabaseDb.inventory && supabaseDb.inventory._memoryHostelInventory) {
+                                supabaseDb.inventory._memoryHostelInventory.clear();
+                            }
                         }
+                        this._localCatalogVersion = remoteVer;
                     }
-                    this._localCatalogVersion = remoteVer;
+                    this._lastCatalogVersionCheck = Date.now();
+                } catch (e) { }
+                finally {
+                    this._catalogVersionPromise = null;
                 }
-            } catch (e) { }
+            })();
+            return this._catalogVersionPromise;
         },
 
         async bumpCatalogVersion() {
@@ -545,9 +554,10 @@ const supabaseDb = {
 
         async getAll({ includeInactive = false, category, subcategory, sort, hostel_id, force = false } = {}) {
             const cleanHostel = (hostel_id && hostel_id !== 'all' && hostel_id !== 'ALL') ? this._normalizeHostelCode(hostel_id) : null;
-            const cacheKey = `products:${cleanHostel || 'all'}:${category || 'all'}:${subcategory || 'all'}:${sort || 'default'}:${includeInactive}`;
             const isFreshRequired = Boolean(force);
             await this.ensureFreshCache(isFreshRequired);
+            const verTag = this._localCatalogVersion || '0';
+            const cacheKey = `products:v_${verTag}:${cleanHostel || 'all'}:${category || 'all'}:${subcategory || 'all'}:${sort || 'default'}:${includeInactive}`;
             if (isFreshRequired) {
                 cache.delete(cacheKey);
             }
@@ -1802,22 +1812,43 @@ const supabaseDb = {
 
             const items = rawItems.map(item => {
                 const prod = item.products || {};
+                const formatted = supabaseDb.products && typeof supabaseDb.products._formatProduct === 'function'
+                    ? supabaseDb.products._formatProduct(prod)
+                    : null;
+                const originHostel = formatted?.origin_hostel
+                    || (supabaseDb.products && typeof supabaseDb.products._extractProductHostel === 'function'
+                        ? supabaseDb.products._extractProductHostel(prod)
+                        : 'BH-13')
+                    || 'BH-13';
                 let stock_left = 0;
                 let in_stock = false;
+                let itemDeleted = false;
+                let resolvedHostel = originHostel;
 
                 if (cleanHostel && hostelInventory) {
-                    const override = hostelInventory[item.product_id];
-                    if (override !== undefined) {
-                        if (override.deleted) {
+                    if (formatted && supabaseDb.products && typeof supabaseDb.products._applyHostelStockOverlay === 'function') {
+                        const overlaid = supabaseDb.products._applyHostelStockOverlay({ ...formatted }, cleanHostel, hostelInventory);
+                        itemDeleted = Boolean(overlaid.deleted);
+                        stock_left = overlaid.deleted ? 0 : Math.max(0, Number(overlaid.stock_left) || 0);
+                        in_stock = Boolean(!overlaid.deleted && overlaid.in_stock && stock_left > 0);
+                        resolvedHostel = overlaid.deleted ? originHostel : (overlaid.hostel_id || cleanHostel);
+                    } else {
+                        const override = hostelInventory[item.product_id];
+                        if (override !== undefined) {
+                            if (override.deleted) {
+                                itemDeleted = true;
+                                stock_left = 0;
+                                in_stock = false;
+                            } else {
+                                stock_left = Math.max(0, Number(override.stock_left) || 0);
+                                in_stock = Boolean(override.in_stock && stock_left > 0);
+                                resolvedHostel = cleanHostel;
+                            }
+                        } else {
                             stock_left = 0;
                             in_stock = false;
-                        } else {
-                            stock_left = Math.max(0, Number(override.stock_left) || 0);
-                            in_stock = Boolean(override.in_stock && stock_left > 0);
+                            resolvedHostel = cleanHostel;
                         }
-                    } else {
-                        stock_left = 0;
-                        in_stock = false;
                     }
                 } else {
                     stock_left = 0;
@@ -1840,12 +1871,16 @@ const supabaseDb = {
                     image_url: prod.image_url || '',
                     in_stock,
                     stock_left,
+                    deleted: itemDeleted,
                     unit: prod.unit || '',
                     size: prod.size || '',
                     category: prod.category || '',
                     subcategory: prod.subcategory || '',
                     tags: prod.tags || '',
-                    hostel_id: cleanHostel || 'BH-13'
+                    origin_hostel: originHostel,
+                    assigned_hostels: formatted?.assigned_hostels || null,
+                    is_campus_baseline: Boolean(formatted?.is_campus_baseline),
+                    hostel_id: resolvedHostel
                 };
             });
 
@@ -3202,10 +3237,10 @@ const supabaseDb = {
 
                         if (items && items.length > 0) {
                             await this.withHostelInventoryMutex(targetHostel, async () => {
-                                let broadcastInventoryUpdate;
+                                let broadcastInvFn;
                                 try {
                                     const rt = require('../realtime');
-                                    broadcastInventoryUpdate = rt.broadcastInventoryUpdate;
+                                    broadcastInvFn = rt.broadcastHostelInventorySync || rt.broadcastInventoryUpdate;
                                 } catch (e) { }
 
                                 for (const item of items) {
@@ -3214,8 +3249,8 @@ const supabaseDb = {
                                     if (pId && qty > 0) {
                                         try {
                                             const updated = await supabaseDb.products.adjustStock(pId, qty, targetHostel);
-                                            if (typeof broadcastInventoryUpdate === 'function') {
-                                                broadcastInventoryUpdate(pId, updated.stock_left, updated.in_stock, targetHostel);
+                                            if (typeof broadcastInvFn === 'function') {
+                                                broadcastInvFn(pId, updated.stock_left, updated.in_stock, targetHostel);
                                             }
                                             console.log(`[Order Restock] Restocked +${qty} units for product ${pId} in ${targetHostel} (New stock: ${updated.stock_left})`);
                                         } catch (pErr) {
@@ -3691,8 +3726,10 @@ const supabaseDb = {
                             try {
                                 const targetHostel = order.hostel_id || 'BH-13';
                                 const updated = await supabaseDb.products.adjustStock(curr.product_id, qtyDiff, targetHostel);
-                                if (typeof broadcastInventoryUpdate === 'function') {
-                                    broadcastInventoryUpdate(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
+                                const rt = require('../realtime');
+                                const bFn = rt.broadcastHostelInventorySync || rt.broadcastInventoryUpdate;
+                                if (typeof bFn === 'function') {
+                                    bFn(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
                                 }
                             } catch (pErr) {
                                 console.warn(`[EditOrder Restock Error]:`, pErr.message);
@@ -3720,8 +3757,10 @@ const supabaseDb = {
                             try {
                                 const targetHostel = order.hostel_id || 'BH-13';
                                 const updated = await supabaseDb.products.adjustStock(curr.product_id, qtyDiff, targetHostel);
-                                if (typeof broadcastInventoryUpdate === 'function') {
-                                    broadcastInventoryUpdate(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
+                                const rt = require('../realtime');
+                                const bFn = rt.broadcastHostelInventorySync || rt.broadcastInventoryUpdate;
+                                if (typeof bFn === 'function') {
+                                    bFn(curr.product_id, updated.stock_left, updated.in_stock, targetHostel);
                                 }
                             } catch (pErr) {
                                 console.warn(`[EditOrder Restock Error]:`, pErr.message);

@@ -104,17 +104,18 @@ router.get('/', async (req, res) => {
             : rawHostel;
         const rawTok = req.cookies?.lpuquick_admin_token || req.headers['authorization'] || req.headers['x-admin-token'] || '';
         const isAdminCaller = Boolean(rawTok && verifyAdminToken(rawTok)?.sub);
-        const wantsFresh = req.query.force === 'true';
-        const forceFresh = isAdminCaller && wantsFresh;
-        const homeCacheTtlMs = forceFresh ? 0 : (wantsFresh ? 3000 : 15000);
+        const wantsFresh = req.query.force === 'true' || Boolean(req.query._t);
+        const forceFresh = isAdminCaller && req.query.force === 'true';
+        const homeCacheTtlMs = forceFresh ? 0 : (wantsFresh ? 1000 : 15000);
 
         if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
-            await supabaseDb.products.ensureFreshCache(forceFresh);
+            await supabaseDb.products.ensureFreshCache(wantsFresh);
         }
 
+        const catalogVer = supabaseDb.products?._localCatalogVersion || '0';
         // 1. Fetch or retrieve global catalog, banners, and user personalization concurrently
-        const homeCacheKey = `home:base:${hostelId}:${tzOffset}`;
-        if (forceFresh) {
+        const homeCacheKey = `home:v_${catalogVer}:base:${hostelId}:${tzOffset}`;
+        if (wantsFresh) {
             cache.delete(homeCacheKey);
         }
         const bannerPromise = getActiveBannersData(forceFresh);

@@ -122,22 +122,95 @@ async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false 
                     }
                 });
 
-                async function checkHostelConflict(userId, productId) {
+                function normHostelToken(h) {
+                    return String(h || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+                }
+
+                function isItemCompatibleWithHostel(item, targetHostel) {
+                    if (!item || !targetHostel) return false;
+                    if (item.deleted) return false;
+                    if (item.is_campus_baseline) return true;
+                    const targetTok = normHostelToken(targetHostel);
+                    if (Array.isArray(item.assigned_hostels) && item.assigned_hostels.length > 0) {
+                        return item.assigned_hostels.some(h => normHostelToken(h) === targetTok);
+                    }
+                    const itemHostel = item.origin_hostel || item.hostel_id || 'BH-13';
+                    if (normHostelToken(itemHostel) === targetTok) return true;
+                    try {
+                        const hostelGroupService = require('../services/hostelGroupService');
+                        return hostelGroupService.getSharedPoolId(itemHostel) === hostelGroupService.getSharedPoolId(targetHostel);
+                    } catch (e) {
+                        return false;
+                    }
+                }
+
+                function areCartItemsCompatible(existingItem, incomingItem) {
+                    if (!existingItem || !incomingItem) return true;
+                    if (existingItem.is_campus_baseline || incomingItem.is_campus_baseline) return true;
+                    const existingHostel = existingItem.origin_hostel || existingItem.hostel_id || 'BH-13';
+                    const incomingHostel = incomingItem.origin_hostel || incomingItem.hostel_id || 'BH-13';
+                    if (normHostelToken(existingHostel) === normHostelToken(incomingHostel)) return true;
+
+                    const existingList = Array.isArray(existingItem.assigned_hostels) && existingItem.assigned_hostels.length > 0
+                        ? existingItem.assigned_hostels.map(normHostelToken)
+                        : null;
+                    const incomingList = Array.isArray(incomingItem.assigned_hostels) && incomingItem.assigned_hostels.length > 0
+                        ? incomingItem.assigned_hostels.map(normHostelToken)
+                        : null;
+
+                    if (existingList && incomingList) {
+                        if (existingList.some(h => incomingList.includes(h))) return true;
+                    } else if (existingList && existingList.includes(normHostelToken(incomingHostel))) {
+                        return true;
+                    } else if (incomingList && incomingList.includes(normHostelToken(existingHostel))) {
+                        return true;
+                    }
+
+                    try {
+                        const hostelGroupService = require('../services/hostelGroupService');
+                        if (hostelGroupService.getSharedPoolId(existingHostel) === hostelGroupService.getSharedPoolId(incomingHostel)) {
+                            return true;
+                        }
+                    } catch (e) { }
+
+                    return false;
+                }
+
+                async function checkHostelConflict(userId, productId, hostelId = null) {
                     try {
                         const [cart, product] = await Promise.all([
-                            supabaseDb.cart.getCart(userId),
-                            supabaseDb.products.getById(productId)
+                            supabaseDb.cart.getCart(userId, hostelId),
+                            supabaseDb.products.getById(productId, hostelId)
                         ]);
 
                         if (cart && Array.isArray(cart.items) && cart.items.length > 0 && product) {
-                            const productHostel = product.hostel_id || 'BH-13';
                             const otherItems = cart.items.filter(it => (it.product_id || it.id) !== productId);
                             if (otherItems.length > 0) {
-                                const existingHostel = otherItems[0]?.hostel_id || 'BH-13';
-                                if (existingHostel.toLowerCase().replace('-', '') !== productHostel.toLowerCase().replace('-', '')) {
+                                if (hostelId) {
+                                    const incompatibleExisting = otherItems.find(it => !isItemCompatibleWithHostel(it, hostelId));
+                                    if (incompatibleExisting) {
+                                        return {
+                                            hasConflict: true,
+                                            cartHostel: incompatibleExisting.origin_hostel || incompatibleExisting.hostel_id || 'BH-13',
+                                            productHostel: product.hostel_id || hostelId
+                                        };
+                                    }
+                                    if (product.deleted) {
+                                        return {
+                                            hasConflict: true,
+                                            cartHostel: hostelId,
+                                            productHostel: product.origin_hostel || product.hostel_id || 'BH-13'
+                                        };
+                                    }
+                                    return { hasConflict: false };
+                                }
+
+                                const productHostel = product.hostel_id || product.origin_hostel || 'BH-13';
+                                const incompatibleExisting = otherItems.find(it => !areCartItemsCompatible(it, product));
+                                if (incompatibleExisting) {
                                     return {
                                         hasConflict: true,
-                                        cartHostel: existingHostel,
+                                        cartHostel: incompatibleExisting.origin_hostel || incompatibleExisting.hostel_id || 'BH-13',
                                         productHostel
                                     };
                                 }
@@ -150,15 +223,16 @@ async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false 
                 // POST /api/cart/check-conflict (Pre-flight conflict checker)
                 router.post('/check-conflict', async (req, res) => {
                     const { userId, productId, incoming_hostel_id, existing_items } = req.body;
+                    const hostelId = getHostelFromReq(req);
                     if (userId && productId) {
                         const actor = await authorizeCartActor(req, res, userId, { allowNewGuestInit: true });
                         if (!actor) return;
-                        const conflict = await checkHostelConflict(userId, productId);
+                        const conflict = await checkHostelConflict(userId, productId, hostelId);
                         return res.json({ conflict: conflict.hasConflict, ...conflict });
                     }
                     if (incoming_hostel_id && Array.isArray(existing_items) && existing_items.length > 0) {
                         const existingHostel = existing_items[0]?.hostel_id || 'BH-13';
-                        const hasConflict = existingHostel.toLowerCase().replace('-', '') !== incoming_hostel_id.toLowerCase().replace('-', '');
+                        const hasConflict = !areCartItemsCompatible(existing_items[0], { hostel_id: incoming_hostel_id });
                         return res.json({ conflict: hasConflict, cartHostel: existingHostel, productHostel: incoming_hostel_id });
                     }
                     return res.json({ conflict: false });
@@ -178,7 +252,7 @@ async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false 
                     if (!actor) return;
 
                     if (quantity > 0) {
-                        const conflict = await checkHostelConflict(userId, productId);
+                        const conflict = await checkHostelConflict(userId, productId, hostelId);
                         if (conflict.hasConflict) {
                             return res.status(400).json({
                                 error: `Your cart contains items from ${conflict.cartHostel}. Clear your cart to add items from ${conflict.productHostel}.`,
@@ -211,7 +285,7 @@ async function authorizeCartActor(req, res, userId, { allowNewGuestInit = false 
                     const actor = await authorizeCartActor(req, res, userId, { allowNewGuestInit: true });
                     if (!actor) return;
 
-                    const conflict = await checkHostelConflict(userId, productId);
+                    const conflict = await checkHostelConflict(userId, productId, hostelId);
                     if (conflict.hasConflict) {
                         return res.status(400).json({
                             error: `Your cart contains items from ${conflict.cartHostel}. Clear your cart to add items from ${conflict.productHostel}.`,

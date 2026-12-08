@@ -161,34 +161,53 @@ function hashUserId(uid) {
                 return statelessSupabaseChannel;
             }
 
+            const pendingSupabaseBroadcasts = new Set();
+
+            function trackSupabaseBroadcast(promise) {
+                if (!promise || typeof promise.then !== 'function') return promise;
+                pendingSupabaseBroadcasts.add(promise);
+                promise.finally(() => pendingSupabaseBroadcasts.delete(promise));
+                return promise;
+            }
+
+            async function flushRealtimeBroadcasts(timeoutMs = 1000) {
+                if (pendingSupabaseBroadcasts.size === 0) return;
+                const inflight = Array.from(pendingSupabaseBroadcasts);
+                try {
+                    await Promise.race([
+                        Promise.allSettled(inflight),
+                        new Promise(resolve => setTimeout(resolve, timeoutMs))
+                    ]);
+                } catch (e) { }
+            }
+
             function broadcastToSupabase(event, payload) {
                 try {
                     const persistentCh = !isStatelessServerless() ? getSupabaseRealtimeChannel() : null;
                     if (persistentCh && persistentCh.state === 'joined') {
-                        persistentCh.send({
+                        return trackSupabaseBroadcast(persistentCh.send({
                             type: 'broadcast',
                             event,
                             payload
                         }).catch(err => {
                             console.warn(`[Supabase Realtime Broadcast Warning] ${event}:`, err.message);
-                        });
-                        return;
+                        }));
                     }
 
-                    // Stateless REST broadcast via httpSend() — zero WebSocket overhead on Vercel Serverless / Fluid Compute
+                    // Stateless REST broadcast via httpSend() — track promise so serverless functions can flush before response closes
                     const ch = getStatelessSupabaseChannel();
                     if (ch) {
                         if (typeof ch.httpSend === 'function') {
-                            ch.httpSend(event, payload).catch(() => {
+                            return trackSupabaseBroadcast(Promise.resolve(ch.httpSend(event, payload)).catch(() => {
                                 return ch.send({ type: 'broadcast', event, payload }).catch(() => { });
-                            });
-                        } else {
-                            ch.send({ type: 'broadcast', event, payload }).catch(() => { });
+                            }));
                         }
+                        return trackSupabaseBroadcast(Promise.resolve(ch.send({ type: 'broadcast', event, payload })).catch(() => { }));
                     }
                 } catch (e) {
                     console.warn(`[Supabase Realtime Hub Error] ${event}:`, e.message);
                 }
+                return Promise.resolve();
             }
 
             function setupRealtime(server) {
@@ -683,21 +702,48 @@ function hashUserId(uid) {
                 try { broadcastToSupabase('ORDER_STATUS_UPDATE', publicStatusPayload); } catch (e) { }
             }
 
+            function getSiblingHostelTargets(hostelId) {
+                if (!hostelId) return [null];
+                const upper = String(hostelId).trim().toUpperCase();
+                if (upper === 'ALL') return ['ALL'];
+                try {
+                    const hostelGroupService = require('./services/hostelGroupService');
+                    const siblings = hostelGroupService.getSiblingHostels(hostelId);
+                    if (Array.isArray(siblings) && siblings.length > 0) {
+                        return Array.from(new Set(siblings));
+                    }
+                } catch (e) { }
+                return [hostelId];
+            }
+
             // Broadcast product/inventory update to all admin sockets AND client sockets
             function broadcastInventoryUpdate(productId, stockLeft, inStock, hostelId = null) {
-                const payload = JSON.stringify({
+                const sharedHostels = getSiblingHostelTargets(hostelId).filter(Boolean);
+                const payloadObj = {
                     type: 'INVENTORY_UPDATE',
                     productId,
                     product_id: productId,
                     stock_left: stockLeft,
                     in_stock: inStock,
                     hostel_id: hostelId || null,
+                    ...(sharedHostels.length > 0 ? { shared_hostels: sharedHostels } : {}),
                     timestamp: new Date().toISOString()
-                });
+                };
+                const payload = JSON.stringify(payloadObj);
 
                 chunkedBroadcast(adminSockets, payload);
                 chunkedBroadcast(clientSockets, payload);
-                try { broadcastToSupabase('INVENTORY_UPDATE', JSON.parse(payload)); } catch (e) { }
+                try { broadcastToSupabase('INVENTORY_UPDATE', payloadObj); } catch (e) { }
+            }
+
+            function broadcastHostelInventorySync(productId, stockLeft, inStock, hostelId = null) {
+                const targets = getSiblingHostelTargets(hostelId);
+                const fn = (module.exports && typeof module.exports.broadcastInventoryUpdate === 'function')
+                    ? module.exports.broadcastInventoryUpdate
+                    : broadcastInventoryUpdate;
+                for (const sib of targets) {
+                    fn(productId, stockLeft, inStock, sib);
+                }
             }
 
             // Broadcast general catalog modification (name, price, mrp, addition, deletion)
@@ -1227,7 +1273,9 @@ module.exports = {
     broadcastStatusUpdate,
     broadcastOrderDeleted,
     broadcastInventoryUpdate,
+    broadcastHostelInventorySync,
     broadcastCatalogUpdate,
+    flushRealtimeBroadcasts,
     broadcastClientLockUpdate,
     broadcastUserBlocked,
     broadcastUserUnblocked,

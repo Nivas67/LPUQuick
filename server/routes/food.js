@@ -6,7 +6,7 @@ const { getSupabaseClient } = require('../supabase');
 const cache = require('../cache');
 const { setRiderStatus } = require('../services/riderAvailability');
 const foodOrderService = require('../services/foodOrderService');
-const { broadcastInventoryUpdate, broadcastCatalogUpdate } = require('../realtime');
+const { broadcastInventoryUpdate, broadcastHostelInventorySync, broadcastCatalogUpdate, flushRealtimeBroadcasts } = require('../realtime');
 
 function isManagerOrOwner(admin) {
     if (!admin) return false;
@@ -32,6 +32,10 @@ function getScopedHostelsForAdmin(admin) {
 }
 
 function broadcastSiblingFoodInventory(productId, stockLeft, inStock, targetHostel) {
+    if (typeof broadcastHostelInventorySync === 'function') {
+        broadcastHostelInventorySync(productId, stockLeft, inStock, targetHostel);
+        return;
+    }
     try {
         const hostelGroupService = require('../services/hostelGroupService');
         const siblings = hostelGroupService.getSiblingHostels(targetHostel);
@@ -625,10 +629,15 @@ router.put('/cooks/:id/hostels', requireAdmin, requireRole('owner'), async (req,
 // GET /api/food/products
 router.get('/products', requireAdmin, requireRole('owner', 'store_manager', 'inventory_manager', 'cook', 'food_department', 'food'), async (req, res) => {
     try {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+
         const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
         const reqHostel = req.query.hostel_id && req.query.hostel_id !== 'ALL' && req.query.hostel_id !== 'all'
             ? foodOrderService.normalizeHostelId(req.query.hostel_id)
             : null;
+        const wantsFresh = req.query.force === 'true' || Boolean(req.query._t);
 
         let targetHostel = reqHostel || (isOwner ? 'ALL' : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || null));
         if (!isOwner && (!targetHostel || !req.admin.canAccessHostel || !req.admin.canAccessHostel(targetHostel))) {
@@ -639,10 +648,14 @@ router.get('/products', requireAdmin, requireRole('owner', 'store_manager', 'inv
             });
         }
 
+        if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
+            await supabaseDb.products.ensureFreshCache(wantsFresh);
+        }
+
         const allProds = await supabaseDb.products.getAll({
             includeInactive: true,
             hostel_id: targetHostel,
-            force: req.query.force === 'true'
+            force: wantsFresh
         });
 
         const canSeeCost = isOwner || (Array.isArray(req.admin?.roles) && req.admin.roles.includes('store_manager'));
@@ -664,13 +677,25 @@ router.get('/products', requireAdmin, requireRole('owner', 'store_manager', 'inv
 // POST /api/food/products/:id/stock (Hostel-isolated stock adjustment for food products)
 router.post('/products/:id/stock', requireAdmin, requireRole('owner', 'store_manager', 'inventory_manager', 'cook', 'food_department', 'food'), async (req, res) => {
     try {
-        const { id } = req.params;
-        const { stock_left, in_stock, hostel_id } = req.body || {};
-        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
 
-        let targetHostel = hostel_id && hostel_id !== 'ALL' && hostel_id !== 'all'
+        const { id } = req.params;
+        const { stock_left, in_stock, hostel_id, sync_assigned_hostels, expected_stock_updated_at } = req.body || {};
+        const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
+        const requestedAll = String(hostel_id || '').trim().toUpperCase() === 'ALL';
+
+        let existing = null;
+        let targetHostel = !requestedAll && hostel_id
             ? foodOrderService.normalizeHostelId(hostel_id)
-            : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || (isOwner ? 'BH-13' : null));
+            : (req.admin?.assigned_hostel_id || req.admin?.assigned_hostels?.[0] || null);
+
+        if (!targetHostel && isOwner) {
+            const rawProd = await supabaseDb.products.getById(id, null, true);
+            existing = rawProd;
+            targetHostel = rawProd?.origin_hostel || rawProd?.hostel_id || 'BH-13';
+        }
 
         if (!isOwner && (!targetHostel || !req.admin?.canAccessHostel || !req.admin.canAccessHostel(targetHostel))) {
             return res.status(403).json({
@@ -680,7 +705,9 @@ router.post('/products/:id/stock', requireAdmin, requireRole('owner', 'store_man
             });
         }
 
-        const existing = await supabaseDb.products.getById(id, targetHostel, true);
+        if (!existing || (targetHostel && existing.hostel_id !== targetHostel)) {
+            existing = await supabaseDb.products.getById(id, targetHostel, true);
+        }
         if (!existing || existing.deleted) {
             return res.status(404).json({ success: false, error: `Food product not found in ${targetHostel}.` });
         }
@@ -695,30 +722,76 @@ router.post('/products/:id/stock', requireAdmin, requireRole('owner', 'store_man
         const cleanStock = stock_left !== undefined ? Math.max(0, parseInt(stock_left, 10) || 0) : (existing.stock_left || 0);
         const cleanInStock = in_stock !== undefined ? Boolean(in_stock && cleanStock > 0) : (cleanStock > 0);
 
-        const updatedInv = await supabaseDb.inventory.setProductStock(targetHostel, id, {
-            stock_left: cleanStock,
-            in_stock: cleanInStock,
-            deleted: false
-        });
+        let syncTargets = [targetHostel];
+        if (isOwner && (sync_assigned_hostels || requestedAll) && Array.isArray(existing.assigned_hostels) && existing.assigned_hostels.length > 0) {
+            const hostelGroupService = require('../services/hostelGroupService');
+            const seenPools = new Set();
+            const dedupedTargets = [];
+            for (const h of [targetHostel, ...existing.assigned_hostels]) {
+                const normH = foodOrderService.normalizeHostelId(h);
+                if (!normH) continue;
+                const pool = hostelGroupService.getSharedPoolId(normH);
+                if (!seenPools.has(pool)) {
+                    seenPools.add(pool);
+                    dedupedTargets.push(normH);
+                }
+            }
+            if (dedupedTargets.length > 0) syncTargets = dedupedTargets;
+        }
+
+        let updatedInv = null;
+        for (let idx = 0; idx < syncTargets.length; idx++) {
+            const tHostel = syncTargets[idx];
+            const resInv = await supabaseDb.inventory.setProductStock(tHostel, id, {
+                stock_left: cleanStock,
+                in_stock: cleanInStock,
+                deleted: false,
+                ...(idx === 0 && expected_stock_updated_at !== undefined ? { expected_stock_updated_at } : {})
+            });
+            if (idx === 0) updatedInv = resInv;
+        }
 
         cache.invalidateProducts();
         cache.clearByPrefix('home:');
         cache.clearByPrefix('products:');
+        cache.clearByPrefix('categories:');
+        cache.clearByPrefix('search:');
         cache.clearByPrefix('inventory:');
 
-        broadcastSiblingFoodInventory(id, updatedInv.stock_left, updatedInv.in_stock, targetHostel);
         const fresh = await supabaseDb.products.getById(id, targetHostel, true);
-        if (typeof broadcastCatalogUpdate === 'function' && fresh) {
-            broadcastCatalogUpdate(id, targetHostel, 'update', fresh);
+        for (const tHostel of syncTargets) {
+            broadcastSiblingFoodInventory(id, updatedInv.stock_left, updatedInv.in_stock, tHostel);
+            if (typeof broadcastCatalogUpdate === 'function' && fresh) {
+                broadcastCatalogUpdate(id, tHostel, 'update', fresh);
+            }
+        }
+        if (typeof flushRealtimeBroadcasts === 'function') {
+            await flushRealtimeBroadcasts(800);
         }
 
         res.json({
             success: true,
             hostel_id: targetHostel,
-            product: fresh || { ...existing, stock_left: updatedInv.stock_left, in_stock: updatedInv.in_stock },
+            stock_left: updatedInv.stock_left,
+            in_stock: updatedInv.in_stock,
+            stock_updated_at: updatedInv.stock_updated_at || fresh?.stock_updated_at || null,
+            product: fresh || {
+                ...existing,
+                stock_left: updatedInv.stock_left,
+                in_stock: updatedInv.in_stock,
+                stock_updated_at: updatedInv.stock_updated_at || null
+            },
             message: `Stock updated to ${updatedInv.stock_left} for ${targetHostel}`
         });
     } catch (err) {
+        if (err.status === 409 || err.code === 'CONFLICT') {
+            return res.status(409).json({
+                success: false,
+                code: 'CONFLICT',
+                error: err.message,
+                latestStock: err.latestStock || null
+            });
+        }
         console.error('[Food Stock Update Error]:', err);
         res.status(err.status || 500).json({ success: false, error: err.message });
     }

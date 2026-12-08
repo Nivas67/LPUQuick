@@ -1,27 +1,57 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LPUQuick — Cook Kitchen Terminal (/food)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
+        rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0"
+        rel="stylesheet">
     <style>
-        body { font-family: 'Inter', sans-serif; background: #FFFBF5; color: #181c1f; }
-        .glass-card { background: rgba(255, 255, 255, 0.96); border: 1px solid #FDE68A; box-shadow: 0 4px 16px -4px rgba(245, 158, 11, 0.08); }
-        @keyframes urgentPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.35); } 50% { box-shadow: 0 0 0 8px rgba(225, 29, 72, 0); } }
-        .urgent-order { animation: urgentPulse 2s infinite; }
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #FFFBF5;
+            color: #181c1f;
+        }
+
+        .glass-card {
+            background: rgba(255, 255, 255, 0.96);
+            border: 1px solid #FDE68A;
+            box-shadow: 0 4px 16px -4px rgba(245, 158, 11, 0.08);
+        }
+
+        @keyframes urgentPulse {
+
+            0%,
+            100% {
+                box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.35);
+            }
+
+            50% {
+                box-shadow: 0 0 0 8px rgba(225, 29, 72, 0);
+            }
+        }
+
+        .urgent-order {
+            animation: urgentPulse 2s infinite;
+        }
     </style>
 </head>
+
 <body class="min-h-screen flex flex-col">
 
     <!-- Cook Login Overlay (shown when unauthenticated) -->
-    <div id="cook-auth-screen" class="fixed inset-0 z-50 bg-gradient-to-br from-amber-50 via-white to-orange-50 flex items-center justify-center p-4 hidden">
+    <div id="cook-auth-screen"
+        class="fixed inset-0 z-50 bg-gradient-to-br from-amber-50 via-white to-orange-50 flex items-center justify-center p-4 hidden">
         <div class="w-full max-w-md bg-white rounded-3xl border border-amber-200 shadow-2xl p-6 sm:p-8 space-y-5">
             <div class="flex items-center gap-3">
-                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-2xl shadow-md">🍳</div>
+                <div
+                    class="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-2xl shadow-md">
+                    🍳</div>
                 <div>
                     <h1 class="text-lg font-black text-[#181c1f]">LPUQuick Cook Terminal</h1>
                     <p class="text-xs text-[#5c5f60]">Sign in with your assigned Cook / Kitchen credentials</p>
@@ -38,7 +68,9 @@
                     <input type="password" id="cook-login-password" required placeholder="••••••••"
                         class="w-full border border-[#DADCE0] rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-amber-500">
                 </div>
-                <div id="cook-login-error" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"></div>
+                <div id="cook-login-error"
+                    class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                </div>
                 <button type="submit" id="btn-cook-login"
                     class="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white text-sm font-extrabold shadow-md cursor-pointer transition-all">
                     Sign In to Kitchen Terminal
@@ -51,11 +83,14 @@
     <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-amber-200 px-3 sm:px-6 py-3">
         <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-xl shadow-md">🍳</div>
+                <div
+                    class="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-xl shadow-md">
+                    🍳</div>
                 <div>
                     <div class="flex items-center gap-2 flex-wrap">
                         <h1 class="text-base sm:text-lg font-black text-[#181c1f]">Quick's Kitchen Terminal</h1>
-                        <span id="live-sync-pill" class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                        <span id="live-sync-pill"
+                            class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
                             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span> LIVE
                         </span>
                     </div>
@@ -81,14 +116,15 @@
                     <span id="sound-status-text">Chime: ON</span>
                 </button>
 
-                <button type="button" onclick="loadKitchenOrders(true)"
+                <button type="button" onclick="refreshKitchenTerminal(true)"
                     class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer">
                     <span class="material-symbols-outlined text-sm">refresh</span>
                     <span>Refresh</span>
                 </button>
 
                 <button type="button" onclick="logoutCookTerminal()"
-                    class="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer" title="Sign Out">
+                    class="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    title="Sign Out">
                     <span class="material-symbols-outlined text-sm">logout</span>
                 </button>
             </div>
@@ -96,7 +132,9 @@
     </header>
 
     <!-- Toast Container -->
-    <div id="cook-toast" class="fixed bottom-4 right-4 z-50 hidden max-w-sm px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold"></div>
+    <div id="cook-toast"
+        class="fixed bottom-4 right-4 z-50 hidden max-w-sm px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold">
+    </div>
 
     <!-- Main Kitchen Workspace -->
     <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-5">
@@ -126,7 +164,8 @@
         </div>
 
         <!-- Tabs & Filter Bar -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-amber-200 shadow-xs">
+        <div
+            class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-amber-200 shadow-xs">
             <div class="flex items-center gap-2">
                 <button type="button" onclick="switchCookTab('active')" id="tab-btn-active"
                     class="px-4 py-2 rounded-xl text-xs font-black transition-all bg-amber-500 text-white shadow-xs cursor-pointer flex items-center gap-1.5">
@@ -138,9 +177,14 @@
                     <span>Completed Orders</span>
                     <span id="tab-count-completed" class="px-1.5 py-0.2 rounded-full bg-slate-200 text-[10px]">0</span>
                 </button>
+                <button type="button" onclick="switchCookTab('menu')" id="tab-btn-menu"
+                    class="px-4 py-2 rounded-xl text-xs font-black transition-all bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer flex items-center gap-1.5">
+                    <span>Menu &amp; Live Stock</span>
+                    <span id="tab-count-menu" class="px-1.5 py-0.2 rounded-full bg-slate-200 text-[10px]">0</span>
+                </button>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-                <select id="cook-hostel-filter" onchange="renderCookCards()"
+                <select id="cook-hostel-filter" onchange="onCookHostelFilterChange()"
                     class="border border-[#DADCE0] rounded-xl px-3 py-1.5 text-xs bg-white font-bold outline-none cursor-pointer">
                     <option value="all">All Authorized Hostels</option>
                 </select>
@@ -152,12 +196,19 @@
         <div id="orders-grid-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             <div class="col-span-full py-12 text-center text-[#5c5f60] text-sm">Loading kitchen orders...</div>
         </div>
+
+        <!-- Kitchen Menu & Live Stock Grid -->
+        <div id="kitchen-menu-container" class="hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div class="col-span-full py-12 text-center text-[#5c5f60] text-sm">Loading kitchen menu stock...</div>
+        </div>
     </main>
 
     <script>
         let isSoundEnabled = true;
         let activeTab = 'active';
         let cachedOrders = [];
+        let cachedFoodMenu = [];
+        let inflightFoodStockIds = new Set();
         let currentCookProfile = null;
         let inFlightOrderIds = new Set();
         let wsConnection = null;
@@ -201,7 +252,7 @@
                 gain.connect(audioCtx.destination);
                 osc.start(now);
                 osc.stop(now + 0.55);
-            } catch (e) {}
+            } catch (e) { }
         }
 
         function toggleKitchenSound() {
@@ -300,16 +351,40 @@
 
         function switchCookTab(tab) {
             activeTab = tab;
+            const activeCls = 'px-4 py-2 rounded-xl text-xs font-black transition-all bg-amber-500 text-white shadow-xs cursor-pointer flex items-center gap-1.5';
+            const idleCls = 'px-4 py-2 rounded-xl text-xs font-black transition-all bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer flex items-center gap-1.5';
             const btnActive = document.getElementById('tab-btn-active');
             const btnCompleted = document.getElementById('tab-btn-completed');
-            if (tab === 'active') {
-                btnActive.className = 'px-4 py-2 rounded-xl text-xs font-black transition-all bg-amber-500 text-white shadow-xs cursor-pointer flex items-center gap-1.5';
-                btnCompleted.className = 'px-4 py-2 rounded-xl text-xs font-black transition-all bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer flex items-center gap-1.5';
+            const btnMenu = document.getElementById('tab-btn-menu');
+            const ordersGrid = document.getElementById('orders-grid-container');
+            const menuGrid = document.getElementById('kitchen-menu-container');
+
+            if (btnActive) btnActive.className = tab === 'active' ? activeCls : idleCls;
+            if (btnCompleted) btnCompleted.className = tab === 'completed' ? activeCls : idleCls;
+            if (btnMenu) btnMenu.className = tab === 'menu' ? activeCls : idleCls;
+
+            if (tab === 'menu') {
+                if (ordersGrid) ordersGrid.classList.add('hidden');
+                if (menuGrid) menuGrid.classList.remove('hidden');
+                renderKitchenMenu();
+                loadKitchenMenu(true);
             } else {
-                btnActive.className = 'px-4 py-2 rounded-xl text-xs font-black transition-all bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer flex items-center gap-1.5';
-                btnCompleted.className = 'px-4 py-2 rounded-xl text-xs font-black transition-all bg-amber-500 text-white shadow-xs cursor-pointer flex items-center gap-1.5';
+                if (menuGrid) menuGrid.classList.add('hidden');
+                if (ordersGrid) ordersGrid.classList.remove('hidden');
+                renderCookCards();
             }
+        }
+
+        function onCookHostelFilterChange() {
             renderCookCards();
+            loadKitchenMenu(true);
+        }
+
+        async function refreshKitchenTerminal(manual = true) {
+            await Promise.all([
+                loadKitchenOrders(manual),
+                loadKitchenMenu(true)
+            ]);
         }
 
         async function bootstrapCookSession() {
@@ -355,7 +430,10 @@
                     }
                 }
 
-                await loadKitchenOrders(false);
+                await Promise.all([
+                    loadKitchenOrders(false),
+                    loadKitchenMenu(false)
+                ]);
                 connectKitchenRealtime();
             } catch (err) {
                 console.warn('[Cook Session Init Error]:', err.message);
@@ -662,6 +740,175 @@
             }).join('');
         }
 
+        async function loadKitchenMenu(force = false) {
+            const token = getAuthToken();
+            if (!token) return;
+            try {
+                const hostelFilter = document.getElementById('cook-hostel-filter')?.value || 'all';
+                const hostelParam = hostelFilter && hostelFilter !== 'all' ? `&hostel_id=${encodeURIComponent(hostelFilter)}` : '';
+                const res = await fetch(`/api/food/products?force=true&_t=${Date.now()}${hostelParam}`, {
+                    headers: { 'Authorization': `Bearer ${token}` },
+                    cache: 'no-store'
+                });
+                if (res.status === 401) {
+                    logoutCookTerminal();
+                    return;
+                }
+                const data = await res.json().catch(() => ({}));
+                if (data.success && Array.isArray(data.products)) {
+                    cachedFoodMenu = data.products;
+                    const countEl = document.getElementById('tab-count-menu');
+                    if (countEl) countEl.textContent = String(cachedFoodMenu.length);
+                    if (activeTab === 'menu') {
+                        renderKitchenMenu();
+                    }
+                }
+            } catch (err) {
+                console.warn('[Cook Terminal Menu Load Error]:', err.message);
+            }
+        }
+
+        function renderKitchenMenu() {
+            const container = document.getElementById('kitchen-menu-container');
+            if (!container) return;
+            if (!cachedFoodMenu || cachedFoodMenu.length === 0) {
+                container.innerHTML = `<div class="col-span-full py-12 text-center glass-card rounded-3xl p-8 text-[#5c5f60] font-semibold">No Quick's Instant Food items assigned to your kitchen view.</div>`;
+                return;
+            }
+            container.innerHTML = cachedFoodMenu.map(item => {
+                const stock = item.stock_left !== undefined ? Math.max(0, Number(item.stock_left) || 0) : 0;
+                const isOut = !item.in_stock || stock <= 0;
+                const isLow = stock > 0 && stock <= 4;
+                const badgeCls = isOut
+                    ? 'bg-rose-100 text-rose-800 border-rose-300'
+                    : (isLow ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-emerald-100 text-emerald-800 border-emerald-300');
+                const badgeTxt = isOut ? 'Out of Stock' : (isLow ? `Low Stock (${stock})` : `Available (${stock})`);
+                const hostels = Array.isArray(item.assigned_hostels) && item.assigned_hostels.length > 0
+                    ? item.assigned_hostels
+                    : [item.hostel_id || 'BH-13'];
+                const safeId = escapeHtml(String(item.id || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+                const safeImg = escapeHtml(item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120');
+
+                return `
+                    <div class="glass-card rounded-3xl p-4 flex flex-col justify-between gap-3 border-t-4 ${isOut ? 'border-t-rose-500' : 'border-t-emerald-500'}">
+                        <div class="flex items-start gap-3">
+                            <img src="${safeImg}" class="w-14 h-14 rounded-2xl object-cover border border-amber-200 bg-white shrink-0" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120'">
+                            <div class="min-w-0 flex-1">
+                                <div class="flex items-start justify-between gap-2">
+                                    <h3 class="font-black text-sm text-[#181c1f] leading-snug">${escapeHtml(item.name)}</h3>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black border shrink-0 ${badgeCls}">${badgeTxt}</span>
+                                </div>
+                                <p class="text-[11px] font-semibold text-[#5c5f60] mt-0.5">₹${Number(item.price || 0).toFixed(0)} • ⏱️ ${Number(item.prep_time_minutes || 10)} mins</p>
+                                <div class="flex flex-wrap gap-1 mt-1.5">
+                                    ${hostels.map(h => `<span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-black">${escapeHtml(h)}</span>`).join('')}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="pt-2 border-t border-amber-100 flex items-center justify-between gap-2">
+                            <div class="inline-flex items-center gap-1.5 bg-white border border-[#DADCE0] rounded-xl px-2 py-1 shadow-2xs">
+                                <button type="button" onclick="updateKitchenProductStock('${safeId}', ${Math.max(0, stock - 1)})" class="w-7 h-7 flex items-center justify-center rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-sm cursor-pointer">−</button>
+                                <button type="button" onclick="promptKitchenProductStock('${safeId}')" class="min-w-[28px] text-center font-black text-xs text-[#181c1f] hover:text-amber-700 cursor-pointer" title="Tap to set exact quantity">${stock}</button>
+                                <button type="button" onclick="updateKitchenProductStock('${safeId}', ${stock + 1})" class="w-7 h-7 flex items-center justify-center rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-black text-sm cursor-pointer">+</button>
+                            </div>
+                            <button type="button" onclick="updateKitchenProductStock('${safeId}', ${isOut ? 5 : 0})"
+                                class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer transition-all ${isOut ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300'}">
+                                ${isOut ? 'Mark Available (5)' : 'Mark Out of Stock'}
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function promptKitchenProductStock(productId) {
+            const item = cachedFoodMenu.find(x => x.id === productId);
+            if (!item) return;
+            const current = Math.max(0, Number(item.stock_left) || 0);
+            const input = prompt(`Enter live kitchen stock for "${item.name}":`, String(current));
+            if (input === null) return;
+            const parsed = parseInt(input, 10);
+            if (isNaN(parsed) || parsed < 0 || String(parsed) !== String(input).trim()) {
+                showToast('Please enter a valid non-negative integer.', 'error');
+                return;
+            }
+            updateKitchenProductStock(productId, parsed);
+        }
+
+        async function updateKitchenProductStock(productId, newStock) {
+            if (!productId || inflightFoodStockIds.has(productId)) return;
+            const token = getAuthToken();
+            if (!token) { showCookLoginScreen(); return; }
+            const item = cachedFoodMenu.find(x => x.id === productId);
+            if (!item) return;
+
+            const safeStock = Math.max(0, parseInt(newStock, 10) || 0);
+            const hostelFilter = document.getElementById('cook-hostel-filter')?.value || 'all';
+            const targetHostel = hostelFilter !== 'all'
+                ? hostelFilter
+                : (item.hostel_id && item.hostel_id !== 'ALL' ? item.hostel_id : (item.origin_hostel || currentCookProfile?.assigned_hostels?.[0] || currentCookProfile?.assigned_hostel_id || 'BH-13'));
+
+            const prevStock = item.stock_left;
+            const prevInStock = item.in_stock;
+            inflightFoodStockIds.add(productId);
+            item.stock_left = safeStock;
+            item.in_stock = safeStock > 0;
+            renderKitchenMenu();
+
+            try {
+                const res = await fetch(`/api/food/products/${encodeURIComponent(productId)}/stock`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                    body: JSON.stringify({
+                        hostel_id: targetHostel,
+                        stock_left: safeStock,
+                        in_stock: safeStock > 0,
+                        expected_stock_updated_at: item.stock_updated_at || null
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.status === 409 || data.code === 'CONFLICT') {
+                    await loadKitchenMenu(true);
+                    showToast(data.error || 'Stock was updated by another admin. Latest stock loaded.', 'error');
+                    return;
+                }
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || 'Failed to update stock');
+                }
+                item.stock_left = data.stock_left ?? safeStock;
+                item.in_stock = data.in_stock ?? (safeStock > 0);
+                item.stock_updated_at = data.stock_updated_at || item.stock_updated_at;
+                renderKitchenMenu();
+                showToast(`Synced "${item.name}" stock to ${item.stock_left} (${targetHostel})`, 'success');
+            } catch (err) {
+                item.stock_left = prevStock;
+                item.in_stock = prevInStock;
+                renderKitchenMenu();
+                showToast(err.message, 'error');
+            } finally {
+                inflightFoodStockIds.delete(productId);
+            }
+        }
+
+        function handleKitchenRealtimeInventory(pkt) {
+            if (!pkt || !pkt.productId) return;
+            const hostelFilter = document.getElementById('cook-hostel-filter')?.value || 'all';
+            const normFilter = hostelFilter !== 'all' ? hostelFilter.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+            const normPktHostel = pkt.hostel_id ? String(pkt.hostel_id).toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+            const sharedMatches = Array.isArray(pkt.shared_hostels) && pkt.shared_hostels.some(h => String(h).toUpperCase().replace(/[^A-Z0-9]/g, '') === normFilter);
+            if (normFilter && normPktHostel && normPktHostel !== 'ALL' && normPktHostel !== normFilter && !sharedMatches) {
+                return;
+            }
+            const item = cachedFoodMenu.find(x => x.id === pkt.productId);
+            if (item) {
+                item.stock_left = Math.max(0, Number(pkt.stock_left) || 0);
+                item.in_stock = Boolean(pkt.in_stock && item.stock_left > 0);
+                if (pkt.timestamp) item.stock_updated_at = pkt.timestamp;
+                if (activeTab === 'menu') renderKitchenMenu();
+            } else {
+                loadKitchenMenu(true);
+            }
+        }
+
         async function connectKitchenRealtime() {
             const token = getAuthToken();
             if (!token) return;
@@ -673,17 +920,26 @@
                     wsConnection.onmessage = (evt) => {
                         try {
                             const pkt = JSON.parse(evt.data);
+                            if (pkt.type === 'INVENTORY_UPDATE') {
+                                handleKitchenRealtimeInventory(pkt);
+                                return;
+                            }
+                            if (pkt.type === 'CATALOG_UPDATE') {
+                                loadKitchenMenu(true);
+                                return;
+                            }
                             if (['food_order_placed', 'food_order_status_update', 'food_order_rejected', 'NEW_ORDER', 'ORDER_STATUS_UPDATE', 'COOK_AVAILABILITY_CHANGED'].includes(pkt.type)) {
                                 const pktTargetCook = pkt.target_cook_id || pkt.cook_id || pkt.order?.cook_id || null;
                                 if (pkt.type === 'food_order_placed' && (!pktTargetCook || !currentCookProfile?.id || pktTargetCook === currentCookProfile.id)) {
                                     playKitchenChime();
                                 }
                                 loadKitchenOrders(false);
+                                if (pkt.type === 'NEW_ORDER' || pkt.type === 'food_order_placed') loadKitchenMenu(false);
                             }
-                        } catch (e) {}
+                        } catch (e) { }
                     };
                     wsConnection.onclose = () => { wsConnection = null; };
-                } catch (e) {}
+                } catch (e) { }
             }
 
             if (!supabaseRtChannel && window.supabase?.createClient) {
@@ -693,24 +949,37 @@
                     if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
                         supabaseRtClient = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
                         supabaseRtChannel = supabaseRtClient.channel('lpuquick_global_realtime');
-                        ['FOOD_ORDER_PLACED', 'FOOD_STATUS_UPDATE', 'FOOD_ORDER_REJECTED', 'ORDER_STATUS_UPDATE', 'NEW_ORDER', 'COOK_AVAILABILITY_CHANGED'].forEach(ev => {
+                        ['FOOD_ORDER_PLACED', 'FOOD_STATUS_UPDATE', 'FOOD_ORDER_REJECTED', 'ORDER_STATUS_UPDATE', 'NEW_ORDER', 'COOK_AVAILABILITY_CHANGED', 'INVENTORY_UPDATE', 'CATALOG_UPDATE'].forEach(ev => {
                             supabaseRtChannel.on('broadcast', { event: ev }, (payload) => {
                                 const pkt = payload?.payload || {};
+                                if (ev === 'INVENTORY_UPDATE') {
+                                    handleKitchenRealtimeInventory(pkt);
+                                    return;
+                                }
+                                if (ev === 'CATALOG_UPDATE') {
+                                    loadKitchenMenu(true);
+                                    return;
+                                }
                                 const pktTargetCook = pkt.target_cook_id || pkt.order?.cook_id || null;
                                 if (ev === 'FOOD_ORDER_PLACED' && (!pktTargetCook || !currentCookProfile?.id || pktTargetCook === currentCookProfile.id)) {
                                     playKitchenChime();
                                 }
                                 loadKitchenOrders(false);
+                                if (ev === 'NEW_ORDER' || ev === 'FOOD_ORDER_PLACED') loadKitchenMenu(false);
                             });
                         });
                         supabaseRtChannel.subscribe();
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
         }
 
         bootstrapCookSession();
-        setInterval(() => loadKitchenOrders(false), 6000);
+        setInterval(() => {
+            loadKitchenOrders(false);
+            if (activeTab === 'menu') loadKitchenMenu(true);
+        }, 6000);
     </script>
 </body>
+
 </html>

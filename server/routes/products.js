@@ -7,7 +7,7 @@ const { verifyAdminToken, resolveAdminRoles, staffUserCache, KNOWN_STAFF_FALLBAC
 const tokenRevocationService = require('../services/tokenRevocationService');
 const supabaseDb = require('../db/supabaseDb');
 const cache = require('../cache');
-const { broadcastInventoryUpdate, broadcastCatalogUpdate } = require('../realtime');
+const { broadcastInventoryUpdate, broadcastHostelInventorySync, broadcastCatalogUpdate, flushRealtimeBroadcasts } = require('../realtime');
 
 function isPlatformOwnerToken(tokenString) {
     if (!tokenString || typeof tokenString !== 'string') return false;
@@ -313,6 +313,10 @@ function invalidateAllProductCaches() {
 }
 
 function broadcastSiblingInventory(productId, stockLeft, inStock, targetHostel) {
+    if (typeof broadcastHostelInventorySync === 'function') {
+        broadcastHostelInventorySync(productId, stockLeft, inStock, targetHostel);
+        return;
+    }
     if (typeof broadcastInventoryUpdate !== 'function') return;
     try {
         const hostelGroupService = require('../services/hostelGroupService');
@@ -322,9 +326,6 @@ function broadcastSiblingInventory(productId, stockLeft, inStock, targetHostel) 
         }
     } catch (e) {
         broadcastInventoryUpdate(productId, stockLeft, inStock, targetHostel);
-    }
-    if (normalizeHostelCode(targetHostel) === 'BH-13') {
-        broadcastInventoryUpdate(productId, stockLeft, inStock, 'ALL');
     }
 }
 
@@ -571,7 +572,8 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                 const category = req.query.category || '';
                 const subcategory = req.query.subcategory || '';
                 const sort = req.query.sort || '';
-                const forceFresh = Boolean(isAdmin && (req.query.force === 'true' || isAdmin || includeInactive || Boolean(req.query._t)));
+                const wantsFresh = req.query.force === 'true' || Boolean(req.query._t);
+                const forceFresh = Boolean(isAdmin && (wantsFresh || isAdmin || includeInactive));
 
                 // Never cache live catalog behind Edge CDN for stale durations; ensure immediate update propagation
                 res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
@@ -579,26 +581,28 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                 res.setHeader('Expires', '0');
 
                 if (supabaseDb.products && typeof supabaseDb.products.ensureFreshCache === 'function') {
-                    await supabaseDb.products.ensureFreshCache(forceFresh);
+                    await supabaseDb.products.ensureFreshCache(forceFresh || wantsFresh);
                 }
 
                 const effectiveQueryHostel = (isNonOwnerAdmin && hostelId === 'ALL' && nonOwnerAssignedList.length > 0)
                     ? nonOwnerAssignedList[0]
                     : hostelId;
 
+                const catalogVer = supabaseDb.products?._localCatalogVersion || '0';
                 const cacheKey = isNonOwnerAdmin
-                    ? `products:list:user_${adminCtx.sub}:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`
-                    : `products:list:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`;
+                    ? `products:v_${catalogVer}:list:user_${adminCtx.sub}:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`
+                    : `products:v_${catalogVer}:list:${hostelId || 'all'}:${includeInactive}:${category}:${subcategory}:${sort}`;
 
-                if (forceFresh) {
+                if (forceFresh || wantsFresh) {
                     cache.delete(cacheKey);
                 }
 
+                const listCacheTtl = forceFresh ? 0 : (wantsFresh ? 1000 : 15000);
                 const payload = await cache.wrap(cacheKey, async () => {
                     let products = null;
                     let dbUnavailable = false;
                     try {
-                        const queryPromise = supabaseDb.products.getAll({ hostel_id: effectiveQueryHostel, includeInactive, category, subcategory, sort, force: forceFresh });
+                        const queryPromise = supabaseDb.products.getAll({ hostel_id: effectiveQueryHostel, includeInactive, category, subcategory, sort, force: forceFresh || wantsFresh });
                         products = await Promise.race([
                             queryPromise,
                             new Promise((_, reject) => setTimeout(() => reject(new Error('DATABASE_TIMEOUT')), 10000))
@@ -613,7 +617,7 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                     }
 
                     return { products: null, dbUnavailable: true, isFallback: false };
-                }, forceFresh ? 0 : 15000);
+                }, listCacheTtl);
 
                 if (!payload || payload.dbUnavailable || !Array.isArray(payload.products)) {
                     cache.delete(cacheKey);
@@ -840,6 +844,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                         if (typeof broadcastCatalogUpdate === 'function') {
                             broadcastCatalogUpdate(created.id, h, 'create', freshProduct || created);
                         }
+                    }
+                    if (typeof flushRealtimeBroadcasts === 'function') {
+                        await flushRealtimeBroadcasts(800);
                     }
 
                     res.json({
@@ -1112,6 +1119,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                             if (typeof broadcastCatalogUpdate === 'function') {
                                 broadcastCatalogUpdate(id, isOwner && existing.is_campus_baseline ? 'ALL' : targetHostel, 'update', fresh);
                             }
+                            if (typeof flushRealtimeBroadcasts === 'function') {
+                                await flushRealtimeBroadcasts(800);
+                            }
 
                             return res.json({
                                 success: true,
@@ -1178,6 +1188,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                             if (typeof broadcastCatalogUpdate === 'function') {
                                 broadcastCatalogUpdate(id, storeToDeactivate, 'deactivate', fresh);
                             }
+                            if (typeof flushRealtimeBroadcasts === 'function') {
+                                await flushRealtimeBroadcasts(800);
+                            }
                             return res.json({ success: true, message: `Product marked out of stock in ${storeToDeactivate}`, product: fresh || updatedStock });
                         } catch (err) {
                             console.error('[Deactivate Product Error]:', err.message);
@@ -1213,6 +1226,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
 
                                 if (typeof broadcastCatalogUpdate === 'function') {
                                     broadcastCatalogUpdate(id, 'ALL', 'delete');
+                                }
+                                if (typeof flushRealtimeBroadcasts === 'function') {
+                                    await flushRealtimeBroadcasts(800);
                                 }
 
                                 return res.json({
@@ -1281,6 +1297,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
 
                                     invalidateAllProductCaches();
                                     broadcastSiblingInventory(productId, updated.stock_left, updated.in_stock, targetHostel);
+                                    if (typeof flushRealtimeBroadcasts === 'function') {
+                                        await flushRealtimeBroadcasts(800);
+                                    }
                                     res.json({
                                         success: true,
                                         message: `Stock updated for ${targetHostel}`,
@@ -1363,6 +1382,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
 
                                         invalidateAllProductCaches();
                                         broadcastSiblingInventory(productId, updated.stock_left, updated.in_stock, targetHostel);
+                                        if (typeof flushRealtimeBroadcasts === 'function') {
+                                            await flushRealtimeBroadcasts(800);
+                                        }
 
                                         res.json({
                                             success: true,

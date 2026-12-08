@@ -3814,12 +3814,14 @@ try {
 // In-place Real-Time Stock Updates across DOM
 function handleLiveInventoryChange(data) {
     if (!data) return;
-    // Strict Dark-Store Hostel Isolation: Only apply update if it matches current client hostel (or is global/ALL)
+    const clientHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+    // Strict Dark-Store Hostel Isolation: Only apply update if it matches current client hostel, shared group siblings, or global ALL
     if (data.hostel_id && String(data.hostel_id).toUpperCase() !== 'ALL') {
-        const clientHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         const normClient = clientHostel.toLowerCase().replace(/[^a-z0-9]/g, '');
         const normData = String(data.hostel_id).toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (normClient !== normData) {
+        const sharedMatches = Array.isArray(data.shared_hostels)
+            && data.shared_hostels.some(h => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '') === normClient);
+        if (normClient !== normData && !sharedMatches) {
             return; // Stock update belongs to another hostel dark-store
         }
     }
@@ -3829,13 +3831,13 @@ function handleLiveInventoryChange(data) {
 
     const isOut = !in_stock || stock_left <= 0;
 
-    // 0. Update authoritative in-memory product cache immediately (including homeFeedCache & productsMemoryCache)
+    // 0. Update authoritative in-memory product cache immediately (including homeFeedCache, productsMemoryCache & persisted home snapshot)
     if (window.api && typeof window.api.patchCachedProduct === 'function') {
         window.api.patchCachedProduct(productId, {
             stock_left: stock_left,
             in_stock: Boolean(in_stock && stock_left > 0),
             ...(data.timestamp ? { stock_updated_at: data.timestamp } : {})
-        });
+        }, clientHostel);
     } else if (window.__cachedProducts) {
         let cached = window.__cachedProducts.get(productId);
         if (cached) {
@@ -3943,7 +3945,9 @@ function handleLiveCatalogChange(data) {
         const clientHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         const normClient = clientHostel.toLowerCase().replace(/[^a-z0-9]/g, '');
         const normData = String(data.hostel_id).toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (normClient !== normData && !data.product?.is_campus_baseline) {
+        const sharedMatches = Array.isArray(data.shared_hostels)
+            && data.shared_hostels.some(h => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '') === normClient);
+        if (normClient !== normData && !sharedMatches && !data.product?.is_campus_baseline) {
             return;
         }
     }
@@ -4900,4 +4904,33 @@ if (typeof window !== 'undefined') {
             registerCustomerPushSubscription().catch(() => { });
         }
     }, 3000);
+
+    // Revalidate live stock & catalog quietly when returning to a hidden tab
+    let lastHiddenAt = 0;
+    let lastResumeSyncAt = 0;
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            lastHiddenAt = Date.now();
+            return;
+        }
+        if (document.visibilityState !== 'visible') return;
+        const awayMs = lastHiddenAt ? (Date.now() - lastHiddenAt) : 0;
+        if (awayMs < 5000 || (Date.now() - lastResumeSyncAt) < 5000) return;
+        lastResumeSyncAt = Date.now();
+
+        const activeHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        const uid = typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : (window.CURRENT_USER_ID || '');
+        const hash = window.location.hash || '#/';
+        if (window.api) {
+            if (hash.includes('categories') && typeof window.api.getProducts === 'function') {
+                window.api.getProducts(null, activeHostel, true)
+                    .then(() => window.dispatchEvent(new CustomEvent('lpuquick:catalog-refreshed', { detail: { hostelId: activeHostel } })))
+                    .catch(() => { });
+            } else if ((!hash || hash === '#/' || hash === '#/home') && typeof window.api.fetchHome === 'function') {
+                window.api.fetchHome(uid, activeHostel, true)
+                    .then(() => window.dispatchEvent(new CustomEvent('lpuquick:catalog-refreshed', { detail: { hostelId: activeHostel } })))
+                    .catch(() => { });
+            }
+        }
+    });
 }
