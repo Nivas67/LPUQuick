@@ -2187,17 +2187,41 @@ function markOrderDeletedLocally(orderId) {
     }
 }
 
-function registerRecentOrderStatusUpdate(orderId, status, paymentMethod = null, paymentStatus = null) {
+function registerRecentOrderStatusUpdate(orderId, status, paymentMethod = null, paymentStatus = null, extraMeta = null) {
     if (!orderId || !status) return;
+    const prev = recentOrderStatusUpdates.get(orderId) || recentOrderStatusUpdates.get(normalizeSyncOrderId(orderId));
     const entry = {
         status,
-        payment_method: paymentMethod,
-        payment_status: paymentStatus,
+        payment_method: paymentMethod ?? prev?.payment_method ?? null,
+        payment_status: paymentStatus ?? prev?.payment_status ?? null,
+        food_status: extraMeta?.food_status !== undefined ? extraMeta.food_status : prev?.food_status,
+        cook_acceptance_status: extraMeta?.cook_acceptance_status !== undefined ? extraMeta.cook_acceptance_status : prev?.cook_acceptance_status,
+        cook_id: extraMeta?.cook_id !== undefined ? extraMeta.cook_id : prev?.cook_id,
+        cook_name: extraMeta?.cook_name !== undefined ? extraMeta.cook_name : prev?.cook_name,
         timestamp: Date.now()
     };
     recentOrderStatusUpdates.set(orderId, entry);
     const norm = normalizeSyncOrderId(orderId);
     if (norm) recentOrderStatusUpdates.set(norm, entry);
+}
+
+function syncFoodOrdersCacheFromMainOrder(orderId, orderData) {
+    if (!orderId || !orderData || typeof foodOrdersCache === 'undefined' || !Array.isArray(foodOrdersCache)) return;
+    const normId = normalizeSyncOrderId(orderId);
+    const fIdx = foodOrdersCache.findIndex(fo => fo && (fo.order_id === orderId || fo.id === orderId || normalizeSyncOrderId(fo.order_id || fo.id) === normId));
+    if (fIdx < 0) return;
+    const target = foodOrdersCache[fIdx];
+    foodOrdersCache[fIdx] = {
+        ...target,
+        status: orderData.food_status || orderData.status || target.status,
+        food_status: orderData.food_status || target.food_status,
+        main_order_status: orderData.status || orderData.main_order_status || target.main_order_status,
+        cook_acceptance_status: orderData.cook_acceptance_status || target.cook_acceptance_status,
+        cook_id: orderData.cook_id !== undefined ? orderData.cook_id : target.cook_id,
+        cook_name: orderData.cook_name || target.cook_name,
+        payment_method: orderData.payment_method || target.payment_method,
+        payment_status: orderData.payment_status || target.payment_status
+    };
 }
 
 function reconcileWithRecentOrderUpdates(orders) {
@@ -2217,7 +2241,34 @@ function reconcileWithRecentOrderUpdates(orders) {
                     ...o,
                     status: recent.status,
                     payment_method: recent.payment_method || o.payment_method,
-                    payment_status: recent.payment_status || o.payment_status
+                    payment_status: recent.payment_status || o.payment_status,
+                    ...(recent.food_status !== undefined ? { food_status: recent.food_status } : {}),
+                    ...(recent.cook_acceptance_status !== undefined ? { cook_acceptance_status: recent.cook_acceptance_status } : {}),
+                    ...(recent.cook_id !== undefined ? { cook_id: recent.cook_id } : {}),
+                    ...(recent.cook_name !== undefined ? { cook_name: recent.cook_name } : {})
+                };
+            }
+            return o;
+        });
+}
+
+function reconcileFoodOrdersWithRecentUpdates(foodOrders) {
+    if (!Array.isArray(foodOrders)) return foodOrders;
+    const now = Date.now();
+    return foodOrders
+        .filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id))
+        .map(o => {
+            const oid = o.order_id || o.id;
+            const recent = recentOrderStatusUpdates.get(oid) || recentOrderStatusUpdates.get(normalizeSyncOrderId(oid));
+            if (recent && (now - recent.timestamp <= 30000)) {
+                return {
+                    ...o,
+                    status: recent.food_status || recent.status || o.status,
+                    food_status: recent.food_status || o.food_status,
+                    main_order_status: recent.status || o.main_order_status,
+                    ...(recent.cook_acceptance_status !== undefined ? { cook_acceptance_status: recent.cook_acceptance_status } : {}),
+                    ...(recent.cook_id !== undefined ? { cook_id: recent.cook_id } : {}),
+                    ...(recent.cook_name !== undefined ? { cook_name: recent.cook_name } : {})
                 };
             }
             return o;
@@ -4474,6 +4525,7 @@ async function deleteOrderPermanently(orderId) {
         deleteBtn.innerHTML = '<span>Deleting from database...</span>';
     }
 
+    let mutationActive = true;
     activeOrderMutationsCount++;
     try {
         showToast(`Deleting order #${shortId}...`, 'info');
@@ -4491,6 +4543,10 @@ async function deleteOrderPermanently(orderId) {
         markOrderDeletedLocally(orderId);
         showToast(`Order #${shortId} was permanently deleted.`, 'success');
 
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         if (typeof updateDailyRevenue === 'function') updateDailyRevenue();
         if (typeof filterOrders === 'function') filterOrders();
         if (typeof updateKpiCountersFromCache === 'function') updateKpiCountersFromCache();
@@ -4505,7 +4561,10 @@ async function deleteOrderPermanently(orderId) {
         console.error('[Delete Order Error]:', err);
         showToast(err.message || 'Failed to delete order', 'error');
     } finally {
-        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         if (deleteBtn && origBtnHtml !== null) {
             deleteBtn.disabled = false;
             deleteBtn.innerHTML = origBtnHtml;
@@ -4555,6 +4614,8 @@ function selectDrawerPaymentMode(mode, isInit = false) {
         if (drawerPayEl) drawerPayEl.textContent = 'Cash';
 
         if (targetOrder) {
+            const prevPayMethod = targetOrder.payment_method;
+            const prevPayStatus = targetOrder.payment_status;
             targetOrder.payment_method = 'Cash';
             const rowPayCell = document.querySelector(`#order-row-${currentDrawerOrderId} td:nth-child(5)`);
             if (rowPayCell) rowPayCell.textContent = 'Cash';
@@ -4562,8 +4623,6 @@ function selectDrawerPaymentMode(mode, isInit = false) {
             if (!isInit) {
                 const s = (targetOrder.status || '').toLowerCase();
                 if (s === 'delivered' || s === 'completed') {
-                    const prevPayMethod = targetOrder.payment_method;
-                    const prevPayStatus = targetOrder.payment_status;
                     const saveOrderId = currentDrawerOrderId;
                     targetOrder.payment_status = 'PAID';
                     activeOrderMutationsCount++;
@@ -4608,6 +4667,8 @@ function selectDrawerPaymentMode(mode, isInit = false) {
         if (drawerPayEl) drawerPayEl.textContent = 'UPI';
 
         if (targetOrder) {
+            const prevPayMethod = targetOrder.payment_method;
+            const prevPayStatus = targetOrder.payment_status;
             targetOrder.payment_method = 'UPI';
             const rowPayCell = document.querySelector(`#order-row-${currentDrawerOrderId} td:nth-child(5)`);
             if (rowPayCell) rowPayCell.textContent = 'UPI';
@@ -4615,8 +4676,6 @@ function selectDrawerPaymentMode(mode, isInit = false) {
             if (!isInit) {
                 const s = (targetOrder.status || '').toLowerCase();
                 if (s === 'delivered' || s === 'completed') {
-                    const prevPayMethod = targetOrder.payment_method;
-                    const prevPayStatus = targetOrder.payment_status;
                     const saveOrderId = currentDrawerOrderId;
                     targetOrder.payment_status = 'PAID';
                     activeOrderMutationsCount++;
@@ -4828,6 +4887,7 @@ async function applyDrawerStatusUpdate() {
     }
 
     isDrawerStatusUpdateInFlight = true;
+    let mutationActive = true;
     activeOrderMutationsCount++;
     try {
         const res = await fetchWithTimeout('/api/orders/admin/status', {
@@ -4849,12 +4909,6 @@ async function applyDrawerStatusUpdate() {
 
         // Persist confirmed DB update locally only after backend acknowledges success
         latestOrdersMutationAt = Date.now();
-        registerRecentOrderStatusUpdate(
-            targetOrderId,
-            newStatus,
-            newStatus === 'Delivered' ? finalPaymentMethod : undefined,
-            newStatus === 'Delivered' ? 'PAID' : undefined
-        );
 
         if (o) {
             if (data.order && typeof data.order === 'object') {
@@ -4871,13 +4925,28 @@ async function applyDrawerStatusUpdate() {
                 knownOrderMap.set(targetOrderId, getOrderSignature(o));
             }
         }
+        const resolvedDrawerStatus = o?.status || data.order?.status || newStatus;
+        registerRecentOrderStatusUpdate(
+            targetOrderId,
+            resolvedDrawerStatus,
+            newStatus === 'Delivered' ? (o?.payment_method || finalPaymentMethod) : undefined,
+            newStatus === 'Delivered' ? (o?.payment_status || 'PAID') : undefined,
+            data.order ? {
+                food_status: data.order.food_status,
+                cook_acceptance_status: data.order.cook_acceptance_status,
+                cook_id: data.order.cook_id,
+                cook_name: data.order.cook_name
+            } : null
+        );
+        syncFoodOrdersCacheFromMainOrder(targetOrderId, data.order || o || { status: resolvedDrawerStatus });
 
         persistOrdersCacheToStorage();
 
+        const isFoodDrawerOrder = typeof isOrderFoodDept === 'function' && o ? isOrderFoodDept(o) : false;
         const pill1 = document.getElementById(`order-status-pill-${targetOrderId}`);
-        if (pill1) pill1.innerHTML = getStatusPill(o?.status || newStatus);
+        if (pill1) pill1.innerHTML = getStatusPill(resolvedDrawerStatus, isFoodDrawerOrder);
         const pill2 = document.getElementById(`dash-status-pill-${targetOrderId}`);
-        if (pill2) pill2.innerHTML = getStatusPill(o?.status || newStatus);
+        if (pill2) pill2.innerHTML = getStatusPill(resolvedDrawerStatus, isFoodDrawerOrder);
         const drawerPayEl = document.getElementById('drawer-payment-method');
         if (drawerPayEl && newStatus === 'Delivered') {
             drawerPayEl.textContent = `${finalPaymentMethod} (Collected)`;
@@ -4890,15 +4959,20 @@ async function applyDrawerStatusUpdate() {
         const shortId = targetOrderId.replace('order_', '').toUpperCase();
         const toastMsg = newStatus === 'Delivered'
             ? `✓ Order #${shortId} Delivered & Payment recorded via ${finalPaymentMethod}!`
-            : `✓ Order #${shortId} status updated to: ${o?.status || newStatus}`;
+            : `✓ Order #${shortId} status updated to: ${resolvedDrawerStatus}`;
         showToast(toastMsg, 'success');
 
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         updateDailyRevenue();
         updateKpiCountersFromCache();
         closeOrderDrawer();
 
         if (activeView === 'orders') filterOrders();
         else if (activeView === 'dashboard') loadDashboard();
+        else if (activeView === 'food-dept' && typeof loadFoodDeptAdmin === 'function') loadFoodDeptAdmin();
     } catch (err) {
         recentOrderStatusUpdates.delete(targetOrderId);
         recentOrderStatusUpdates.delete(normalizeSyncOrderId(targetOrderId));
@@ -4916,7 +4990,10 @@ async function applyDrawerStatusUpdate() {
         showToast(`⚠️ Could not save status: ${err.message || 'Server error'}`, 'error');
     } finally {
         isDrawerStatusUpdateInFlight = false;
-        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         if (applyBtn && origApplyBtnText !== null) {
             applyBtn.disabled = false;
             applyBtn.textContent = origApplyBtnText;
@@ -4949,6 +5026,7 @@ async function quickSetOrderStatus(orderId, newStatus, e) {
     }
 
     quickStatusInFlightOrderIds.add(orderId);
+    let mutationActive = true;
     activeOrderMutationsCount++;
     try {
         const payload = { orderId, status: newStatus };
@@ -4969,7 +5047,6 @@ async function quickSetOrderStatus(orderId, newStatus, e) {
 
         // Only update local state, storage, UI, and success toast after confirmed persistence
         latestOrdersMutationAt = Date.now();
-        registerRecentOrderStatusUpdate(orderId, newStatus, newStatus === 'Delivered' ? paymentMethod : undefined, newStatus === 'Delivered' ? 'PAID' : undefined);
 
         if (o) {
             if (data.order && typeof data.order === 'object') {
@@ -4985,21 +5062,40 @@ async function quickSetOrderStatus(orderId, newStatus, e) {
                 knownOrderMap.set(orderId, getOrderSignature(o));
             }
         }
+        const resolvedStatus = o?.status || data.order?.status || newStatus;
+        registerRecentOrderStatusUpdate(
+            orderId,
+            resolvedStatus,
+            newStatus === 'Delivered' ? (o?.payment_method || paymentMethod) : undefined,
+            newStatus === 'Delivered' ? (o?.payment_status || 'PAID') : undefined,
+            data.order ? {
+                food_status: data.order.food_status,
+                cook_acceptance_status: data.order.cook_acceptance_status,
+                cook_id: data.order.cook_id,
+                cook_name: data.order.cook_name
+            } : null
+        );
+        syncFoodOrdersCacheFromMainOrder(orderId, data.order || o || { status: resolvedStatus });
         persistOrdersCacheToStorage();
 
-        const resolvedStatus = o?.status || newStatus;
+        const isFoodQuickOrder = typeof isOrderFoodDept === 'function' && o ? isOrderFoodDept(o) : false;
         const pill1 = document.getElementById(`order-status-pill-${orderId}`);
-        if (pill1) pill1.innerHTML = getStatusPill(resolvedStatus);
+        if (pill1) pill1.innerHTML = getStatusPill(resolvedStatus, isFoodQuickOrder);
         const pill2 = document.getElementById(`dash-status-pill-${orderId}`);
-        if (pill2) pill2.innerHTML = getStatusPill(resolvedStatus);
+        if (pill2) pill2.innerHTML = getStatusPill(resolvedStatus, isFoodQuickOrder);
 
         const shortId = orderId.replace('order_', '').toUpperCase();
         showToast(`✓ Order #${shortId} set to "${resolvedStatus}"`, 'success');
 
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         updateDailyRevenue();
         updateKpiCountersFromCache();
         if (activeView === 'orders') filterOrders();
         else if (activeView === 'dashboard') loadDashboard();
+        else if (activeView === 'food-dept' && typeof loadFoodDeptAdmin === 'function') loadFoodDeptAdmin();
     } catch (err) {
         recentOrderStatusUpdates.delete(orderId);
         recentOrderStatusUpdates.delete(normalizeSyncOrderId(orderId));
@@ -5012,7 +5108,10 @@ async function quickSetOrderStatus(orderId, newStatus, e) {
         showToast(`⚠️ Status update failed: ${err.message || 'Network error'}`, 'error');
     } finally {
         quickStatusInFlightOrderIds.delete(orderId);
-        activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+        if (mutationActive) {
+            activeOrderMutationsCount = Math.max(0, activeOrderMutationsCount - 1);
+            mutationActive = false;
+        }
         if (triggerBtn && origBtnHtml !== null) {
             triggerBtn.disabled = false;
             triggerBtn.innerHTML = origBtnHtml;
@@ -6711,7 +6810,7 @@ function getOrderSignature(o) {
     if (!o) return '';
     const da = o.delivery_assignment || {};
     const transferKey = da.transfer ? `${da.transfer.status}_${da.transfer.to_id}` : 'none';
-    return `${o.status}|${da.assigned_to || 'none'}|${da.assigned_to_name || ''}|${da.is_claimed ? '1' : '0'}|${transferKey}|${o.rider_name || ''}`;
+    return `${o.status}|${o.food_status || ''}|${o.cook_id || ''}|${o.cook_acceptance_status || ''}|${da.assigned_to || 'none'}|${da.assigned_to_name || ''}|${da.is_claimed ? '1' : '0'}|${transferKey}|${o.rider_name || ''}`;
 }
 
 // Smart Continuous Live Order Sync (Adaptive Polling with Page Visibility API)
@@ -7124,12 +7223,14 @@ function handleAdminRealtimePacket(data) {
         if (data.orderId && data.status) {
             // Guard: If this is an incoming stale revert for an order we recently updated locally, ignore
             const recent = recentOrderStatusUpdates.get(data.orderId) || recentOrderStatusUpdates.get(normalizeSyncOrderId(data.orderId));
-            if (recent && data.status !== recent.status && (now - recent.timestamp < 30000)) {
+            if (recent && (now - recent.timestamp < 30000) && (data.status !== recent.status || (data.food_status && recent.food_status && data.food_status !== recent.food_status))) {
                 return;
             }
             const cachedOrder = ordersCache.find(x => x.id === data.orderId);
             if (cachedOrder) {
                 cachedOrder.status = data.status;
+                if (data.food_status) cachedOrder.food_status = data.food_status;
+                if (data.cook_acceptance_status) cachedOrder.cook_acceptance_status = data.cook_acceptance_status;
                 if (data.payment_status) cachedOrder.payment_status = data.payment_status;
                 if (data.payment_method) cachedOrder.payment_method = data.payment_method;
                 if (typeof getOrderSignature === 'function') {
@@ -7573,6 +7674,8 @@ function handleRealtimeStatusUpdate(data) {
     const o = ordersCache.find(x => x.id === orderId);
     if (o) {
         o.status = status;
+        if (data.food_status) o.food_status = data.food_status;
+        if (data.cook_acceptance_status) o.cook_acceptance_status = data.cook_acceptance_status;
         if (data.payment_status) o.payment_status = data.payment_status;
         if (data.payment_method) o.payment_method = data.payment_method;
         if (typeof getOrderSignature === 'function') {
@@ -7582,13 +7685,15 @@ function handleRealtimeStatusUpdate(data) {
     }
 
     // Update both dashboard table and orders queue table
+    const isFoodRtOrder = typeof isOrderFoodDept === 'function' && o ? isOrderFoodDept(o) : Boolean(data.food_status);
     const pills = document.querySelectorAll(`[data-status-pill-id="${orderId}"], #order-status-pill-${orderId}, #dash-status-pill-${orderId}`);
-    pills.forEach(p => { p.innerHTML = getStatusPill(status); });
+    pills.forEach(p => { p.innerHTML = getStatusPill(status, isFoodRtOrder); });
 
     if (currentDrawerOrderId === orderId) {
         const select = document.getElementById('drawer-status-select');
         if (select) select.value = status;
         if (o) updateDrawerDispatchCard(o);
+        if (o && typeof populateDrawerFoodDetails === 'function') populateDrawerFoodDetails(o);
     }
 
     // Refresh KPI metrics in-place without jarring page reloads
@@ -16440,7 +16545,12 @@ function syncLocalFoodOrderUpdate(orderId, updatedOrder, fallbackFoodStatus = nu
             if (nextFoodStatus) cachedOrder.food_status = nextFoodStatus;
         }
         if (typeof getOrderSignature === 'function') knownOrderMap.set(cachedOrder.id, getOrderSignature(cachedOrder));
-        registerRecentOrderStatusUpdate(cachedOrder.id, cachedOrder.status);
+        registerRecentOrderStatusUpdate(cachedOrder.id, cachedOrder.status, null, null, {
+            food_status: cachedOrder.food_status,
+            cook_acceptance_status: cachedOrder.cook_acceptance_status,
+            cook_id: cachedOrder.cook_id,
+            cook_name: cachedOrder.cook_name
+        });
         persistOrdersCacheToStorage();
 
         if (currentDrawerOrderId && normalizeSyncOrderId(currentDrawerOrderId) === normId) {
@@ -16766,7 +16876,9 @@ async function loadDashboardFoodQueue() {
         if (!ordData.success) return;
         if (reqStartedAt < latestOrdersMutationAt || activeOrderMutationsCount > 0) return;
 
-        const all = (ordData.orders || []).filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id));
+        const all = typeof reconcileFoodOrdersWithRecentUpdates === 'function'
+            ? reconcileFoodOrdersWithRecentUpdates(ordData.orders || [])
+            : (ordData.orders || []).filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id));
         foodOrdersCache = all;
         if ((!Array.isArray(foodCooksCache) || foodCooksCache.length === 0) && typeof ensureFoodCooksLoaded === 'function') {
             ensureFoodCooksLoaded().catch(() => { });
@@ -17109,7 +17221,9 @@ async function loadFoodDeptAdmin() {
         }
 
         if (ordersData.success && Array.isArray(ordersData.orders) && reqStartedAt >= latestOrdersMutationAt && activeOrderMutationsCount === 0) {
-            foodOrdersCache = ordersData.orders.filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id));
+            foodOrdersCache = typeof reconcileFoodOrdersWithRecentUpdates === 'function'
+                ? reconcileFoodOrdersWithRecentUpdates(ordersData.orders)
+                : ordersData.orders.filter(o => o && !isRecentlyDeletedOrder(o.order_id || o.id));
             renderFoodOrdersAdmin(foodOrdersCache);
             const pendingList = foodOrdersCache.filter(o => normalizeKitchenStatusClient(o.food_status || o.status) === 'Pending Assignment');
             const banner = document.getElementById('food-dept-pending-banner');

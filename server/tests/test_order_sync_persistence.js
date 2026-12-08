@@ -1215,6 +1215,139 @@ async function runTests() {
             assert.strictEqual(getFullEl('btn-submit-reassign').textContent, 'Assign Now', 'Assign button label must reset cleanly');
 
             console.log('✓ 6. Cancellation requires SQL update, food status updates fail closed on SQL error, and Assign Cook modal loads/submits without getting stuck');
+
+            // ------------------------------------------------------------------
+            // 7. Nested Product Food Resolution, Terminal Drawer Override & UI Reconcile
+            // ------------------------------------------------------------------
+            // 7A. Order with nested products category (not yet in food_orders_registry) resolves cleanly for /api/food/orders/:id/status
+            state.tables.orders.push({
+                id: 'order_nested_food_1',
+                user_id: 'cust_nested_1',
+                customer_name: 'Neha Singh',
+                customer_phone: '9988776655',
+                delivery_address: 'GH-12 Room 212',
+                hostel_id: 'GH-12',
+                total: 69,
+                payment_method: 'Pay on Delivery',
+                payment_status: 'PENDING',
+                status: 'Order Confirmed',
+                is_food_order: false,
+                food_status: null,
+                created_at: new Date().toISOString(),
+                status_history: []
+            });
+            state.tables.order_items.push({
+                id: 'oi_nested_1',
+                order_id: 'order_nested_food_1',
+                product_id: 'prod_nested_maggie',
+                quantity: 1,
+                unit_price: 69,
+                products: {
+                    name: 'Double Masala Maggie (2x Masala)',
+                    category: "Quick's Instant Food",
+                    subcategory: 'Maggi & Noodles',
+                    tags: 'hostel:GH-1'
+                }
+            });
+
+            const nestedFoodRes = await makeRequest(port, 'POST', '/api/food/orders/order_nested_food_1/status', {
+                status: 'Cooking'
+            }, ownerToken);
+            assert.strictEqual(nestedFoodRes.status, 200, 'Nested product food order must resolve instead of returning 404: ' + JSON.stringify(nestedFoodRes.data));
+            assert.strictEqual(nestedFoodRes.data.order.food_status, 'Cooking');
+
+            // Verify /api/orders/admin/all includes SQL-authoritative food_status even if missing from foodMeta
+            const nestedAdminAll = await makeRequest(port, 'GET', '/api/orders/admin/all?force=true&_t=' + Date.now(), null, ownerToken);
+            const nestedFetched = nestedAdminAll.data.orders.find(o => o.id === 'order_nested_food_1');
+            assert.strictEqual(nestedFetched.food_status, 'Cooking', 'GET /admin/all must expose SQL food_status cleanly');
+
+            // 7B. Deliver via kitchen endpoint, verify kitchen endpoint STILL blocks terminal revert (400),
+            //     AND Owner Main Drawer override CAN revert Delivered -> Out for Delivery & clears completed_at
+            await makeRequest(port, 'POST', '/api/food/orders/order_nested_food_1/status', { status: 'Ready for Delivery' }, ownerToken);
+            const delivFoodRes = await makeRequest(port, 'POST', '/api/food/orders/order_nested_food_1/status', { status: 'Picked Up / Delivered' }, ownerToken);
+            assert.strictEqual(delivFoodRes.status, 200);
+            assert.strictEqual(state.tables.orders.find(o => o.id === 'order_nested_food_1').status, 'Delivered');
+
+            const blockedKitchenRevert = await makeRequest(port, 'POST', '/api/food/orders/order_nested_food_1/status', { status: 'Ready for Delivery' }, ownerToken);
+            assert.strictEqual(blockedKitchenRevert.status, 400, 'Kitchen endpoint MUST continue blocking terminal status transitions');
+
+            const drawerOverrideRes = await makeRequest(port, 'POST', '/api/orders/admin/status', {
+                orderId: 'order_nested_food_1',
+                status: 'Out for Delivery'
+            }, ownerToken);
+            assert.strictEqual(drawerOverrideRes.status, 200, 'Owner Main Drawer override from Delivered -> Out for Delivery must succeed: ' + JSON.stringify(drawerOverrideRes.data));
+            const sqlOverridden = state.tables.orders.find(o => o.id === 'order_nested_food_1');
+            assert.strictEqual(sqlOverridden.status, 'Out for Delivery');
+            assert.strictEqual(sqlOverridden.food_status, 'Ready for Delivery');
+            assert.strictEqual(sqlOverridden.completed_at, null, 'Reopening a Delivered order must clear completed_at');
+
+            // 7C. Frontend VM check: applyDrawerStatusUpdate decrements activeOrderMutationsCount BEFORE loadDashboard,
+            //     updates foodOrdersCache, and preserves food_status across stale polling & realtime events
+            const foodSyncVm = createAdminVmHarness();
+            foodSyncVm.setAdminProfile({ id: 'owner_1', roles: ['owner'], is_owner: true });
+            foodSyncVm.isPlatformOwner = () => true;
+            foodSyncVm.activeView = 'dashboard';
+            foodSyncVm.setOrdersCache([{
+                id: 'order_ui_food_sync',
+                status: 'Delivered',
+                food_status: 'Picked Up / Delivered',
+                is_food_order: true,
+                total: 69,
+                payment_method: 'Pay on Delivery',
+                payment_status: 'PAID'
+            }]);
+            foodSyncVm.foodOrdersCache = [{
+                order_id: 'order_ui_food_sync',
+                status: 'Picked Up / Delivered',
+                food_status: 'Picked Up / Delivered',
+                main_order_status: 'Delivered'
+            }];
+            foodSyncVm.currentDrawerOrderId = 'order_ui_food_sync';
+            foodSyncVm.makeEl('drawer-status-select', { value: 'Out for Delivery' });
+            foodSyncVm.makeEl('btn-drawer-apply-status', { textContent: 'Update Order Status' });
+            let mutationsInDashboardRefresh = -1;
+            foodSyncVm.loadDashboard = async () => {
+                mutationsInDashboardRefresh = foodSyncVm.getStateSnapshot().activeOrderMutationsCount;
+            };
+            foodSyncVm.fetchWithTimeout = async (url) => {
+                if (url === '/api/orders/admin/status') {
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ({
+                            success: true,
+                            order: {
+                                id: 'order_ui_food_sync',
+                                status: 'Out for Delivery',
+                                food_status: 'Ready for Delivery',
+                                is_food_order: true
+                            }
+                        })
+                    };
+                }
+                return { ok: true, status: 200, json: async () => ({ success: true, orders: [] }) };
+            };
+            await foodSyncVm.applyDrawerStatusUpdate();
+            assert.strictEqual(mutationsInDashboardRefresh, 0, 'activeOrderMutationsCount must return to 0 before loadDashboard refresh');
+            assert.strictEqual(foodSyncVm.getStateSnapshot().ordersCache[0].food_status, 'Ready for Delivery');
+            assert.strictEqual(foodSyncVm.getStateSnapshot().foodOrdersCache[0].food_status, 'Ready for Delivery', 'foodOrdersCache must sync with Main Drawer status update');
+
+            // Stale realtime ORDER_STATUS_UPDATE reverting to Delivered must be blocked, and stale food list poll must reconcile
+            foodSyncVm.dispatchRealtimeTestEvent({
+                type: 'ORDER_STATUS_UPDATE',
+                orderId: 'order_ui_food_sync',
+                status: 'Delivered',
+                food_status: 'Picked Up / Delivered'
+            });
+            assert.strictEqual(foodSyncVm.getStateSnapshot().ordersCache[0].status, 'Out for Delivery', 'Stale realtime status packet must not revert recent drawer override');
+            const reconciledFoodQueue = foodSyncVm.reconcileFoodOrdersWithRecentUpdates([{
+                order_id: 'order_ui_food_sync',
+                status: 'Picked Up / Delivered',
+                food_status: 'Picked Up / Delivered'
+            }]);
+            assert.strictEqual(reconciledFoodQueue[0].food_status, 'Ready for Delivery', 'reconcileFoodOrdersWithRecentUpdates must preserve confirmed food_status');
+
+            console.log('✓ 7. Nested food order resolution, terminal Main Drawer override, and multi-cache status/food_status sync verified');
             console.log('\n🎉 ALL ORDER SYNC & DELETE PERSISTENCE VERIFICATION TESTS PASSED!');
         } finally {
             await new Promise(resolve => server.close(resolve));

@@ -650,9 +650,10 @@ syncFoodMetaFromCloud().catch(() => { });
 
 function isFoodProduct(item) {
     if (!item) return false;
-    const cat = String(item.category || '').toLowerCase().trim();
-    const subcat = String(item.subcategory || '').toLowerCase().trim();
-    const name = String(item.name || item.product_name || '').toLowerCase().trim();
+    const prod = (item.products && typeof item.products === 'object') ? item.products : {};
+    const cat = String(item.category || prod.category || '').toLowerCase().trim();
+    const subcat = String(item.subcategory || prod.subcategory || '').toLowerCase().trim();
+    const name = String(item.name || item.product_name || prod.name || '').toLowerCase().trim();
 
     // Packaged dark store grocery / snacks are NEVER cooked kitchen items
     if (cat === 'snacks & beverages' || cat === 'grocery' || cat.includes('instant snacks') || cat.includes('snacks & munchies')) {
@@ -663,7 +664,7 @@ function isFoodProduct(item) {
         return false;
     }
 
-    if (Boolean(item.is_food_product) || Boolean(item.is_cooked)) {
+    if (Boolean(item.is_food_product) || Boolean(item.is_cooked) || Boolean(prod.is_food_product) || Boolean(prod.is_cooked)) {
         return true;
     }
 
@@ -671,7 +672,7 @@ function isFoodProduct(item) {
         return true;
     }
 
-    const tags = String(item.tags || '').toLowerCase();
+    const tags = String(item.tags || prod.tags || '').toLowerCase();
     if (tags.includes("quick's instant food") || tags.includes('quicks instant food') || tags.includes('kitchen_food')) {
         return true;
     }
@@ -1172,6 +1173,29 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
         );
         const targetStatus = normalizeFoodStatus(requestedStatus);
 
+        const allowedNext = VALID_TRANSITIONS[currentStatus] || [];
+        const isCookActorOnly = Boolean(
+            options.actor &&
+            !options.actor.is_owner &&
+            options.actor.role !== 'owner' &&
+            !(options.actor.roles || []).includes('owner') &&
+            !(options.actor.roles || []).includes('store_manager') &&
+            !(options.actor.roles || []).includes('inventory_manager')
+        );
+        const isManagerOrOwnerActor = Boolean(
+            !options.actor ||
+            options.actor.is_owner ||
+            options.actor.role === 'owner' ||
+            (Array.isArray(options.actor.roles) && options.actor.roles.some(r =>
+                ['owner', 'store_manager', 'inventory_manager'].includes(String(r).toLowerCase())
+            ))
+        );
+        const isMainDrawerDirectBypass = Boolean(
+            !isCookActorOnly &&
+            options.fromMainOrderDrawer
+        );
+        const allowTerminalOverride = Boolean(isMainDrawerDirectBypass && isManagerOrOwnerActor);
+
         if (currentStatus === targetStatus) {
             if (options.allowIdempotent) {
                 return record;
@@ -1182,25 +1206,15 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
             throw dupErr;
         }
 
-        // Strict terminal guard: NEVER transition out of Picked Up / Delivered or Cancelled
-        if (TERMINAL_STATUSES.has(currentStatus)) {
+        // Strict terminal guard: NEVER transition out of Picked Up / Delivered or Cancelled from kitchen/cook UI
+        // (Owners & Store Managers retain explicit override authority via Main Order Drawer)
+        if (!allowTerminalOverride && TERMINAL_STATUSES.has(currentStatus)) {
             const termErr = new Error(`Invalid transition: Order #${key} is already "${currentStatus}" and cannot be changed to "${targetStatus}".`);
             termErr.status = 400;
             termErr.code = 'INVALID_STATUS_TRANSITION';
             throw termErr;
         }
 
-        const allowedNext = VALID_TRANSITIONS[currentStatus] || [];
-        const isCookActorOnly = Boolean(
-            options.actor &&
-            !options.actor.is_owner &&
-            !(options.actor.roles || []).includes('store_manager') &&
-            !(options.actor.roles || []).includes('inventory_manager')
-        );
-        const isMainDrawerDirectBypass = Boolean(
-            !isCookActorOnly &&
-            options.fromMainOrderDrawer
-        );
         if (isCookActorOnly && targetStatus === 'Cancelled') {
             const cookCancelErr = new Error('Forbidden: Cooks cannot cancel orders or issue refunds; use Reject instead.');
             cookCancelErr.status = 403;
@@ -1348,13 +1362,20 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
             record.ready_at = nowIso;
         } else if (targetStatus === 'Picked Up / Delivered') {
             record.completed_at = nowIso;
+            record.cancelled_at = null;
         } else if (targetStatus === 'Cancelled') {
+            record.completed_at = null;
             record.cancelled_at = nowIso;
             if (!isCookActorOnly && options.refund_amount !== undefined && !isNaN(Number(options.refund_amount))) {
                 const maxRefundCap = Math.max(0, Number(dbOrder?.total ?? record.total_order_amount ?? 0));
                 const parsedRefund = Math.max(0, Number(options.refund_amount));
                 record.refund_amount = maxRefundCap > 0 ? Math.min(parsedRefund, maxRefundCap) : parsedRefund;
             }
+        }
+        if (!TERMINAL_STATUSES.has(targetStatus) && TERMINAL_STATUSES.has(currentStatus)) {
+            // Reopened via authorized Manager/Owner Main Drawer override: clear stale terminal timestamps
+            record.completed_at = null;
+            record.cancelled_at = null;
         }
 
         record.status_history.push({ status: targetStatus, at: nowIso, by: updatedBy, reason: reason || '' });
@@ -1395,21 +1416,23 @@ async function updateFoodOrderStatus(orderId, requestedStatus, updatedBy = 'Cook
         }
 
         cache.invalidateOrders();
-        try {
-            broadcastFoodStatusUpdate({
-                orderId: key,
-                status: targetStatus,
-                updatedBy,
-                reason,
-                order: record
-            });
-            broadcastStatusUpdate(key, mainStatus, record.cook_name || 'Campus Kitchen Express', {
-                food_status: targetStatus,
-                cook_id: record.cook_id,
-                cook_name: record.cook_name,
-                prep_time_minutes: record.prep_time_minutes
-            });
-        } catch (e) { }
+        if (!options.suppressBroadcasts) {
+            try {
+                broadcastFoodStatusUpdate({
+                    orderId: key,
+                    status: targetStatus,
+                    updatedBy,
+                    reason,
+                    order: record
+                });
+                broadcastStatusUpdate(key, mainStatus, record.cook_name || 'Campus Kitchen Express', {
+                    food_status: targetStatus,
+                    cook_id: record.cook_id,
+                    cook_name: record.cook_name,
+                    prep_time_minutes: record.prep_time_minutes
+                });
+            } catch (e) { }
+        }
 
         return record;
     });
@@ -1549,11 +1572,16 @@ async function reassignFoodOrder(orderId, targetCookId, reason = '', actor = nul
 async function cancelFoodOrder(orderId, reason = 'Cancelled', actorName = 'System', options = {}) {
     try {
         const foodMeta = await syncFoodMetaFromCloud(true);
-        const key = findFoodMetaKey(foodMeta, orderId);
+        let key = findFoodMetaKey(foodMeta, orderId);
+        if (!key) {
+            const built = await buildFoodRecordFromDbOrder(orderId, foodMeta);
+            key = built ? built.order_id : null;
+        }
         if (!key) return null;
         return await updateFoodOrderStatus(key, 'Cancelled', actorName, reason, {
             allowIdempotent: true,
             skipMainOrderSync: options.skipMainOrderSync !== undefined ? options.skipMainOrderSync : true,
+            suppressBroadcasts: Boolean(options.suppressBroadcasts),
             refund_amount: options.refund_amount
         });
     } catch (e) {

@@ -2806,8 +2806,18 @@ const supabaseDb = {
                         price: resolvedPrice,
                         unit_price: resolvedPrice,
                         name: resolvedName,
+                        category: it.category || it.products?.category || snap?.category || '',
+                        subcategory: it.subcategory || it.products?.subcategory || snap?.subcategory || '',
+                        tags: it.tags || it.products?.tags || snap?.tags || '',
                         image_url: resolvedImage,
-                        products: it.products || (snap ? { name: resolvedName, image_url: resolvedImage, price: resolvedPrice } : null)
+                        products: it.products || (snap ? {
+                            name: resolvedName,
+                            image_url: resolvedImage,
+                            price: resolvedPrice,
+                            category: it.category || snap?.category || '',
+                            subcategory: it.subcategory || snap?.subcategory || '',
+                            tags: it.tags || snap?.tags || ''
+                        } : null)
                     };
                 });
 
@@ -3242,6 +3252,21 @@ const supabaseDb = {
 
                 if (isCancelling) {
                     const cancelRes = await this.cancelOrder(orderId, options.reason || 'Status updated to Cancelled', 'admin', options);
+                    if (cancelRes.alreadyCancelled && options.food_status && cancelRes.order && cancelRes.order.food_status !== options.food_status) {
+                        const supabaseSync = getSupabaseClient();
+                        if (supabaseSync) {
+                            const syncPayload = { food_status: options.food_status };
+                            if (options.is_food_order !== undefined) syncPayload.is_food_order = Boolean(options.is_food_order);
+                            if (options.cancelled_at !== undefined) syncPayload.cancelled_at = options.cancelled_at;
+                            if (options.status_history !== undefined) syncPayload.status_history = options.status_history;
+                            const syncRes = await this._executeWithMissingColumnPruning(
+                                (candidatePayload) => supabaseSync.from('orders').update(candidatePayload).eq('id', cancelRes.order.id || orderId).select().maybeSingle(),
+                                syncPayload,
+                                []
+                            ).catch(() => ({ data: null }));
+                            if (syncRes?.data) return syncRes.data;
+                        }
+                    }
                     return cancelRes.order;
                 }
 
