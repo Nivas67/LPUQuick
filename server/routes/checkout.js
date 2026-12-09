@@ -179,6 +179,38 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
         });
     }
 
+    // Canonical Multi-Hostel Candidate Resolution (deliveryAddress hostel takes precedence when present so STORE_CLOSED cannot be bypassed by mismatched body.hostel)
+    const addressHostel = typeof deliveryAddress === 'string'
+        ? deliveryAddress.match(/(BH-?\d+|GH-?\d+)/i)?.[0]
+        : null;
+    const candidateHostel = normalizeCheckoutHostel(addressHostel || req.body.hostel_id || req.body.hostel) || 'BH-13';
+
+    // 1. STRICT FAIL-CLOSED LIVE STORE AVAILABILITY VERIFICATION (bypass 30s cache across serverless instances)
+    let storeStatus;
+    try {
+        storeStatus = await supabaseDb.availability.getStatus(candidateHostel, { fresh: true, failClosed: true });
+    } catch (availErr) {
+        console.error('[Checkout Store Availability Verification Error]:', availErr.message);
+        return res.status(503).json({
+            success: false,
+            error: 'STORE_AVAILABILITY_UNAVAILABLE',
+            code: 'STORE_AVAILABILITY_UNAVAILABLE',
+            message: 'Unable to verify live store availability right now. Please try again in a moment.'
+        });
+    }
+
+    if (!storeStatus || storeStatus.is_locked) {
+        return res.status(400).json({
+            success: false,
+            error: 'STORE_CLOSED',
+            code: 'STORE_CLOSED',
+            message: storeStatus?.message || `Store for ${candidateHostel} is temporarily closed.`,
+            reopen_at: storeStatus?.reopen_at || null,
+            display_reopen: storeStatus?.display_reopen || null,
+            availability: storeStatus || { is_locked: true, lock_status: 'LOCKED' }
+        });
+    }
+
     // Extract & validate mandatory 10-digit mobile number
     const checkPhone = (req.body.customerPhone || req.body.phone || '').replace(/\D/g, '').slice(-10);
     if (!checkPhone || checkPhone.length !== 10) {
@@ -225,16 +257,9 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
         userId = actor.isCustomer ? actor.userId : `guest_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
     }
 
-    // Canonical Multi-Hostel Candidate Resolution (deliveryAddress hostel takes precedence when present so STORE_CLOSED cannot be bypassed by mismatched body.hostel)
-    const addressHostel = typeof deliveryAddress === 'string'
-        ? deliveryAddress.match(/(BH-?\d+|GH-?\d+)/i)?.[0]
-        : null;
-    const candidateHostel = normalizeCheckoutHostel(addressHostel || req.body.hostel_id || req.body.hostel) || 'BH-13';
-
-    // 1 & 2. HIGH-PERFORMANCE CONCURRENT STORE AVAILABILITY & BLACKLIST VERIFICATION
+    // 2. HIGH-PERFORMANCE CONCURRENT BLACKLIST VERIFICATION
     try {
-        const [storeStatus, blacklistCheck, phoneBlacklistCheck] = await Promise.all([
-            supabaseDb.availability.getStatus(candidateHostel).catch(() => null),
+        const [blacklistCheck, phoneBlacklistCheck] = await Promise.all([
             supabaseDb.blacklist.isUserBlacklisted(userId).catch(() => null),
             (checkPhone && userId !== `user_phone_${checkPhone}`)
                 ? supabaseDb.blacklist.isUserBlacklisted(`user_phone_${checkPhone}`).catch(() => null)
@@ -250,18 +275,6 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
                 code: 'ACCOUNT_BLOCKED',
                 message: `You are blocked due to ${reason.toLowerCase()}.`,
                 reason: reason
-            });
-        }
-
-        if (storeStatus && storeStatus.is_locked) {
-            return res.status(400).json({
-                success: false,
-                error: 'STORE_CLOSED',
-                code: 'STORE_CLOSED',
-                message: storeStatus.message || `Store for ${candidateHostel} is temporarily closed.`,
-                reopen_at: storeStatus.reopen_at,
-                display_reopen: storeStatus.display_reopen,
-                availability: storeStatus
             });
         }
     } catch (guardErr) {
@@ -319,19 +332,28 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
 
         const rawHostel = addressHostel || req.body.hostel_id || req.body.hostel || orderItems[0]?.hostel_id || 'BH-13';
         const targetHostelId = normalizeCheckoutHostel(rawHostel) || 'BH-13';
-        if (targetHostelId !== candidateHostel) {
-            const resolvedLock = await supabaseDb.availability.getStatus(targetHostelId).catch(() => null);
-            if (resolvedLock && resolvedLock.is_locked) {
-                return res.status(400).json({
-                    success: false,
-                    error: 'STORE_CLOSED',
-                    code: 'STORE_CLOSED',
-                    message: resolvedLock.message || `Store for ${targetHostelId} is temporarily closed.`,
-                    reopen_at: resolvedLock.reopen_at,
-                    display_reopen: resolvedLock.display_reopen,
-                    availability: resolvedLock
-                });
-            }
+        let resolvedLock;
+        try {
+            resolvedLock = await supabaseDb.availability.getStatus(targetHostelId, { fresh: true, failClosed: true });
+        } catch (resolvedErr) {
+            console.error('[Checkout Resolved Hostel Lock Error]:', resolvedErr.message);
+            return res.status(503).json({
+                success: false,
+                error: 'STORE_AVAILABILITY_UNAVAILABLE',
+                code: 'STORE_AVAILABILITY_UNAVAILABLE',
+                message: 'Unable to verify live store availability right now. Please try again.'
+            });
+        }
+        if (!resolvedLock || resolvedLock.is_locked) {
+            return res.status(400).json({
+                success: false,
+                error: 'STORE_CLOSED',
+                code: 'STORE_CLOSED',
+                message: resolvedLock?.message || `Store for ${targetHostelId} is temporarily closed.`,
+                reopen_at: resolvedLock?.reopen_at || null,
+                display_reopen: resolvedLock?.display_reopen || null,
+                availability: resolvedLock || { is_locked: true, lock_status: 'LOCKED' }
+            });
         }
 
         // Authoritative Server-Side Price & Category Verification: Re-fetch catalog prices from DB (fail closed)
@@ -404,7 +426,7 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
             }
         }
 
-        // 1. Prevent ordering from an inactive / OFF or unrecognized hostel
+        // 1. Prevent ordering from an inactive / OFF or unrecognized hostel (fail closed on DB errors)
         try {
             const targetHostel = await supabaseDb.hostels.getById(targetHostelId);
             if (!targetHostel || targetHostel.status !== 'ACTIVE') {
@@ -418,7 +440,13 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
                 });
             }
         } catch (hErr) {
-            console.warn('[Checkout Hostel Status Check Warning]:', hErr.message);
+            console.error('[Checkout Hostel Status Check Error]:', hErr.message);
+            return res.status(503).json({
+                success: false,
+                error: 'HOSTEL_STATUS_UNAVAILABLE',
+                code: 'HOSTEL_STATUS_UNAVAILABLE',
+                message: 'Unable to verify hostel status right now. Please try again.'
+            });
         }
 
         // 2. Prevent mixing items from incompatible hostels in a single order
@@ -612,6 +640,30 @@ async function executeOrderPlacement(req, res, { actor, userId, guestUserId, pay
             recommendations: customerRecommendations,
             estimated_delivery_mins: estimatedDeliveryMins
         };
+
+        // Final atomic pre-insert store lock re-verification to eliminate TOCTOU race windows
+        let finalLockCheck;
+        try {
+            finalLockCheck = await supabaseDb.availability.getStatus(targetHostelId, { fresh: true, failClosed: true });
+        } catch (finalLockErr) {
+            return res.status(503).json({
+                success: false,
+                error: 'STORE_AVAILABILITY_UNAVAILABLE',
+                code: 'STORE_AVAILABILITY_UNAVAILABLE',
+                message: 'Unable to verify store availability before confirming order. Please try again.'
+            });
+        }
+        if (!finalLockCheck || finalLockCheck.is_locked) {
+            return res.status(400).json({
+                success: false,
+                error: 'STORE_CLOSED',
+                code: 'STORE_CLOSED',
+                message: finalLockCheck?.message || `Store for ${targetHostelId} is temporarily closed.`,
+                reopen_at: finalLockCheck?.reopen_at || null,
+                display_reopen: finalLockCheck?.display_reopen || null,
+                availability: finalLockCheck || { is_locked: true, lock_status: 'LOCKED' }
+            });
+        }
 
         const createdOrder = await supabaseDb.orders.createOrder(orderPayload, orderItems);
         cache.invalidateOrders();

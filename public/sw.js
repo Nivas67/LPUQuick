@@ -1,6 +1,6 @@
 // LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.09-V41)
 const CACHE_NAME = 'lpuquick-pwa-v41-cart-sync';
-const API_CACHE_NAME = 'lpuquick-api-cache-v4';
+const API_CACHE_NAME = 'lpuquick-api-cache-v5-lock-enforce';
 
 // Core lightweight shell assets only (avoid eager multi-MB assets on install)
 const STATIC_ASSETS = [
@@ -94,8 +94,7 @@ self.addEventListener('fetch', (event) => {
     const isPublicCatalogApi = !hasAuthCredHeaders && (
         url.pathname === '/api/banners' ||
         (url.pathname.startsWith('/api/products') && !url.pathname.includes('/admin')) ||
-        url.pathname.startsWith('/api/categories') ||
-        url.pathname === '/api/client/status'
+        url.pathname.startsWith('/api/categories')
     );
 
     if (isPublicCatalogApi) {

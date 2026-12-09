@@ -492,7 +492,7 @@ window.pages.cart = async function () {
                         <span>Min Order Value ₹${charges.minCart} (Add ₹${charges.minShortfall} more)</span>
                     </button>
                     ` : `
-                    <a href="#/checkout" id="proceed-to-checkout-btn" class="clay-btn clay-btn-primary w-full py-4 rounded-2xl font-black text-xs sm:text-sm text-center flex items-center justify-center gap-2 shadow-2xl tracking-wide uppercase active:scale-95 transition-transform">
+                    <a href="#/checkout" id="proceed-to-checkout-btn" class="proceed-to-checkout-btn clay-btn clay-btn-primary w-full py-4 rounded-2xl font-black text-xs sm:text-sm text-center flex items-center justify-center gap-2 shadow-2xl tracking-wide uppercase active:scale-95 transition-transform">
                         <span>Proceed to Checkout (₹${exactTotal})</span>
                         <span class="material-symbols-outlined text-base">arrow_forward</span>
                     </a>
@@ -530,7 +530,7 @@ window.pages.cart = async function () {
                     <span class="text-[10px] font-bold text-slate-500 dark:text-slate-400" id="mobile-cart-qty-val">${totalQuantity} ${totalQuantity === 1 ? 'item' : 'items'}</span>
                     <p class="text-lg font-black text-slate-900 dark:text-white leading-none mt-0.5" id="mobile-cart-total-val">₹${exactTotal}</p>
                 </div>
-                <a href="#/checkout" class="clay-btn clay-btn-primary px-5 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-transform">
+                <a href="#/checkout" class="proceed-to-checkout-btn clay-btn clay-btn-primary px-5 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-transform">
                     <span>Proceed</span>
                     <span class="material-symbols-outlined text-sm">arrow_forward</span>
                 </a>
@@ -824,7 +824,7 @@ window.pageInits.cart = function () {
                     `;
                 } else {
                     actionContainer.innerHTML = `
-                        <a href="#/checkout" id="proceed-to-checkout-btn" class="clay-btn clay-btn-primary w-full py-4 rounded-2xl font-black text-xs sm:text-sm text-center flex items-center justify-center gap-2 shadow-2xl tracking-wide uppercase active:scale-95 transition-transform cursor-pointer">
+                        <a href="#/checkout" id="proceed-to-checkout-btn" class="proceed-to-checkout-btn clay-btn clay-btn-primary w-full py-4 rounded-2xl font-black text-xs sm:text-sm text-center flex items-center justify-center gap-2 shadow-2xl tracking-wide uppercase active:scale-95 transition-transform cursor-pointer">
                             <span>Proceed to Checkout (₹${exactTotal})</span>
                             <span class="material-symbols-outlined text-base">arrow_forward</span>
                         </a>
@@ -864,7 +864,7 @@ window.pageInits.cart = function () {
                                     <span class="text-[10px] font-bold text-slate-500 dark:text-slate-400" id="mobile-cart-qty-val">${totalQty} ${totalQty === 1 ? 'item' : 'items'}</span>
                                     <p class="text-lg font-black text-slate-900 dark:text-white leading-none mt-0.5" id="mobile-cart-total-val">₹${exactTotal}</p>
                                 </div>
-                                <a href="#/checkout" class="clay-btn clay-btn-primary px-5 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-transform cursor-pointer">
+                                <a href="#/checkout" class="proceed-to-checkout-btn clay-btn clay-btn-primary px-5 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-transform cursor-pointer">
                                     <span>Proceed</span>
                                     <span class="material-symbols-outlined text-sm">arrow_forward</span>
                                 </a>
@@ -872,6 +872,10 @@ window.pageInits.cart = function () {
                         </div>
                     `;
                 }
+            }
+
+            if (window.__storeAvailability?.is_locked && typeof window.updateCheckoutButtonsForLock === 'function') {
+                window.updateCheckoutButtonsForLock(true, window.__storeAvailability?.display_reopen?.fullHeadline || 'Soon');
             }
         } catch (domErr) {
             console.error('[Cart DOM Bill Update Error]:', domErr);

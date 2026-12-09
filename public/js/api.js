@@ -1480,7 +1480,13 @@ const api = {
         return res.json();
     },
 
-    // Store Availability Status (Edge CDN cached with 15s client dedup TTL)
+    clearClientStatusCache(hostelId = null) {
+        if (typeof window === 'undefined' || !window.__clientStatusCache) return;
+        if (hostelId) window.__clientStatusCache.delete(hostelId);
+        else window.__clientStatusCache.clear();
+    },
+
+    // Store Availability Status (Live network-first with 3s dedup TTL)
     async getClientStatus(hostelId, force = false) {
         const targetHostel = hostelId || (typeof window !== 'undefined' && (window.currentHostelId || localStorage.getItem('lpuquick_hostel_id'))) || 'BH-13';
         const cache = (typeof window !== 'undefined') ? (window.__clientStatusCache = window.__clientStatusCache || new Map()) : null;
@@ -1489,7 +1495,7 @@ const api = {
 
         if (!force && cache && cache.has(targetHostel)) {
             const entry = cache.get(targetHostel);
-            if (now - entry.ts < 15000) return entry.data;
+            if (now - entry.ts < 3000) return entry.data;
         }
         if (!force && inFlight && inFlight.has(targetHostel)) {
             return inFlight.get(targetHostel);
@@ -1497,12 +1503,20 @@ const api = {
 
         const p = (async () => {
             try {
-                const res = await fetch(`${API_BASE}/client/status?hostel_id=${encodeURIComponent(targetHostel)}`);
+                const res = await fetch(`${API_BASE}/client/status?hostel_id=${encodeURIComponent(targetHostel)}&_t=${Date.now()}`, { cache: 'no-store' });
                 const data = await res.json();
+                if (!res.ok || !data || data.success === false) {
+                    const prevLocked = cache?.get(targetHostel)?.data;
+                    if (prevLocked && prevLocked.is_locked) return prevLocked;
+                    return { success: false, is_locked: true, lock_status: 'UNAVAILABLE', message: data?.error || 'Unable to verify store status.' };
+                }
                 if (cache && data) cache.set(targetHostel, { ts: Date.now(), data });
                 return data;
             } catch (e) {
-                return (cache && cache.get(targetHostel)?.data) || { is_locked: false, lock_status: 'AVAILABLE' };
+                const prev = cache && cache.get(targetHostel)?.data;
+                if (prev) return prev;
+                if (force) return { success: false, is_locked: true, lock_status: 'UNAVAILABLE', message: 'Unable to verify store availability. Please retry.' };
+                return { is_locked: false, lock_status: 'AVAILABLE' };
             } finally {
                 if (inFlight) inFlight.delete(targetHostel);
             }

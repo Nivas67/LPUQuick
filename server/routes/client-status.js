@@ -5,10 +5,12 @@ const supabaseDb = require('../db/supabaseDb');
 // GET /api/client/status (Public Store Availability & Reopening Info)
 router.get('/', async (req, res) => {
     try {
-        res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=10, stale-while-revalidate=20');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         const rawTarget = req.query.hostel_id ? String(req.query.hostel_id).trim() : 'BH-13';
         const targetHostel = supabaseDb.availability._normalizeHostelId(rawTarget);
-        const status = await supabaseDb.availability.getStatus(targetHostel);
+        const status = await supabaseDb.availability.getStatus(targetHostel, { fresh: true });
         
         // Return strictly safe client-facing availability information
         res.json({
@@ -31,8 +33,8 @@ router.get('/', async (req, res) => {
         console.error('[Client Status Error]:', err.message);
         res.status(500).json({
             success: false,
-            is_locked: false,
-            lock_status: 'AVAILABLE',
+            is_locked: true,
+            lock_status: 'UNAVAILABLE',
             error: 'Failed to retrieve availability status'
         });
     }

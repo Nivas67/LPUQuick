@@ -2448,6 +2448,11 @@ function initGlobalEventDelegation() {
         if (tapToPayBtn) {
             e.preventDefault();
             e.stopPropagation();
+            if (tapToPayBtn.dataset.locked === 'true' || window.__storeAvailability?.is_locked) {
+                const msg = window.__storeAvailability?.message || formatClientReopenHeadline(window.__storeAvailability);
+                showClientToast(`🏪 Store is currently closed (${msg}). Orders cannot be placed right now.`, 'warning', 'lock');
+                return;
+            }
             if (typeof window.executeOrderPlacement === 'function') {
                 window.executeOrderPlacement();
             }
@@ -2491,6 +2496,13 @@ window.syncStoreAvailability = async function (hostelId, force = false) {
     try {
         const targetHostel = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         const data = await window.api.getClientStatus(targetHostel, force);
+        if (!data || data.success === false) {
+            if (window.__storeAvailability?.is_locked) {
+                renderStoreClosedBannerOrOverlay();
+                return window.__storeAvailability;
+            }
+            return data || { success: false, is_locked: true, lock_status: 'UNAVAILABLE' };
+        }
         const wasLocked = window.__storeAvailability ? Boolean(window.__storeAvailability.is_locked) : (localStorage.getItem('lpuquick_was_store_locked') === 'true');
         const nowLocked = Boolean(data && data.is_locked);
 
@@ -2509,8 +2521,19 @@ window.syncStoreAvailability = async function (hostelId, force = false) {
         return data;
     } catch (e) {
         console.warn('[Store Availability Sync Error]:', e);
-        return { is_locked: false, lock_status: 'AVAILABLE' };
+        return window.__storeAvailability || { is_locked: false, lock_status: 'AVAILABLE' };
     }
+};
+
+window.ensureStoreOpenBeforeCheckout = async function (hostelId) {
+    const targetHostel = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+    const status = await window.syncStoreAvailability(targetHostel, true);
+    if (!status || status.success === false || status.is_locked || window.__storeAvailability?.is_locked) {
+        const activeAvail = (status && status.is_locked) ? status : (window.__storeAvailability?.is_locked ? window.__storeAvailability : status);
+        renderStoreClosedBannerOrOverlay();
+        return { open: false, status: activeAvail || { is_locked: true, lock_status: 'LOCKED' } };
+    }
+    return { open: true, status };
 };
 
 function formatClientReopenHeadline(avail) {
@@ -2822,24 +2845,67 @@ function startClientCountdown(seconds, endAt) {
 }
 
 function updateCheckoutButtonsForLock(isLocked, reopenText = 'Soon') {
-
-    const checkoutBtns = document.querySelectorAll('#proceed-to-checkout-btn, #btn-place-order, .btn-checkout-submit, #checkout-submit-btn');
+    const checkoutBtns = document.querySelectorAll('#proceed-to-checkout-btn, .proceed-to-checkout-btn, #btn-place-order, .btn-checkout-submit, #checkout-submit-btn, #tap-to-pay-btn');
     checkoutBtns.forEach(btn => {
         if (isLocked) {
             btn.dataset.locked = 'true';
-            btn.classList.add('opacity-75', 'cursor-not-allowed', 'bg-gray-600');
-            btn.onclick = (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                showClientToast(`🏪 Store is temporarily closed (${reopenText}). Your cart is safely preserved!`, 'warning', 'lock');
-            };
+            btn.setAttribute('aria-disabled', 'true');
+            btn.classList.add('opacity-60', 'cursor-not-allowed', 'bg-gray-600');
+            if (btn.id === 'tap-to-pay-btn') {
+                btn.disabled = true;
+            }
+            if (!btn.onclick || !btn.onclick._isLockBlockedHandler) {
+                btn._unlockedOnClick = btn.onclick || null;
+                const blockedClickHandler = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    showClientToast(`🏪 Store is temporarily closed (${reopenText}). Your cart is safely preserved!`, 'warning', 'lock');
+                };
+                blockedClickHandler._isLockBlockedHandler = true;
+                btn.onclick = blockedClickHandler;
+            }
         } else {
             btn.dataset.locked = 'false';
-            btn.classList.remove('opacity-75', 'cursor-not-allowed', 'bg-gray-600');
-            btn.onclick = null;
+            btn.removeAttribute('aria-disabled');
+            btn.classList.remove('opacity-60', 'opacity-75', 'cursor-not-allowed', 'bg-gray-600');
+            if (btn.id === 'tap-to-pay-btn') {
+                btn.disabled = false;
+            }
+            if (btn.onclick && btn.onclick._isLockBlockedHandler) {
+                btn.onclick = btn._unlockedOnClick || null;
+                delete btn._unlockedOnClick;
+            }
         }
     });
+
+    const sliderTrack = document.getElementById('pay-slider-track');
+    const sliderText = document.getElementById('pay-slider-text');
+    if (sliderTrack) {
+        sliderTrack.dataset.locked = isLocked ? 'true' : 'false';
+        sliderTrack.setAttribute('aria-disabled', isLocked ? 'true' : 'false');
+        sliderTrack.classList.toggle('opacity-50', isLocked);
+        sliderTrack.classList.toggle('cursor-not-allowed', isLocked);
+        if (sliderText) {
+            if (isLocked) {
+                if (!sliderText.dataset.origText) sliderText.dataset.origText = sliderText.textContent;
+                sliderText.textContent = 'Store Temporarily Closed';
+            } else if (sliderText.dataset.origText) {
+                sliderText.textContent = sliderText.dataset.origText;
+                delete sliderText.dataset.origText;
+            }
+        }
+    }
+
+    const checkoutClosedBanner = document.getElementById('checkout-store-closed-banner');
+    if (checkoutClosedBanner) {
+        checkoutClosedBanner.classList.toggle('hidden', !isLocked);
+        const closedMsgEl = document.getElementById('checkout-store-closed-msg');
+        if (closedMsgEl && isLocked) {
+            closedMsgEl.textContent = window.__storeAvailability?.message || `Store is temporarily closed (${reopenText}). Orders cannot be placed until reopened.`;
+        }
+    }
 }
+window.updateCheckoutButtonsForLock = updateCheckoutButtonsForLock;
 
 // Blocked Account Page Route & Real-Time Client Synchronization
 window.syncUserBlockStatus = async function (force = false) {
@@ -3153,8 +3219,8 @@ async function router() {
                 window.updateGlobalCartBadges();
             }
 
-            // Check and sync store availability banner
-            window.syncStoreAvailability();
+            // Check and sync store availability banner (force live network check on cart/checkout)
+            window.syncStoreAvailability(undefined, path === '/checkout' || path === '/cart');
 
             // Bind global address modal trigger
             document.querySelectorAll('.address-selector-trigger').forEach(el => {
@@ -3569,6 +3635,9 @@ function dispatchClientRealtimeEvent(data) {
         const isForMe = targetHostel === 'ALL' || normClient === normTarget;
 
         if (isForMe) {
+            if (window.api && typeof window.api.clearClientStatusCache === 'function') {
+                window.api.clearClientStatusCache();
+            }
             window.__storeAvailability = data.availability;
             if (typeof window.renderStoreClosedBannerOrOverlay === 'function') {
                 window.renderStoreClosedBannerOrOverlay();

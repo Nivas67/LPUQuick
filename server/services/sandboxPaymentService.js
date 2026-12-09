@@ -76,6 +76,7 @@ function createSandboxPaymentService(deps = {}) {
     const testDb = deps.db || null;
     const testSettingsSvc = deps.checkoutSettingsService || null;
     const testModeSvc = deps.orderModeService || null;
+    const availabilityService = deps.availability || (!deps.store ? require('../db/supabaseDb').availability : null);
     const getWebhookSecret = deps.getWebhookSecret || (() => String(process.env.PAYMENT_WEBHOOK_SECRET || '').trim());
     const checkDbConfigured = deps.isDbConfigured || (() => {
         if (typeof store.isConfigured === 'function') return store.isConfigured();
@@ -304,6 +305,24 @@ function createSandboxPaymentService(deps = {}) {
                 orderMode: input.order_mode || input.orderMode,
                 rawItems: input.items
             });
+
+            if (availabilityService && typeof availabilityService.getStatus === 'function') {
+                let lockStatus;
+                try {
+                    lockStatus = await availabilityService.getStatus(computed.hostelId, { fresh: true, failClosed: true });
+                } catch (availErr) {
+                    throw new GatewayError('Unable to verify live store availability right now. Please try again.', {
+                        code: 'STORE_AVAILABILITY_UNAVAILABLE',
+                        statusCode: 503
+                    });
+                }
+                if (!lockStatus || lockStatus.is_locked) {
+                    throw new GatewayError(lockStatus?.message || `Store for ${computed.hostelId} is temporarily closed.`, {
+                        code: 'STORE_CLOSED',
+                        statusCode: 400
+                    });
+                }
+            }
 
             if (idempotencyKey) {
                 const existing = await store.findOrderByIdempotencyKey(idempotencyKey);

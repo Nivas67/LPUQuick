@@ -4425,10 +4425,27 @@ const supabaseDb = {
                 return `store_${canonical}`;
             },
 
-            async _getRawRecord(key) {
-                return await cache.wrap(`availability:record:${key}`, async () => {
+            _getCandidateKeys(key) {
+                if (!key || key === 'store_main') return ['store_main'];
+                const sub = String(key).startsWith('store_') ? String(key).slice(6) : String(key);
+                const variants = new Set([`store_${sub}`]);
+                const hyphenated = sub.replace(/\s+/g, '-').replace(/^([A-Za-z]+)(\d+)$/, '$1-$2');
+                const spaced = hyphenated.replace(/-/g, ' ');
+                const compact = sub.replace(/[\s\-_]+/g, '');
+                if (hyphenated) variants.add(`store_${hyphenated}`);
+                if (spaced) variants.add(`store_${spaced}`);
+                if (compact) variants.add(`store_${compact}`);
+                return Array.from(variants);
+            },
+
+            async _getRawRecord(key, { fresh = false, failClosed = false } = {}) {
+                const fetchRecord = async () => {
                     const supabase = getSupabaseClient();
-                    if (!supabase) return this._memoryHostelAvailability.get(key) || (key === 'store_main' ? this._memoryAvailability : {
+                    if (!supabase) return this._memoryHostelAvailability.get(key) || (key === 'store_main' ? {
+                        ...this._memoryAvailability,
+                        updated_at: this._memoryAvailability?.created_by ? this._memoryAvailability.updated_at : null,
+                        is_default_record: !this._memoryAvailability?.created_by
+                    } : {
                         id: key,
                         is_locked: false,
                         lock_type: 'NONE',
@@ -4436,57 +4453,74 @@ const supabaseDb = {
                         start_at: null,
                         end_at: null,
                         created_by: 'system',
-                        updated_at: new Date().toISOString()
+                        updated_at: null,
+                        is_default_record: true
                     });
 
+                    const candidateKeys = this._getCandidateKeys(key);
                     let fetchedRecord = null;
-                    try {
-                        const { data, error } = await supabase
-                            .from('app_availability')
-                            .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
-                            .eq('id', key)
-                            .maybeSingle();
+                    let dbQueryFailed = false;
+                    let dbErrorMessage = '';
 
-                        if (!error && data) {
+                    try {
+                        const { data, error } = candidateKeys.length === 1
+                            ? await supabase
+                                .from('app_availability')
+                                .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
+                                .eq('id', candidateKeys[0])
+                                .maybeSingle()
+                            : await supabase
+                                .from('app_availability')
+                                .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
+                                .in('id', candidateKeys);
+
+                        if (error) {
+                            dbQueryFailed = true;
+                            dbErrorMessage = error.message || 'Database query error';
+                        } else if (Array.isArray(data) && data.length > 0) {
+                            data.sort((a, b) => {
+                                const diff = new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
+                                if (diff !== 0) return diff;
+                                return Number(Boolean(b.is_locked)) - Number(Boolean(a.is_locked));
+                            });
+                            fetchedRecord = data[0];
+                        } else if (data && !Array.isArray(data)) {
                             fetchedRecord = data;
                         }
-                    } catch (e) { }
-
-                    // If not found and key has space or hyphen, try alternate representation (e.g. store_BH 11 <-> store_BH-11)
-                    if (!fetchedRecord && key.startsWith('store_')) {
-                        const sub = key.slice(6);
-                        const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                        if (altSub) {
-                            const altKey = `store_${altSub}`;
-                            try {
-                                const { data: altData } = await supabase
-                                    .from('app_availability')
-                                    .select('id, is_locked, lock_type, message, start_at, end_at, created_by, updated_at')
-                                    .eq('id', altKey)
-                                    .maybeSingle();
-                                if (altData) {
-                                    fetchedRecord = altData;
-                                }
-                            } catch (e) { }
-                        }
+                    } catch (e) {
+                        dbQueryFailed = true;
+                        dbErrorMessage = e?.message || 'Database query exception';
                     }
 
-                    if (!fetchedRecord && key === 'store_main') {
-                        // Fallback to reading from users table system record
+                    if (key === 'store_main') {
+                        // Also check users table system fallback and prefer whichever record is newer
                         try {
-                            const { data: sysUser } = await supabase
+                            const { data: sysUser, error: sysErr } = await supabase
                                 .from('users')
                                 .select('password_hash')
                                 .eq('id', '__system_store_availability__')
                                 .maybeSingle();
-                            if (sysUser?.password_hash) {
-                                fetchedRecord = JSON.parse(sysUser.password_hash);
+                            if (!sysErr && sysUser?.password_hash) {
+                                const sysParsed = JSON.parse(sysUser.password_hash);
+                                const sysTime = new Date(sysParsed?.updated_at || 0).getTime();
+                                const appTime = new Date(fetchedRecord?.updated_at || 0).getTime();
+                                if (!fetchedRecord || sysTime > appTime) {
+                                    fetchedRecord = sysParsed;
+                                }
+                                dbQueryFailed = false;
+                            } else if (sysErr && dbQueryFailed) {
+                                dbErrorMessage = `${dbErrorMessage}; ${sysErr.message}`;
                             }
                         } catch (e) { }
                     }
 
+                    if (dbQueryFailed && !fetchedRecord && failClosed) {
+                        throw new Error(`Store availability verification failed for ${key}: ${dbErrorMessage || 'unknown error'}`);
+                    }
+
                     if (!fetchedRecord) {
-                        fetchedRecord = this._memoryHostelAvailability.get(key) || {
+                        const memFallback = !fresh ? this._memoryHostelAvailability.get(key) : null;
+                        fetchedRecord = memFallback || {
                             id: key,
                             is_locked: false,
                             lock_type: 'NONE',
@@ -4494,7 +4528,8 @@ const supabaseDb = {
                             start_at: null,
                             end_at: null,
                             created_by: 'system',
-                            updated_at: new Date().toISOString()
+                            updated_at: null,
+                            is_default_record: true
                         };
                     }
 
@@ -4514,12 +4549,25 @@ const supabaseDb = {
                     this._memoryHostelAvailability.set(key, fetchedRecord);
                     if (key === 'store_main') this._memoryAvailability = { ...this._memoryAvailability, ...fetchedRecord };
                     return fetchedRecord;
-                }, 30000);
+                };
+
+                if (fresh) {
+                    const freshRecord = await fetchRecord();
+                    cache.set(`availability:record:${key}`, freshRecord, 5000);
+                    return freshRecord;
+                }
+
+                return await cache.wrap(`availability:record:${key}`, fetchRecord, 5000);
             },
 
-            async getStatus(hostelId = null) {
+            async getStatus(hostelId = null, options = {}) {
+                const readOpts = {
+                    fresh: Boolean(options?.fresh),
+                    failClosed: Boolean(options?.failClosed)
+                };
+
                 // 1. Check Global Master Lock ('store_main')
-                const masterRaw = await this._getRawRecord('store_main');
+                const masterRaw = await this._getRawRecord('store_main', readOpts);
                 const masterEnriched = this._enrichAvailability(masterRaw);
 
                 // Check if duration lock has expired on master
@@ -4547,7 +4595,8 @@ const supabaseDb = {
                 // 2. Check specific hostel's individual lock
                 const canonicalHostel = this._normalizeHostelId(hostelId);
                 const key = this._normalizeKey(canonicalHostel);
-                const hostelRaw = await this._getRawRecord(key);
+                const hostelRaw = await this._getRawRecord(key, readOpts);
+                let expiredJustNow = false;
                 if (hostelRaw.is_locked && hostelRaw.end_at) {
                     const now = new Date();
                     const end = new Date(hostelRaw.end_at);
@@ -4557,6 +4606,8 @@ const supabaseDb = {
                         hostelRaw.lock_type = 'NONE';
                         hostelRaw.message = null;
                         hostelRaw.end_at = null;
+                        hostelRaw.created_by = 'SYSTEM_EXPIRY';
+                        expiredJustNow = true;
                     }
                 }
 
@@ -4576,10 +4627,20 @@ const supabaseDb = {
 
                 // Case B: Master lock is active
                 if (masterEnriched.is_locked) {
-                    // If the individual hostel was explicitly unlocked AFTER master lock was applied
+                    // Only allow an individual hostel to override an active master lock if an admin explicitly unlocked it AFTER the master lock was applied
                     const masterTime = new Date(masterRaw.updated_at || 0).getTime();
                     const hostelTime = new Date(hostelRaw.updated_at || 0).getTime();
-                    if (hostelTime > masterTime && !hostelRaw.is_locked) {
+                    const hasExplicitAdminUnlock = Boolean(
+                        !expiredJustNow &&
+                        !hostelRaw.is_default_record &&
+                        hostelRaw.updated_at &&
+                        hostelRaw.created_by &&
+                        hostelRaw.created_by !== 'system' &&
+                        hostelRaw.created_by !== 'SYSTEM_EXPIRY' &&
+                        !hostelRaw.is_locked &&
+                        hostelRaw.lock_type === 'NONE'
+                    );
+                    if (hasExplicitAdminUnlock && hostelTime > masterTime) {
                         return {
                             ...hostelEnriched,
                             is_locked: false,
@@ -4607,10 +4668,10 @@ const supabaseDb = {
                 };
             },
 
-            async getHostelStatusDirect(hostelId = 'ALL') {
+            async getHostelStatusDirect(hostelId = 'ALL', options = {}) {
                 const canonicalHostel = this._normalizeHostelId(hostelId);
                 const key = this._normalizeKey(canonicalHostel);
-                const raw = await this._getRawRecord(key);
+                const raw = await this._getRawRecord(key, { fresh: Boolean(options?.fresh) });
                 if (raw.is_locked && raw.end_at) {
                     const now = new Date();
                     const end = new Date(raw.end_at);
@@ -4662,7 +4723,7 @@ const supabaseDb = {
                 };
 
                 const lockMetaMap = this._loadLockMeta();
-                const masterLock = await this.getHostelStatusDirect('ALL');
+                const masterLock = await this.getHostelStatusDirect('ALL', { fresh: true });
                 const masterMeta = lockMetaMap['store_main'] || {};
                 if (masterMeta.created_by_name && !masterLock.created_by_name) masterLock.created_by_name = masterMeta.created_by_name;
                 if (masterMeta.opened_by_name && !masterLock.opened_by_name) masterLock.opened_by_name = masterMeta.opened_by_name;
@@ -4676,8 +4737,8 @@ const supabaseDb = {
                 masterLock.action_timestamp = masterLock.updated_at || masterLock.start_at || new Date().toISOString();
 
                 const hostelLockList = await Promise.all(hostels.map(async h => {
-                    const status = await this.getStatus(h.id);
-                    const direct = await this.getHostelStatusDirect(h.id);
+                    const status = await this.getStatus(h.id, { fresh: true });
+                    const direct = await this.getHostelStatusDirect(h.id, { fresh: true });
                     const hKey = this._normalizeKey(h.id);
                     const hMeta = lockMetaMap[hKey] || {};
                     if (hMeta.created_by_name && !direct.created_by_name) direct.created_by_name = hMeta.created_by_name;
@@ -4741,7 +4802,7 @@ const supabaseDb = {
 
                 const fullRecord = {
                     id: key,
-                    is_locked: true,
+                    is_locked: lockData.is_locked !== undefined ? Boolean(lockData.is_locked) : true,
                     lock_type: lockData.lock_type || 'IMMEDIATE',
                     message: lockData.message || defaultMsg,
                     start_at: lockData.start_at || new Date().toISOString(),
@@ -4811,12 +4872,14 @@ const supabaseDb = {
                     }
                 }
 
+                if (!saved) {
+                    throw new Error(`Failed to persist store lock state for ${key} to Supabase.`);
+                }
+
                 cache.invalidateAvailability();
-                cache.delete(`availability:record:${key}`);
-                if (key.startsWith('store_')) {
-                    const sub = key.slice(6);
-                    const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                    if (altSub) cache.delete(`availability:record:store_${altSub}`);
+                for (const ck of this._getCandidateKeys(key)) {
+                    cache.delete(`availability:record:${ck}`);
+                    this._memoryHostelAvailability.set(ck, { ...fullRecord, id: ck });
                 }
 
                 return {
@@ -4876,16 +4939,13 @@ const supabaseDb = {
                         console.warn(`[app_availability unlock upsert error for ${key}]:`, err.message);
                     }
 
-                    if (key.startsWith('store_')) {
-                        const sub = key.slice(6);
-                        const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                        if (altSub) {
-                            try {
-                                await supabase
-                                    .from('app_availability')
-                                    .upsert([{ ...dbRecord, id: `store_${altSub}` }]);
-                            } catch (err) { }
-                        }
+                    const candidateAlts = this._getCandidateKeys(key).filter(k => k !== key);
+                    for (const altKey of candidateAlts) {
+                        try {
+                            await supabase
+                                .from('app_availability')
+                                .upsert([{ ...dbRecord, id: altKey }]);
+                        } catch (err) { }
                     }
 
                     if (isMaster) {
@@ -4903,11 +4963,9 @@ const supabaseDb = {
                 }
 
                 cache.invalidateAvailability();
-                cache.delete(`availability:record:${key}`);
-                if (key.startsWith('store_')) {
-                    const sub = key.slice(6);
-                    const altSub = sub.includes('-') ? sub.replace('-', ' ') : (sub.includes(' ') ? sub.replace(' ', '-') : null);
-                    if (altSub) cache.delete(`availability:record:store_${altSub}`);
+                for (const ck of this._getCandidateKeys(key)) {
+                    cache.delete(`availability:record:${ck}`);
+                    this._memoryHostelAvailability.set(ck, { ...fullRecord, id: ck });
                 }
 
                 return {

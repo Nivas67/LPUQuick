@@ -91,21 +91,29 @@ window.pages.checkout = async function () {
     let cartData;
     let orderModeStatus = null;
     let sandboxConfig = { ready: false, environment: 'unconfigured' };
+    let liveStoreStatus = null;
     const userId = window.getEffectiveUserId();
     try {
-        const [cartRes, modeRes, sbxRes] = await Promise.allSettled([
+        const [cartRes, modeRes, sbxRes, statusRes] = await Promise.allSettled([
             window.api.getCart(userId, savedHostel),
             (window.api && typeof window.api.getOrderModeStatus === 'function') ? window.api.getOrderModeStatus(savedHostel) : Promise.resolve(null),
-            (window.api && typeof window.api.getSandboxPaymentConfig === 'function') ? window.api.getSandboxPaymentConfig() : Promise.resolve(null)
+            (window.api && typeof window.api.getSandboxPaymentConfig === 'function') ? window.api.getSandboxPaymentConfig() : Promise.resolve(null),
+            (window.api && typeof window.api.getClientStatus === 'function') ? window.api.getClientStatus(savedHostel, true) : Promise.resolve(null)
         ]);
         cartData = (cartRes.status === 'fulfilled' && cartRes.value)
             ? cartRes.value
             : { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
         orderModeStatus = modeRes.status === 'fulfilled' ? modeRes.value : null;
         if (sbxRes.status === 'fulfilled' && sbxRes.value) sandboxConfig = sbxRes.value;
+        if (statusRes.status === 'fulfilled' && statusRes.value) liveStoreStatus = statusRes.value;
     } catch (e) {
         cartData = { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
     }
+    if (liveStoreStatus && liveStoreStatus.success !== false) {
+        window.__storeAvailability = liveStoreStatus;
+    }
+    const isStoreLockedNow = Boolean(window.__storeAvailability?.is_locked || (liveStoreStatus && liveStoreStatus.is_locked));
+    const storeClosedHeadline = (liveStoreStatus?.display_reopen?.fullHeadline || liveStoreStatus?.message || window.__storeAvailability?.display_reopen?.fullHeadline || window.__storeAvailability?.message || 'Store is temporarily closed.');
     window.activeOrderModeStatus = orderModeStatus;
     window.__sandboxPaymentConfig = sandboxConfig;
     const isSandboxUpiReady = Boolean(sandboxConfig && sandboxConfig.ready && sandboxConfig.environment === 'sandbox');
@@ -753,6 +761,15 @@ window.pages.checkout = async function () {
                 </div>
             </div>
 
+            <!-- Store Closed Guard Banner -->
+            <div id="checkout-store-closed-banner" class="${isStoreLockedNow ? '' : 'hidden'} p-4 bg-rose-500/15 border border-rose-500/40 rounded-2xl flex items-start gap-3 text-xs text-rose-700 dark:text-rose-300 shadow-sm">
+                <span class="material-symbols-outlined text-lg shrink-0 mt-0.5 text-rose-600 dark:text-rose-400">store_off</span>
+                <div class="flex-1">
+                    <p class="font-black text-rose-700 dark:text-rose-300 uppercase tracking-wide text-[11px]">Store Currently Closed</p>
+                    <p class="text-slate-700 dark:text-slate-300 mt-0.5 font-medium" id="checkout-store-closed-msg">${_escCheckoutHtml(storeClosedHeadline)}</p>
+                </div>
+            </div>
+
             <!-- Error Banner -->
             <div id="checkout-error-banner" class="hidden p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl flex items-start gap-3 text-xs text-rose-600 dark:text-rose-400 shadow-sm">
                 <span class="material-symbols-outlined text-base shrink-0 mt-0.5">error</span>
@@ -789,20 +806,20 @@ window.pages.checkout = async function () {
                     <span>Set Hostel Room Address to Complete Order (₹${exactTotal})</span>
                 </button>
                 ` : `
-                <div class="slider-track select-none" id="pay-slider-track">
+                <div class="slider-track select-none ${isStoreLockedNow ? 'opacity-50 cursor-not-allowed' : ''}" id="pay-slider-track" data-locked="${isStoreLockedNow ? 'true' : 'false'}" aria-disabled="${isStoreLockedNow ? 'true' : 'false'}">
                     <div class="slider-progress" id="pay-slider-progress"></div>
                     <div class="slider-thumb flex items-center justify-center select-none" id="pay-slider-thumb">
                         <span class="material-symbols-outlined text-base" id="thumb-icon">arrow_forward</span>
                     </div>
                     <div class="slider-text text-xs sm:text-sm select-none" id="pay-slider-text">
-                        ${isSandboxSelected ? `Slide to Pay (Sandbox UPI) ₹${exactTotal}` : `Slide to Confirm Order ₹${exactTotal}`}
+                        ${isStoreLockedNow ? 'Store Temporarily Closed' : (isSandboxSelected ? `Slide to Pay (Sandbox UPI) ₹${exactTotal}` : `Slide to Confirm Order ₹${exactTotal}`)}
                     </div>
                 </div>
                 
                 <div class="mt-3.5 flex flex-col gap-2">
-                    <button type="button" class="clay-btn clay-btn-primary w-full py-4 px-4 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-xl active:scale-95 transition-all tracking-wide uppercase select-none" id="tap-to-pay-btn" style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;">
-                        <span class="material-symbols-outlined text-base pointer-events-none">bolt</span>
-                        <span class="pointer-events-none">${isSandboxSelected ? `⚡ Start Sandbox UPI Payment (₹${exactTotal})` : `⚡ 1-Tap Quick Place (₹${exactTotal})`}</span>
+                    <button type="button" data-locked="${isStoreLockedNow ? 'true' : 'false'}" ${isStoreLockedNow ? 'disabled aria-disabled="true"' : ''} class="clay-btn clay-btn-primary w-full py-4 px-4 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 ${isStoreLockedNow ? 'opacity-60 cursor-not-allowed bg-gray-600' : 'cursor-pointer'} shadow-xl active:scale-95 transition-all tracking-wide uppercase select-none" id="tap-to-pay-btn" style="touch-action: manipulation; -webkit-tap-highlight-color: transparent;">
+                        <span class="material-symbols-outlined text-base pointer-events-none">${isStoreLockedNow ? 'lock' : 'bolt'}</span>
+                        <span class="pointer-events-none">${isStoreLockedNow ? 'Store Closed • Ordering Paused' : (isSandboxSelected ? `⚡ Start Sandbox UPI Payment (₹${exactTotal})` : `⚡ 1-Tap Quick Place (₹${exactTotal})`)}</span>
                     </button>
                     <div class="flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
                         <span class="material-symbols-outlined text-xs text-emerald">verified</span>
@@ -910,7 +927,9 @@ window.pageInits.checkout = function () {
 
         const sliderTextEl = document.getElementById('pay-slider-text');
         if (sliderTextEl && !confirmed) {
-            sliderTextEl.textContent = isSandbox ? `Slide to Pay (Sandbox UPI) ₹${totalNow}` : `Slide to Confirm Order ₹${totalNow}`;
+            sliderTextEl.textContent = window.__storeAvailability?.is_locked
+                ? 'Store Temporarily Closed'
+                : (isSandbox ? `Slide to Pay (Sandbox UPI) ₹${totalNow}` : `Slide to Confirm Order ₹${totalNow}`);
         }
 
         const subCaption = document.getElementById('checkout-payment-subcaption');
@@ -1108,7 +1127,11 @@ window.pageInits.checkout = function () {
             }
 
             const sliderText = document.getElementById('pay-slider-text');
-            if (sliderText) sliderText.textContent = isSandboxNow ? `Slide to Pay (Sandbox UPI) ₹${exactTotal}` : `Slide to Confirm Order ₹${exactTotal}`;
+            if (sliderText) {
+                sliderText.textContent = window.__storeAvailability?.is_locked
+                    ? 'Store Temporarily Closed'
+                    : (isSandboxNow ? `Slide to Pay (Sandbox UPI) ₹${exactTotal}` : `Slide to Confirm Order ₹${exactTotal}`);
+            }
 
             const savingsVal = document.getElementById('checkout-savings-val');
             if (savingsVal) savingsVal.textContent = `Total Savings: ₹${totalSavings} applied`;
@@ -1236,6 +1259,23 @@ window.pageInits.checkout = function () {
         const errMsg = document.getElementById('checkout-error-msg');
         if (errBanner) errBanner.classList.add('hidden');
 
+        const activeHostelForCheck = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || savedHostel || 'BH-13';
+        if (typeof window.ensureStoreOpenBeforeCheckout === 'function') {
+            const gate = await window.ensureStoreOpenBeforeCheckout(activeHostelForCheck);
+            if (!gate || !gate.open) {
+                isSubmitting = false;
+                confirmed = false;
+                if (typeof resetSliderUI === 'function') resetSliderUI();
+                const closedText = gate?.status?.message || gate?.status?.display_reopen?.fullHeadline || 'Store is temporarily closed.';
+                if (errBanner) errBanner.classList.remove('hidden');
+                if (errMsg) errMsg.textContent = closedText;
+                if (typeof window.showClientToast === 'function') {
+                    window.showClientToast(`🏪 ${closedText}`, 'warning', 'lock');
+                }
+                return;
+            }
+        }
+
         const minOrderLimit = window.cartMinOrderCache !== undefined ? Number(window.cartMinOrderCache) : 35;
         if (minOrderLimit > 0 && (window.cartSubtotalCache !== undefined) && window.cartSubtotalCache < minOrderLimit) {
             isSubmitting = false;
@@ -1296,7 +1336,13 @@ window.pageInits.checkout = function () {
             });
 
             if (!res || !res.success || !res.payment_url) {
-                throw new Error(res?.error || 'Unable to create sandbox UPI payment order.');
+                if (res && (res.code === 'STORE_CLOSED' || res.error === 'STORE_CLOSED' || res.code === 'HOSTEL_OFF')) {
+                    window.__storeAvailability = { is_locked: true, lock_status: 'LOCKED', message: res.error || res.message };
+                    if (typeof window.renderStoreClosedBannerOrOverlay === 'function') {
+                        window.renderStoreClosedBannerOrOverlay();
+                    }
+                }
+                throw new Error(res?.error || res?.message || 'Unable to create sandbox UPI payment order.');
             }
 
             let parsedPayUrl;
@@ -1364,6 +1410,27 @@ window.pageInits.checkout = function () {
         }
 
     async function executeOrderPlacement() {
+            const activeHostelForGate = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || savedHostel || 'BH-13';
+            if (getSelectedPaymentMethod() !== 'upi_sandbox' && typeof window.ensureStoreOpenBeforeCheckout === 'function') {
+                if (isSubmitting) return;
+                isSubmitting = true;
+                const gate = await window.ensureStoreOpenBeforeCheckout(activeHostelForGate);
+                isSubmitting = false;
+                if (!gate || !gate.open) {
+                    confirmed = false;
+                    if (typeof resetSliderUI === 'function') resetSliderUI();
+                    const closedText = gate?.status?.message || gate?.status?.display_reopen?.fullHeadline || 'Store is temporarily closed.';
+                    const errBanner = document.getElementById('checkout-error-banner');
+                    const errMsg = document.getElementById('checkout-error-msg');
+                    if (errBanner) errBanner.classList.remove('hidden');
+                    if (errMsg) errMsg.textContent = closedText;
+                    if (typeof window.showClientToast === 'function') {
+                        window.showClientToast(`🏪 ${closedText}`, 'warning', 'lock');
+                    }
+                    return;
+                }
+            }
+
             if (getSelectedPaymentMethod() === 'upi_sandbox') {
                 return executeSandboxUpiCheckout();
             }
@@ -1543,7 +1610,17 @@ window.pageInits.checkout = function () {
                         window.showClientToast('🎉 Order placed successfully! Runner dispatched.', 'success', 'check_circle');
                     }
                 } else {
-                    throw new Error(orderRes?.error || 'Order placement failed');
+                    if (orderRes && (orderRes.code === 'STORE_CLOSED' || orderRes.error === 'STORE_CLOSED' || orderRes.code === 'HOSTEL_OFF')) {
+                        if (orderRes.availability) {
+                            window.__storeAvailability = orderRes.availability;
+                        } else if (orderRes.code === 'STORE_CLOSED' || orderRes.error === 'STORE_CLOSED') {
+                            window.__storeAvailability = { is_locked: true, lock_status: 'LOCKED', message: orderRes.message };
+                        }
+                        if (typeof window.renderStoreClosedBannerOrOverlay === 'function') {
+                            window.renderStoreClosedBannerOrOverlay();
+                        }
+                    }
+                    throw new Error(orderRes?.message || orderRes?.error || 'Order placement failed');
                 }
             } catch (err) {
                 console.error('[Checkout Error]:', err);
@@ -1624,6 +1701,12 @@ window.pageInits.checkout = function () {
                     e.preventDefault();
                     e.stopPropagation();
                 }
+                if (tapToPayBtn.dataset.locked === 'true' || window.__storeAvailability?.is_locked) {
+                    if (typeof window.showClientToast === 'function') {
+                        window.showClientToast('🏪 Store is temporarily closed. Ordering is paused until reopened.', 'warning', 'lock');
+                    }
+                    return;
+                }
                 executeOrderPlacement();
             };
             tapToPayBtn.onclick = handleTap;
@@ -1652,13 +1735,13 @@ window.pageInits.checkout = function () {
                 setSliderPosition(0, true);
                 if (sliderText) {
                     const isSbx = getSelectedPaymentMethod() === 'upi_sandbox';
-                    sliderText.textContent = isSbx
-                        ? `Slide to Pay (Sandbox UPI) ₹${window.cartTotalCache || ''}`
-                        : `Slide to Confirm Order ₹${window.cartTotalCache || ''}`;
+                    sliderText.textContent = (sliderTrack.dataset.locked === 'true' || window.__storeAvailability?.is_locked)
+                        ? 'Store Temporarily Closed'
+                        : (isSbx ? `Slide to Pay (Sandbox UPI) ₹${window.cartTotalCache || ''}` : `Slide to Confirm Order ₹${window.cartTotalCache || ''}`);
                     sliderText.style.color = '';
                 }
                 if (sliderThumb) {
-                    sliderThumb.style.cursor = 'grab';
+                    sliderThumb.style.cursor = (sliderTrack.dataset.locked === 'true' || window.__storeAvailability?.is_locked) ? 'not-allowed' : 'grab';
                     const icon = sliderThumb.querySelector('.material-symbols-outlined');
                     if (icon) icon.textContent = 'arrow_forward';
                 }
@@ -1687,6 +1770,13 @@ window.pageInits.checkout = function () {
 
             function triggerConfirmation() {
                 if (confirmed || isSubmitting) return;
+                if (sliderTrack.dataset.locked === 'true' || window.__storeAvailability?.is_locked) {
+                    resetSliderUI();
+                    if (typeof window.showClientToast === 'function') {
+                        window.showClientToast('🏪 Store is temporarily closed. Ordering is paused until reopened.', 'warning', 'lock');
+                    }
+                    return;
+                }
                 confirmed = true;
                 isDragging = false;
 
@@ -1708,6 +1798,13 @@ window.pageInits.checkout = function () {
 
             function onPointerDown(e) {
                 if (confirmed || isSubmitting) return;
+                if (sliderTrack.dataset.locked === 'true' || window.__storeAvailability?.is_locked) {
+                    if (e && e.preventDefault) e.preventDefault();
+                    if (typeof window.showClientToast === 'function') {
+                        window.showClientToast('🏪 Store is temporarily closed. Ordering is paused until reopened.', 'warning', 'lock');
+                    }
+                    return;
+                }
                 if (e.button !== undefined && e.button !== 0) return; // Only left mouse click or touch
 
                 isDragging = true;
