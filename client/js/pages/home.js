@@ -693,18 +693,18 @@ function renderHomeBannerSlideHTML(poster, index) {
     const linkText = window.escapeClientHtml(poster.link_text || 'Shop Now');
     const showButton = poster.show_button !== false && Boolean(poster.link_text && poster.link_text.trim() !== '');
 
-    // 1. STORE ANNOUNCE MODE (Full plain artwork image with 1 clean action button)
+    // 1. STORE ANNOUNCE MODE (Full uploaded announcement banner - complete uncropped aspect-ratio image)
     if (isStoreAnnounce && imageUrl) {
         return `
-            <div class="hero-carousel-slide hero-carousel-slide-announce flex-shrink-0 cursor-pointer h-[190px] sm:h-60 md:h-72"
+            <div class="hero-carousel-slide hero-carousel-slide-announce flex-shrink-0 cursor-pointer"
                 onclick="window.handleBannerTargetClick('${safeJsUrl}', event)"
                 data-link-url="${escapedLinkUrl}"
                 role="button"
                 tabindex="0"
-                style="min-width: 100% !important; max-width: 100% !important; flex-shrink: 0 !important; width: 100% !important; box-sizing: border-box !important; position: relative !important; overflow: hidden; border-radius: inherit; padding: 0 !important; display: block !important;">
+                style="min-width: 100% !important; max-width: 100% !important; flex-shrink: 0 !important; width: 100% !important; height: auto !important; min-height: 0 !important; box-sizing: border-box !important; position: relative !important; overflow: hidden; border-radius: inherit; padding: 0 !important; display: flex !important; align-items: center; justify-content: center;">
                 
-                <!-- 100% Full Edge-to-Edge Poster Graphic (Full poster, completely fills slide) -->
-                <img src="${window.safeClientImageUrl(imageUrl, '')}" alt="${window.escapeClientHtml(poster.title || 'Store Announcement')}" ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" class="announce-img w-full h-full object-cover object-center transition-transform duration-500 hover:scale-[1.01]" style="width: 100%; height: 100%; object-fit: cover; object-position: center; display: block;" onerror="this.style.display='none'">
+                <!-- Complete Uploaded Announcement Banner (Original aspect ratio, no zoom/crop/stretch) -->
+                <img src="${window.safeClientImageUrl(imageUrl, '')}" alt="${window.escapeClientHtml(poster.title || 'Store Announcement')}" ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" class="announce-img block w-full h-auto object-contain object-center" style="width: 100%; height: auto; max-width: 100%; max-height: 75vh; object-fit: contain; object-position: center; display: block; border-radius: inherit;" onerror="this.style.display='none'">
                 
                 <!-- One Action Button -->
                 ${showButton ? `
@@ -995,7 +995,7 @@ window.pages.home = async function () {
             <button type="button" class="hero-carousel-arrow hero-carousel-next hidden sm:flex" id="carousel-next-btn" aria-label="Next Slide">
                 <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
             </button>
-            <div class="hero-carousel-track flex flex-row flex-nowrap w-full" id="carousel-track" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100% !important; transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1) !important; will-change: transform !important;">
+            <div class="hero-carousel-track flex flex-row flex-nowrap w-full" id="carousel-track" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; align-items: flex-start !important; width: 100% !important; transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1) !important; will-change: transform !important;">
                 ${carouselSlidesHTML}
             </div>
             <div class="hero-carousel-dots" id="carousel-dots">
@@ -2572,6 +2572,37 @@ window.pageInits.home = function () {
         }
     } catch (e) { }
 
+    function syncCarouselContainerHeight() {
+        const container = document.getElementById('hero-banner-carousel');
+        const track = document.getElementById('carousel-track');
+        if (!container || !track) return;
+        const slides = track.querySelectorAll('.hero-carousel-slide');
+        if (slides.length <= 1) {
+            container.style.height = '';
+            return;
+        }
+        const activeSlide = slides[currentSlide];
+        if (!activeSlide) {
+            container.style.height = '';
+            return;
+        }
+        const h = activeSlide.getBoundingClientRect().height || activeSlide.offsetHeight;
+        if (h > 0) {
+            container.style.height = `${Math.ceil(h)}px`;
+        }
+    }
+
+    function bindCarouselImageResize() {
+        const track = document.getElementById('carousel-track');
+        if (!track) return;
+        track.querySelectorAll('img.announce-img').forEach(img => {
+            if (!img.complete) {
+                img.addEventListener('load', syncCarouselContainerHeight, { once: true });
+            }
+        });
+        syncCarouselContainerHeight();
+    }
+
     function updateCarouselView() {
         const track = document.getElementById('carousel-track');
         if (!track) return;
@@ -2584,6 +2615,7 @@ window.pageInits.home = function () {
                 d.classList.remove('active');
             }
         });
+        syncCarouselContainerHeight();
     }
 
     function nextSlide() {
@@ -2660,6 +2692,7 @@ window.pageInits.home = function () {
                 currentSlide = 0;
             }
             updateCarouselView();
+            bindCarouselImageResize();
         } else {
             // When all posters are paused, display clean fallback banner
             totalSlides = 1;
@@ -2668,6 +2701,7 @@ window.pageInits.home = function () {
             if (dotsContainer) dotsContainer.innerHTML = '';
             currentSlide = 0;
             updateCarouselView();
+            bindCarouselImageResize();
         }
 
         if (autoplayEnabled && !isCarouselHovered && totalSlides > 1) {
@@ -2696,6 +2730,12 @@ window.pageInits.home = function () {
 
     if (carouselContainer && carouselTrack) {
         rebindCarouselDots();
+        bindCarouselImageResize();
+        if (window.__homeCarouselResizeHandler) {
+            window.removeEventListener('resize', window.__homeCarouselResizeHandler);
+        }
+        window.__homeCarouselResizeHandler = () => syncCarouselContainerHeight();
+        window.addEventListener('resize', window.__homeCarouselResizeHandler, { passive: true });
         startAutoSlide();
 
         // Pause on mouseenter, resume on mouseleave (laptop / desktop)
