@@ -1,6 +1,61 @@
 // LPUQuick High-Performance Ultra-Fast Service Worker (V2026.12.09-V41)
 const CACHE_NAME = 'lpuquick-pwa-v41-cart-sync';
 const API_CACHE_NAME = 'lpuquick-api-cache-v5-lock-enforce';
+const MEDIA_CACHE_NAME = 'lpuquick-media-v1';
+const MAX_MEDIA_CACHE_ENTRIES = 150;
+const MEDIA_CACHE_TTL_MS = 5 * 60 * 1000;
+let forceReloadMediaUntil = 0;
+
+function isFreshMediaEntry(cachedResponse) {
+    if (!cachedResponse) return false;
+    if (Date.now() <= forceReloadMediaUntil) return false;
+    const stamped = Number(cachedResponse.headers?.get('x-sw-cached-at') || 0);
+    const headerDate = stamped || Date.parse(cachedResponse.headers?.get('date') || '') || 0;
+    if (!headerDate) return false;
+    return (Date.now() - headerDate) < MEDIA_CACHE_TTL_MS;
+}
+
+async function stampMediaResponse(res) {
+    try {
+        const headers = new Headers(res.headers);
+        headers.set('x-sw-cached-at', String(Date.now()));
+        const body = res.clone().body;
+        return new Response(body, {
+            status: res.status,
+            statusText: res.statusText,
+            headers
+        });
+    } catch (e) {
+        return res.clone();
+    }
+}
+
+self.addEventListener('message', (event) => {
+    const data = event.data || {};
+    if (data.type === 'CLEAR_MEDIA_CACHE') {
+        forceReloadMediaUntil = Date.now() + 30000;
+        const cleanup = caches.delete(MEDIA_CACHE_NAME).catch(() => {});
+        if (event.waitUntil) event.waitUntil(cleanup);
+    } else if (data.type === 'CLEAR_MEDIA_URL' && data.url) {
+        forceReloadMediaUntil = Date.now() + 30000;
+        const cleanup = caches.open(MEDIA_CACHE_NAME)
+            .then((cache) => cache.delete(data.url))
+            .catch(() => {});
+        if (event.waitUntil) event.waitUntil(cleanup);
+    }
+});
+
+async function trimMediaCacheIfNeeded(cache) {
+    try {
+        const keys = await cache.keys();
+        if (keys.length > MAX_MEDIA_CACHE_ENTRIES) {
+            const excess = keys.length - MAX_MEDIA_CACHE_ENTRIES;
+            for (let i = 0; i < excess; i++) {
+                await cache.delete(keys[i]);
+            }
+        }
+    } catch (e) { }
+}
 
 // Core lightweight shell assets only (avoid eager multi-MB assets on install)
 const STATIC_ASSETS = [
@@ -52,7 +107,7 @@ self.addEventListener('activate', (event) => {
             caches.keys().then((keys) => {
                 return Promise.all(
                     keys.map((key) => {
-                        if (key !== CACHE_NAME && key !== API_CACHE_NAME) {
+                        if (key !== CACHE_NAME && key !== API_CACHE_NAME && key !== MEDIA_CACHE_NAME) {
                             console.log('[SW] Purging outdated cache:', key);
                             return caches.delete(key);
                         }
@@ -71,14 +126,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
 
-    // Skip non-GET requests, WebSocket, Supabase direct calls, and isolated Admin/Partner/Sandbox-Return routes
+    const isPublicSupabaseStorageImage = url.hostname.endsWith('.supabase.co') && url.pathname.startsWith('/storage/v1/object/public/');
+
+    // Skip non-GET requests, non-storage Supabase API/Realtime/Auth calls, and isolated Admin/Partner/Sandbox-Return routes
     if (event.request.method !== 'GET' ||
         url.pathname.startsWith('/admin') ||
         url.pathname.startsWith('/ad-new') ||
         url.pathname.startsWith('/partner') ||
         url.pathname === '/sandbox-payment-return' ||
         url.pathname === '/sandbox-payment' ||
-        url.hostname.includes('supabase.co')) {
+        (url.hostname.includes('supabase.co') && !isPublicSupabaseStorageImage)) {
         return;
     }
 
@@ -130,8 +187,8 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 2. Application Core Shell (HTML, JS, CSS): Network-First with fast timeout fallback so updates ship immediately
-    if (url.pathname.endsWith('.js') || url.pathname === '/' || url.pathname.endsWith('.html') || url.pathname.endsWith('.css')) {
+    // 2. Application Core Shell (same-origin HTML, JS, CSS): Network-First with fast timeout fallback so updates ship immediately
+    if (url.origin === self.location.origin && (url.pathname.endsWith('.js') || url.pathname === '/' || url.pathname.endsWith('.html') || url.pathname.endsWith('.css'))) {
         event.respondWith(
             fetchWithTimeout(event.request, 2200)
                 .then((networkResponse) => {
@@ -160,7 +217,49 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 3. Static Media, Images, Fonts, Icons: Cache-First for instant scrolling and low-data consumption
+    // 3. Static Media, Images, Fonts, Icons (local + public Supabase Storage images): Bounded TTL Cache + Admin Replace Invalidation
+    const targetMediaCache = isPublicSupabaseStorageImage || url.pathname.startsWith('/uploads/') || url.pathname.startsWith('/img/')
+        ? MEDIA_CACHE_NAME
+        : CACHE_NAME;
+
+    if (targetMediaCache === MEDIA_CACHE_NAME) {
+        event.respondWith(
+            caches.open(MEDIA_CACHE_NAME).then(async (cache) => {
+                const bypassReload = Date.now() <= forceReloadMediaUntil;
+                const cachedResponse = await cache.match(event.request);
+                if (!bypassReload && isFreshMediaEntry(cachedResponse)) {
+                    return cachedResponse;
+                }
+
+                const cacheMode = bypassReload ? 'reload' : 'no-cache';
+                const fetchFresh = async () => {
+                    if (isPublicSupabaseStorageImage) {
+                        try {
+                            const corsReq = new Request(event.request.url, { mode: 'cors', credentials: 'omit', cache: cacheMode });
+                            return await fetch(corsReq);
+                        } catch (corsErr) {
+                            return await fetch(event.request, { cache: cacheMode });
+                        }
+                    }
+                    return await fetch(event.request, { cache: cacheMode });
+                };
+
+                try {
+                    const networkResponse = await fetchFresh();
+                    if (networkResponse && networkResponse.status === 200 && (networkResponse.type === 'basic' || networkResponse.type === 'cors')) {
+                        const stamped = await stampMediaResponse(networkResponse);
+                        cache.put(event.request, stamped).then(() => trimMediaCacheIfNeeded(cache)).catch(() => {});
+                    }
+                    return networkResponse;
+                } catch (err) {
+                    if (cachedResponse) return cachedResponse;
+                    return new Response('', { status: 408, statusText: 'Request Timeout' });
+                }
+            })
+        );
+        return;
+    }
+
     event.respondWith(
         caches.match(event.request).then((cachedResponse) => {
             if (cachedResponse) return cachedResponse;

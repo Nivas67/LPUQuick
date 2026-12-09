@@ -893,7 +893,7 @@ window.pages.home = async function () {
     let bannerList = (data?.banners && Array.isArray(data.banners) && data.banners.length > 0)
         ? data.banners
         : null;
-    if (bannerList && typeof window !== 'undefined') {
+    if (data && Array.isArray(data.all_products) && typeof window !== 'undefined') {
         window.__homeBannersLastSyncedAt = Date.now();
     }
 
@@ -2147,16 +2147,23 @@ window.pageInits.home = function () {
     }
     const wlMenuBtn = document.getElementById('btn-wl-mobile-menu');
     const wlDrawer = document.getElementById('wl-mobile-drawer');
+    if (window.__homeDrawerOutsideClickHandler) {
+        document.removeEventListener('click', window.__homeDrawerOutsideClickHandler);
+        window.__homeDrawerOutsideClickHandler = null;
+    }
     if (wlMenuBtn && wlDrawer) {
         wlMenuBtn.onclick = (e) => {
             e.stopPropagation();
             wlDrawer.classList.toggle('hidden');
         };
-        document.addEventListener('click', (e) => {
-            if (!wlDrawer.classList.contains('hidden') && !wlDrawer.contains(e.target) && e.target !== wlMenuBtn) {
-                wlDrawer.classList.add('hidden');
+        window.__homeDrawerOutsideClickHandler = (e) => {
+            const drawerEl = document.getElementById('wl-mobile-drawer');
+            const menuBtnEl = document.getElementById('btn-wl-mobile-menu');
+            if (drawerEl && !drawerEl.classList.contains('hidden') && !drawerEl.contains(e.target) && e.target !== menuBtnEl) {
+                drawerEl.classList.add('hidden');
             }
-        });
+        };
+        document.addEventListener('click', window.__homeDrawerOutsideClickHandler);
     }
 
     const wlSpecGrid = document.getElementById('winterland-specials-grid');
@@ -2178,8 +2185,11 @@ window.pageInits.home = function () {
         }, { passive: true });
     }
 
-    if (isWinterRuntime && typeof fetch === 'function') {
-        fetch('/api/checkout/settings').then(r => r.ok ? r.json() : null).then(res => {
+    if (isWinterRuntime) {
+        const loadCheckoutSettingsPromise = (window.api && typeof window.api.getCheckoutSettings === 'function')
+            ? window.api.getCheckoutSettings(false)
+            : (typeof fetch === 'function' ? fetch('/api/checkout/settings').then(r => r.ok ? r.json() : null) : Promise.resolve(null));
+        loadCheckoutSettingsPromise.then(res => {
             if (res && res.success && res.settings) {
                 window.latestCheckoutSettings = res.settings;
                 try { localStorage.setItem('lpuquick_checkout_settings', JSON.stringify(res.settings)); } catch (e) { }
@@ -2545,21 +2555,29 @@ window.pageInits.home = function () {
         };
     }
 
-    // Click outside to close search dropdowns
-    document.addEventListener('click', (e) => {
+    // Click outside to close search dropdowns (deduplicated across navigations)
+    if (window.__homeSearchClickHandler) {
+        document.removeEventListener('click', window.__homeSearchClickHandler);
+    }
+    window.__homeSearchClickHandler = (e) => {
         if (!e.target.closest('#desktop-search-container') && !e.target.closest('#mobile-search-container')) {
             closeSearchDropdowns();
         }
-    });
+    };
+    document.addEventListener('click', window.__homeSearchClickHandler);
 
-    // Keyboard shortcut '/' to focus search
-    document.addEventListener('keydown', (e) => {
+    // Keyboard shortcut '/' to focus search (deduplicated across navigations)
+    if (window.__homeSearchKeyHandler) {
+        document.removeEventListener('keydown', window.__homeSearchKeyHandler);
+    }
+    window.__homeSearchKeyHandler = (e) => {
         if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
             e.preventDefault();
             const searchInput = document.getElementById('desktop-search') || document.getElementById('mobile-search');
             if (searchInput) searchInput.focus();
         }
-    });
+    };
+    document.addEventListener('keydown', window.__homeSearchKeyHandler);
 
     // ============================================================
     // HERO PROMOTIONAL BANNER CAROUSEL CONTROLLER (SWIPE, ARROWS, AUTO-PLAY, REAL-TIME SYNC)
@@ -2646,10 +2664,19 @@ window.pageInits.home = function () {
     function startAutoSlide() {
         stopAutoSlide();
         if (!autoplayEnabled || totalSlides <= 1 || isCarouselHovered) return;
-        autoSlideInterval = setInterval(nextSlide, autoplayDelay);
+        if (typeof document !== 'undefined' && document.hidden) return;
+        autoSlideInterval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            nextSlide();
+        }, autoplayDelay);
+        window.__homeAutoSlideTimer = autoSlideInterval;
     }
 
     function stopAutoSlide() {
+        if (window.__homeAutoSlideTimer) {
+            clearInterval(window.__homeAutoSlideTimer);
+            window.__homeAutoSlideTimer = null;
+        }
         if (autoSlideInterval) {
             clearInterval(autoSlideInterval);
             autoSlideInterval = null;
@@ -2835,27 +2862,39 @@ window.pageInits.home = function () {
                 .catch(() => { });
         }
 
-        // Listen for Realtime Events
-        window.addEventListener('advertisementsUpdated', (e) => {
+        // Listen for Realtime Events (deduplicated across Home mounts)
+        if (window.__homeAdsUpdatedHandler) {
+            window.removeEventListener('advertisementsUpdated', window.__homeAdsUpdatedHandler);
+        }
+        window.__homeAdsUpdatedHandler = (e) => {
             if (e.detail) window.refreshHomeCarousel(e.detail);
-        });
+        };
+        window.addEventListener('advertisementsUpdated', window.__homeAdsUpdatedHandler);
 
-        window.addEventListener('storage', (e) => {
+        if (window.__homeAdsStorageHandler) {
+            window.removeEventListener('storage', window.__homeAdsStorageHandler);
+        }
+        window.__homeAdsStorageHandler = (e) => {
             if (e.key === 'lpuquick_active_banners' && e.newValue) {
                 try {
                     const parsed = JSON.parse(e.newValue);
                     if (Array.isArray(parsed)) syncHomeCarousel(parsed);
                 } catch (err) { }
             }
-        });
+        };
+        window.addEventListener('storage', window.__homeAdsStorageHandler);
 
         try {
+            if (window.__homeAdsBroadcastChannel) {
+                window.__homeAdsBroadcastChannel.close();
+            }
             const syncChannel = new BroadcastChannel('lpuquick_ads_sync');
             syncChannel.onmessage = (e) => {
                 if (e.data && (e.data.posters || e.data.banners || e.data.settings)) {
                     window.refreshHomeCarousel(e.data);
                 }
             };
+            window.__homeAdsBroadcastChannel = syncChannel;
         } catch (e) { }
     }
 

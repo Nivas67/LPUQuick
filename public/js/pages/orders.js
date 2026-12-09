@@ -495,15 +495,14 @@ function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFoo
         }
 
         const userId = window.CURRENT_USER_ID || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : null);
-        const [ordersDataRes, activeDataRes] = await Promise.allSettled([
-            (typeof window.api?.getOrders === 'function' ? window.api.getOrders(userId, false) : Promise.resolve({ active: [], past: [] })),
-            (typeof window.api?.getActiveOrder === 'function' ? window.api.getActiveOrder(userId, false) : Promise.resolve({ active: null }))
-        ]);
-
-        const ordersData = (ordersDataRes.status === 'fulfilled' && ordersDataRes.value) ? ordersDataRes.value : { active: [], past: [] };
-        const activeData = (activeDataRes.status === 'fulfilled' && activeDataRes.value) ? activeDataRes.value : { active: null };
-
-        let activeOrder = activeData?.active || (Array.isArray(ordersData?.active) && ordersData.active[0]) || null;
+        const ordersData = (typeof window.api?.getOrders === 'function')
+            ? await window.api.getOrders(userId, false).catch(() => ({ active: [], past: [] }))
+            : { active: [], past: [] };
+        let activeOrder = (Array.isArray(ordersData?.active) && ordersData.active[0]) ? ordersData.active[0] : null;
+        if (!activeOrder && !Array.isArray(ordersData?.active) && typeof window.api?.getActiveOrder === 'function') {
+            const activeData = await window.api.getActiveOrder(userId, false).catch(() => ({ active: null }));
+            activeOrder = activeData?.active || null;
+        }
 
         // If no ongoing active order, check if user's latest order was Delivered within last 30 minutes
         // so the student can see their Delivered order on the map with full celebratory HUD instead of blank 'No active' card
@@ -1053,6 +1052,7 @@ function getOrderTrackingDetails(status, riderName = 'Alex', address = '', isFoo
                         const activeRes = await window.api.getActiveOrder(userId);
                         const currentActive = activeRes?.active;
                         if (currentActive) {
+                            const isFood = window.__activeOrderIsFood === true || checkOrderIsFood(currentActive);
                             const newStatus = isFood ? (currentActive.food_status || currentActive.status) : currentActive.status;
                             const rInfo = formatClientRiderInfo(currentActive.rider_name);
                             const rName = rInfo.name;

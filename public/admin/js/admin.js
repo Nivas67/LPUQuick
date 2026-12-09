@@ -1216,6 +1216,7 @@ async function loadDashboard() {
             : (hostelId ? `?hostel_id=${encodeURIComponent(hostelId)}&force=true&_t=${Date.now()}` : `?force=true&_t=${Date.now()}`);
         const reqSeq = ++currentOrdersRequestSeq;
         const reqStartedAt = Date.now();
+        lastOrdersSyncStartedAt = reqStartedAt;
         const [analyticsRes, ordersRes] = await Promise.allSettled([
             fetchWithTimeout(`/api/orders/admin/analytics${syncQuery}`, { headers: getAuthHeaders() }, 15000),
             fetchWithTimeout(`/api/orders/admin/all${syncQuery}`, { headers: getAuthHeaders() }, 15000)
@@ -1250,11 +1251,11 @@ async function loadDashboard() {
             }
         }
 
-        // Ensure productsCache is populated freshly from server (never overwrite with stale non-forced fetch)
+        // Ensure productsCache is populated (respects catalog version check + short cache unless mutation/explicit refresh)
         try {
             const prodReqSeq = ++currentProductRequestSeq;
             const prodHostelParam = hostelId ? `&hostel_id=${encodeURIComponent(hostelId)}` : '';
-            const prodRes = await fetchWithTimeout(`/api/products?includeInactive=true${prodHostelParam}&force=true&_t=${Date.now()}`, { headers: getAuthHeaders() }, 8000);
+            const prodRes = await fetchWithTimeout(`/api/products?includeInactive=true${prodHostelParam}`, { headers: getAuthHeaders() }, 8000);
             if (prodReqSeq === currentProductRequestSeq && prodRes && prodRes.ok) {
                 const prodJson = await prodRes.json();
                 const list = Array.isArray(prodJson) ? prodJson : (prodJson.products || prodJson.data || []);
@@ -2332,13 +2333,13 @@ function reconcileWithRecentStockUpdates(products, hostelId = null, fetchStarted
 }
 
 let currentProductRequestSeq = 0;
-async function loadProducts(force = true) {
+async function loadProducts(force = false) {
     const reqSeq = ++currentProductRequestSeq;
     const fetchStartedAt = Date.now();
     try {
         const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('products') : null;
         const hostelParam = hostelId ? `&hostel_id=${encodeURIComponent(hostelId)}` : '';
-        const forceParam = `&force=true&_t=${Date.now()}`;
+        const forceParam = force ? `&force=true&_t=${Date.now()}` : '';
         const res = await fetchWithTimeout(`/api/products?includeInactive=true${hostelParam}${forceParam}`, { headers: getAuthHeaders() }, 8000);
         if (reqSeq !== currentProductRequestSeq) return; // Stale query finished late, discard
         if (res.ok) {
@@ -2494,13 +2495,13 @@ function filterProducts() {
 
 // ================= 3. INVENTORY LOAD =================
 let currentInventoryRequestSeq = 0;
-async function loadInventory(force = true) {
+async function loadInventory(force = false) {
     const reqSeq = ++currentInventoryRequestSeq;
     const fetchStartedAt = Date.now();
     try {
         const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('inventory') : null;
         const hostelParam = hostelId ? `&hostel_id=${encodeURIComponent(hostelId)}` : '';
-        const forceParam = `&force=true&_t=${Date.now()}`;
+        const forceParam = force ? `&force=true&_t=${Date.now()}` : '';
         const res = await fetchWithTimeout(`/api/products?includeInactive=true${hostelParam}${forceParam}`, { headers: getAuthHeaders() }, 8000);
         if (reqSeq !== currentInventoryRequestSeq) return;
         if (res.ok) {
@@ -6839,7 +6840,11 @@ function getOrderSignature(o) {
     return `${o.status}|${o.food_status || ''}|${o.cook_id || ''}|${o.cook_acceptance_status || ''}|${da.assigned_to || 'none'}|${da.assigned_to_name || ''}|${da.is_claimed ? '1' : '0'}|${transferKey}|${o.rider_name || ''}`;
 }
 
-// Smart Continuous Live Order Sync (Adaptive Polling with Page Visibility API)
+let ordersInFlightPromise = null;
+let ordersInFlightKey = '';
+let lastOrdersSyncStartedAt = 0;
+
+// Smart Continuous Live Order Sync (Adaptive Polling with Page Visibility API + Strict Concurrent Dedup)
 async function syncOrdersLive() {
     const token = adminToken || localStorage.getItem('lpuquick_admin_token') || sessionStorage.getItem('lpuquick_admin_token');
     if (!token) {
@@ -6848,31 +6853,38 @@ async function syncOrdersLive() {
     }
     if (activeOrderMutationsCount > 0) return;
 
-    try {
-        const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('orders') : null;
-        const syncQuery = buildOrdersFetchQuery(hostelId);
-        const reqSeq = ++currentOrdersRequestSeq;
-        const reqStartedAt = Date.now();
-        const res = await fetch(`/api/orders/admin/all${syncQuery}`, {
-            headers: getAuthHeaders()
-        });
-        if (res.status === 401) {
-            handleAdminAuthError(res);
-            return;
-        }
-        if (!res.ok) return;
-        const data = await res.json();
-        if (reqStartedAt < latestOrdersMutationAt || activeOrderMutationsCount > 0 || reqSeq !== currentOrdersRequestSeq) {
-            return;
-        }
+    const hostelId = (typeof getActiveAdminHostelFilter === 'function') ? getActiveAdminHostelFilter('orders') : null;
+    const syncKey = `${String(token).slice(-12)}::${hostelId || 'all'}`;
+    if (ordersInFlightPromise && ordersInFlightKey === syncKey) {
+        return ordersInFlightPromise;
+    }
 
-        const rawOrders = data.orders || [];
-        const orders = reconcileWithRecentOrderUpdates(rawOrders);
+    const runSync = async () => {
+        try {
+            const syncQuery = buildOrdersFetchQuery(hostelId);
+            const reqSeq = ++currentOrdersRequestSeq;
+            const reqStartedAt = Date.now();
+            lastOrdersSyncStartedAt = reqStartedAt;
+            const res = await fetch(`/api/orders/admin/all${syncQuery}`, {
+                headers: getAuthHeaders()
+            });
+            if (res.status === 401) {
+                handleAdminAuthError(res);
+                return;
+            }
+            if (!res.ok) return;
+            const data = await res.json();
+            if (reqStartedAt < latestOrdersMutationAt || activeOrderMutationsCount > 0 || reqSeq !== currentOrdersRequestSeq) {
+                return;
+            }
 
-        // Keep local cache fresh at all times
-        ordersCache = orders;
-        persistOrdersCacheToStorage();
-        updateDailyRevenue();
+            const rawOrders = data.orders || [];
+            const orders = reconcileWithRecentOrderUpdates(rawOrders);
+
+            // Keep local cache fresh at all times
+            ordersCache = orders;
+            persistOrdersCacheToStorage();
+            updateDailyRevenue();
         updateKpiCountersFromCache();
 
         if (isInitialOrderPoll) {
@@ -6958,9 +6970,20 @@ async function syncOrdersLive() {
         }
 
         updateConnectionStatus(true, 'Live');
-    } catch (err) {
-        console.warn('[Admin Live Sync Note]:', err.message);
-    }
+        } catch (err) {
+            console.warn('[Admin Live Sync Note]:', err.message);
+        }
+    };
+
+    ordersInFlightKey = syncKey;
+    const p = runSync().finally(() => {
+        if (ordersInFlightPromise === p) {
+            ordersInFlightPromise = null;
+            ordersInFlightKey = '';
+        }
+    });
+    ordersInFlightPromise = p;
+    return p;
 }
 
 const ORDER_POLL_REALTIME_MS = 45000; // 45s safety-net when Realtime/WS is active (saves 96% Vercel Fluid CPU)
@@ -6994,17 +7017,43 @@ function scheduleNextOrderPoll() {
 
 function startLiveOrderPolling() {
     if (liveOrderPollInterval) clearTimeout(liveOrderPollInterval);
-    syncOrdersLive();
+    // Avoid immediate duplicate /api/orders/admin/all fetch right after loadDashboard() boot fetch
+    if (Date.now() - lastOrdersSyncStartedAt >= 2000 && !ordersInFlightPromise) {
+        syncOrdersLive();
+    }
     scheduleNextOrderPoll();
 }
 
+let _adminLastVisibilitySyncAt = 0;
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && adminToken) {
+            const now = Date.now();
+            if (now - _adminLastVisibilitySyncAt < 10000) return;
+            _adminLastVisibilitySyncAt = now;
             syncOrdersLive();
             scheduleNextOrderPoll();
+            syncAdminNotificationsFromServer().catch(() => {});
         }
     });
+}
+
+let adminRtFailures = 0;
+let adminRtRecoveryTimer = null;
+let adminRtRecoveryCycles = 0;
+
+function scheduleAdminSupabaseRecovery() {
+    if (adminRtRecoveryTimer || typeof setTimeout !== 'function') return;
+    const delayMs = Math.min(120000, 30000 * Math.pow(2, adminRtRecoveryCycles));
+    adminRtRecoveryTimer = setTimeout(() => {
+        adminRtRecoveryTimer = null;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (adminSupabaseSubscribed || adminSupabaseChannel) return;
+        adminRtRecoveryCycles = Math.min(4, adminRtRecoveryCycles + 1);
+        adminRtFailures = 0;
+        initSupabaseRealtime();
+    }, delayMs);
 }
 
 async function initSupabaseRealtime() {
@@ -7068,11 +7117,25 @@ async function initSupabaseRealtime() {
             console.log(`[Admin Supabase Realtime] Status: ${status}`);
             if (status === 'SUBSCRIBED') {
                 adminSupabaseSubscribed = true;
+                adminRtFailures = 0;
+                adminRtRecoveryCycles = 0;
+                if (adminRtRecoveryTimer) {
+                    clearTimeout(adminRtRecoveryTimer);
+                    adminRtRecoveryTimer = null;
+                }
                 updateConnectionStatus(true, 'Live (Cloud)');
                 scheduleNextOrderPoll();
             } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
                 adminSupabaseSubscribed = false;
+                adminRtFailures++;
                 scheduleNextOrderPoll();
+                if (adminRtFailures >= 3 && adminSupabaseChannel) {
+                    const deadCh = adminSupabaseChannel;
+                    adminSupabaseChannel = null;
+                    try { deadCh.unsubscribe(); } catch (e) { }
+                    try { if (adminSupabaseClient && typeof adminSupabaseClient.removeChannel === 'function') adminSupabaseClient.removeChannel(deadCh); } catch (e) { }
+                    scheduleAdminSupabaseRecovery();
+                }
             }
         });
     } catch (err) {
@@ -7460,6 +7523,17 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     window.addEventListener('online', () => {
         console.log('[Admin Network] 🌐 Reconnected to internet. Re-syncing live state...');
         showToast('🌐 Network reconnected! Syncing live data...', 'info');
+        wsConsecutiveFailures = 0;
+        wsReconnectAttempts = 0;
+        if (location.hostname === 'localhost' || location.hostname === '127.0.0.1' || !location.hostname.includes('vercel.app')) {
+            wsUnavailableOnHost = false;
+        }
+        adminRtFailures = 0;
+        adminRtRecoveryCycles = 0;
+        if (adminRtRecoveryTimer) {
+            clearTimeout(adminRtRecoveryTimer);
+            adminRtRecoveryTimer = null;
+        }
         initRealtimeWebSocket();
         initSupabaseRealtime();
         syncOrdersLive();
@@ -10128,16 +10202,8 @@ setInterval(() => {
     if (activeView === 'dashboard' && !adminSupabaseSubscribed) loadDashboard();
     else if (activeView === 'inventory' && !adminSupabaseSubscribed) loadInventory(false);
     else if (activeView === 'products' && !adminSupabaseSubscribed) loadProducts(false);
-    syncAdminNotificationsFromServer().catch(() => {});
+    if (!adminSupabaseSubscribed) syncAdminNotificationsFromServer().catch(() => {});
 }, 120000);
-
-if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && adminToken) {
-            syncAdminNotificationsFromServer().catch(() => {});
-        }
-    });
-}
 
 // ==========================================
 // FINANCIAL INTELLIGENCE & PIN SECURITY CONTROLLER

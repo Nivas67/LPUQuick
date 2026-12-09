@@ -92,13 +92,15 @@ window.pages.checkout = async function () {
     let orderModeStatus = null;
     let sandboxConfig = { ready: false, environment: 'unconfigured' };
     let liveStoreStatus = null;
+    let liveCheckoutSettingsRes = null;
     const userId = window.getEffectiveUserId();
     try {
-        const [cartRes, modeRes, sbxRes, statusRes] = await Promise.allSettled([
+        const [cartRes, modeRes, sbxRes, statusRes, settingsRes] = await Promise.allSettled([
             window.api.getCart(userId, savedHostel),
             (window.api && typeof window.api.getOrderModeStatus === 'function') ? window.api.getOrderModeStatus(savedHostel) : Promise.resolve(null),
             (window.api && typeof window.api.getSandboxPaymentConfig === 'function') ? window.api.getSandboxPaymentConfig() : Promise.resolve(null),
-            (window.api && typeof window.api.getClientStatus === 'function') ? window.api.getClientStatus(savedHostel, true) : Promise.resolve(null)
+            (window.api && typeof window.api.getClientStatus === 'function') ? window.api.getClientStatus(savedHostel, true) : Promise.resolve(null),
+            (window.api && typeof window.api.getCheckoutSettings === 'function') ? window.api.getCheckoutSettings(true) : fetch('/api/checkout/settings', { cache: 'no-store' }).then(r => r.json())
         ]);
         cartData = (cartRes.status === 'fulfilled' && cartRes.value)
             ? cartRes.value
@@ -106,8 +108,13 @@ window.pages.checkout = async function () {
         orderModeStatus = modeRes.status === 'fulfilled' ? modeRes.value : null;
         if (sbxRes.status === 'fulfilled' && sbxRes.value) sandboxConfig = sbxRes.value;
         if (statusRes.status === 'fulfilled' && statusRes.value) liveStoreStatus = statusRes.value;
+        if (settingsRes.status === 'fulfilled' && settingsRes.value) liveCheckoutSettingsRes = settingsRes.value;
     } catch (e) {
         cartData = { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
+    }
+    if (liveCheckoutSettingsRes && liveCheckoutSettingsRes.success && liveCheckoutSettingsRes.settings) {
+        window.latestCheckoutSettings = liveCheckoutSettingsRes.settings;
+        try { localStorage.setItem('lpuquick_checkout_settings', JSON.stringify(liveCheckoutSettingsRes.settings)); } catch (e) { }
     }
     if (liveStoreStatus && liveStoreStatus.success !== false) {
         window.__storeAvailability = liveStoreStatus;
@@ -192,7 +199,7 @@ window.pages.checkout = async function () {
     const subtotal = items.reduce((sum, item) => sum + ((Number(item.price) || 0) * (Number(item.quantity) || 1)), 0);
     const mrpDiscount = Math.max(0, totalMrp - subtotal);
 
-    // Dynamic Settings from Owner (Instant 0ms with background revalidation)
+    // Dynamic Settings from Owner (Freshly awaited above on /checkout load)
     let checkoutSettings = window.latestCheckoutSettings;
     if (!checkoutSettings) {
         try {
@@ -200,13 +207,6 @@ window.pages.checkout = async function () {
             if (stored) checkoutSettings = JSON.parse(stored);
         } catch (e) { }
     }
-    // Revalidate in background without blocking UI
-    fetch('/api/checkout/settings').then(r => r.json()).then(res => {
-        if (res && res.success && res.settings) {
-            window.latestCheckoutSettings = res.settings;
-            try { localStorage.setItem('lpuquick_checkout_settings', JSON.stringify(res.settings)); } catch (e) { }
-        }
-    }).catch(() => { });
 
     checkoutSettings = checkoutSettings || {
         offers_enabled: false,
@@ -1880,24 +1880,31 @@ window.pageInits.checkout = function () {
                 onPointerDown(e);
             }
 
+            if (window.__checkoutSliderAbort) {
+                try { window.__checkoutSliderAbort.abort(); } catch (e) { }
+            }
+            const sliderAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            window.__checkoutSliderAbort = sliderAbort;
+            const winOpts = sliderAbort ? { signal: sliderAbort.signal } : undefined;
+
             // Pointer event listeners (Modern laptops, trackpads, touchscreens)
             sliderThumb.addEventListener('pointerdown', handleStart);
             sliderTrack.addEventListener('pointerdown', handleStart);
             sliderThumb.addEventListener('pointermove', onPointerMove);
-            window.addEventListener('pointermove', onPointerMove);
+            window.addEventListener('pointermove', onPointerMove, winOpts);
             sliderThumb.addEventListener('pointerup', onPointerUp);
             sliderThumb.addEventListener('pointercancel', onPointerUp);
-            window.addEventListener('pointerup', onPointerUp);
+            window.addEventListener('pointerup', onPointerUp, winOpts);
 
             // Standard Mouse event listeners (Laptops, trackpads & desktops fallback)
             sliderThumb.addEventListener('mousedown', handleStart);
             sliderTrack.addEventListener('mousedown', handleStart);
             window.addEventListener('mousemove', (e) => {
                 if (isDragging) onPointerMove(e);
-            });
+            }, winOpts);
             window.addEventListener('mouseup', (e) => {
                 if (isDragging) onPointerUp(e);
-            });
+            }, winOpts);
 
             // Direct track click for easy 1-click confirmation on laptops
             sliderTrack.addEventListener('click', (e) => {
@@ -1915,10 +1922,10 @@ window.pageInits.checkout = function () {
             }, { passive: true });
             window.addEventListener('touchmove', (e) => {
                 if (isDragging && e.touches && e.touches[0]) onPointerMove(e.touches[0]);
-            }, { passive: true });
+            }, sliderAbort ? { passive: true, signal: sliderAbort.signal } : { passive: true });
             window.addEventListener('touchend', (e) => {
                 if (isDragging) onPointerUp(e.changedTouches ? e.changedTouches[0] : e);
-            });
+            }, winOpts);
 
             // Keyboard accessibility for laptop / desktop users
             sliderTrack.setAttribute('tabindex', '0');

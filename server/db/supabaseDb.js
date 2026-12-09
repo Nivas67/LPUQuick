@@ -2694,31 +2694,45 @@ const supabaseDb = {
 
             _memoryOrderNotes: null,
             _memoryOrderNotesSyncAt: 0,
+            _inFlightOrderNotesSync: null,
+            _activeOrderNotesWrites: 0,
 
             async loadOrderNotesCloud(force = false) {
                 if (!force && this._memoryOrderNotes && (Date.now() - this._memoryOrderNotesSyncAt < 3000)) {
                     return this._memoryOrderNotes;
                 }
-                const supabase = getSupabaseClient();
-                if (!supabase) return this._memoryOrderNotes || {};
-                try {
-                    const { data, error } = await supabase
-                        .from('app_availability')
-                        .select('message')
-                        .eq('id', 'order_notes_registry')
-                        .maybeSingle();
-                    if (!error && data && data.message) {
-                        const parsed = JSON.parse(data.message);
-                        if (parsed && typeof parsed === 'object') {
-                            this._memoryOrderNotes = parsed;
-                            this._memoryOrderNotesSyncAt = Date.now();
-                            return this._memoryOrderNotes;
-                        }
-                    }
-                } catch (e) {
-                    console.warn('[Order Notes Cloud Read Note]:', e.message);
+                if (this._inFlightOrderNotesSync && this._activeOrderNotesWrites === 0) {
+                    return this._inFlightOrderNotesSync;
                 }
-                return this._memoryOrderNotes || {};
+                const runSync = async () => {
+                    const supabase = getSupabaseClient();
+                    if (!supabase) return this._memoryOrderNotes || {};
+                    try {
+                        const { data, error } = await supabase
+                            .from('app_availability')
+                            .select('message')
+                            .eq('id', 'order_notes_registry')
+                            .maybeSingle();
+                        if (!error && data && data.message) {
+                            const parsed = JSON.parse(data.message);
+                            if (parsed && typeof parsed === 'object') {
+                                if (this._activeOrderNotesWrites === 0) {
+                                    this._memoryOrderNotes = parsed;
+                                    this._memoryOrderNotesSyncAt = Date.now();
+                                }
+                                return parsed;
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('[Order Notes Cloud Read Note]:', e.message);
+                    }
+                    return this._memoryOrderNotes || {};
+                };
+                const p = runSync().finally(() => {
+                    if (this._inFlightOrderNotesSync === p) this._inFlightOrderNotesSync = null;
+                });
+                this._inFlightOrderNotesSync = p;
+                return p;
             },
 
             async saveOrderNotesCloud(orderId, notes = {}) {
@@ -2741,6 +2755,7 @@ const supabaseDb = {
 
                 const supabase = getSupabaseClient();
                 if (!supabase) return;
+                this._activeOrderNotesWrites++;
                 try {
                     const { data: row } = await supabase
                         .from('app_availability')
@@ -2775,6 +2790,8 @@ const supabaseDb = {
                     this._memoryOrderNotesSyncAt = Date.now();
                 } catch (e) {
                     console.warn('[Order Notes Cloud Save Note]:', e.message);
+                } finally {
+                    this._activeOrderNotesWrites = Math.max(0, this._activeOrderNotesWrites - 1);
                 }
             },
 
@@ -2786,6 +2803,7 @@ const supabaseDb = {
                 }
                 const supabase = getSupabaseClient();
                 if (!supabase) return;
+                this._activeOrderNotesWrites++;
                 try {
                     const { data: row } = await supabase
                         .from('app_availability')
@@ -2808,6 +2826,8 @@ const supabaseDb = {
                     }
                 } catch (e) {
                     console.warn('[Order Notes Cloud Delete Note]:', e.message);
+                } finally {
+                    this._activeOrderNotesWrites = Math.max(0, this._activeOrderNotesWrites - 1);
                 }
             },
 

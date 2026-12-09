@@ -149,8 +149,11 @@ window.pages.cart = async function () {
             if (stored) checkoutSettings = JSON.parse(stored);
         } catch (e) { }
     }
-    // Revalidate in background without blocking UI
-    fetch('/api/checkout/settings').then(r => r.json()).then(res => {
+    // Revalidate in background without blocking UI (deduplicated)
+    ((window.api && typeof window.api.getCheckoutSettings === 'function')
+        ? window.api.getCheckoutSettings(false)
+        : fetch('/api/checkout/settings').then(r => r.json())
+    ).then(res => {
         if (res && res.success && res.settings) {
             window.latestCheckoutSettings = res.settings;
             try { localStorage.setItem('lpuquick_checkout_settings', JSON.stringify(res.settings)); } catch (e) { }

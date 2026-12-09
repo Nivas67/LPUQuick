@@ -351,9 +351,14 @@ window.pageInits.settings = function () {
                 console.warn('[Fullscreen] toggle note:', err);
             }
         };
-        document.addEventListener('fullscreenchange', () => {
-            fullscreenToggle.checked = Boolean(document.fullscreenElement);
-        });
+        if (window.__settingsFullscreenHandler) {
+            document.removeEventListener('fullscreenchange', window.__settingsFullscreenHandler);
+        }
+        window.__settingsFullscreenHandler = () => {
+            const ft = document.getElementById('settings-fullscreen-toggle');
+            if (ft) ft.checked = Boolean(document.fullscreenElement);
+        };
+        document.addEventListener('fullscreenchange', window.__settingsFullscreenHandler);
     }
 
     // Refresh PWA install status badge & button

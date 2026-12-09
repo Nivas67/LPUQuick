@@ -25,7 +25,28 @@ function indexProducts(items, markFullCatalog = false) {
 
 function getCatalogSignature(items) {
     if (!Array.isArray(items)) return '';
-    return items.map(p => `${p.id}:${p.name}:${p.price}:${p.mrp}:${p.stock_left}:${p.in_stock}:${p.version || 1}:${p.deleted ? 1 : 0}`).join('|');
+    return items.map(p => `${p.id}:${p.name}:${p.price}:${p.mrp}:${p.stock_left}:${p.in_stock}:${p.image_url || ''}:${p.updated_at || ''}:${p.version || 1}:${p.deleted ? 1 : 0}`).join('|');
+}
+
+function checkCatalogMediaVersionBump(data) {
+    if (!data || typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    try {
+        const prodPart = Array.isArray(data.all_products)
+            ? data.all_products.map(p => `${p.id}:${p.version || 1}:${p.image_url || ''}:${p.updated_at || ''}`).join('|')
+            : '';
+        const bannerPart = Array.isArray(data.banners)
+            ? data.banners.map(b => `${b.id}:${b.image_url || ''}:${b.updated_at || ''}:${b.is_active}`).join('|')
+            : '';
+        if (!prodPart && !bannerPart) return;
+        const nextSig = `${prodPart}#${bannerPart}`;
+        const prevSig = localStorage.getItem('lpuquick_media_sig');
+        if (prevSig && prevSig !== nextSig && typeof api?.clearMediaCache === 'function') {
+            api.clearMediaCache();
+        }
+        if (prevSig !== nextSig && nextSig.length <= 200000) {
+            localStorage.setItem('lpuquick_media_sig', nextSig);
+        }
+    } catch (e) { }
 }
 
 window.__pendingCartSync = window.__pendingCartSync || {};
@@ -282,13 +303,37 @@ window.setOptimisticCartQuantity = function(productId, targetQty, maxStock = 50,
 
 let cartMemoryCache = null;
 let cartMemoryCacheTime = 0;
+let cartMemoryCacheKey = '';
+let cartCacheEpoch = 0;
+const cartInFlight = new Map();
+
 let ordersMemoryCache = null;
 let ordersMemoryCacheTime = 0;
+let ordersMemoryCacheKey = '';
 let activeOrderMemoryCache = null;
 let activeOrderMemoryCacheTime = 0;
+let activeOrderMemoryCacheKey = '';
+let ordersCacheEpoch = 0;
+const ordersInFlight = new Map();
+const activeOrderInFlight = new Map();
+
+let homeCacheEpoch = 0;
+let checkoutSettingsCache = null;
+let checkoutSettingsCacheTime = 0;
+let checkoutSettingsInFlight = null;
 
 let productsMemoryCache = new Map();
 let productsMemoryCacheTime = new Map();
+
+function getCustomerAuthFingerprint() {
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const tok = localStorage.getItem('lpuquick_token') || sessionStorage.getItem('lpuquick_token') || '';
+            if (tok) return `tok_${tok.slice(-12)}_${tok.length}`;
+        }
+    } catch (e) { }
+    return 'anon';
+}
 
 function getCustomerAuthHeaders(extra = {}) {
     const headers = { ...extra };
@@ -450,7 +495,9 @@ const api = {
         const baseHomeUrl = `${API_BASE}/home?tz=${tz}&hostel_id=${encodeURIComponent(targetHostel)}`;
         const url = force ? `${baseHomeUrl}&force=true&_t=${Date.now()}` : baseHomeUrl;
         const now = Date.now();
-        const homeCacheKey = `${uid}:${targetHostel}`;
+        const authSig = getCustomerAuthFingerprint();
+        const homeCacheKey = `${uid}:${targetHostel}:${authSig}`;
+        const homeInFlightKey = `${targetHostel}:${uid}:${authSig}`;
         const snapKey = `lpuquick_home_snap_v1:${targetHostel}`;
 
         const readPersistedHomeSnapshot = () => {
@@ -542,28 +589,33 @@ const api = {
             return feedData;
         };
 
+        const reqEpoch = homeCacheEpoch;
         const fetchNetworkHome = async () => {
+            window.__homeInFlight = window.__homeInFlight || new Map();
+            if (!force && window.__homeInFlight.has(homeInFlightKey)) {
+                return window.__homeInFlight.get(homeInFlightKey);
+            }
             const early = !force ? window.__earlyHomeFetch : null;
+            let reqPromise;
             if (early && early.hostelId === targetHostel && early.tz === tz && early.promise) {
                 window.__earlyHomeFetch = null;
-                try {
-                    const earlyData = await early.promise;
+                reqPromise = early.promise.then(async (earlyData) => {
                     if (earlyData && Array.isArray(earlyData.all_products)) {
                         return earlyData;
                     }
-                } catch (e) { }
-            }
-            window.__homeInFlight = window.__homeInFlight || new Map();
-            if (!force && window.__homeInFlight.has(targetHostel)) {
-                return window.__homeInFlight.get(targetHostel);
-            }
-            const reqPromise = fetch(url, { cache: 'no-store' })
-                .then(res => res.json())
-                .finally(() => {
-                    window.__homeInFlight.delete(targetHostel);
+                    const res = await fetch(url, { cache: 'no-store' });
+                    return res.json();
                 });
+            } else {
+                reqPromise = fetch(url, { cache: 'no-store' }).then(res => res.json());
+            }
+            reqPromise = reqPromise.finally(() => {
+                if (window.__homeInFlight && window.__homeInFlight.get(homeInFlightKey) === reqPromise) {
+                    window.__homeInFlight.delete(homeInFlightKey);
+                }
+            });
             if (!force) {
-                window.__homeInFlight.set(targetHostel, reqPromise);
+                window.__homeInFlight.set(homeInFlightKey, reqPromise);
             }
             return reqPromise;
         };
@@ -574,9 +626,10 @@ const api = {
             const prevBannersSig = JSON.stringify((homeFeedCache.banners || []).map(b => `${b.id}:${b.updated_at || ''}:${b.is_active}`));
             fetchNetworkHome()
                 .then(async data => {
-                    if (data && !data.error) {
+                    if (data && !data.error && reqEpoch === homeCacheEpoch) {
                         hydrateFeedData(data);
                         writePersistedHomeSnapshot(data);
+                        checkCatalogMediaVersionBump(data);
                         await enrichPersonalizedBuyAgain(data);
                         indexProducts(data.buy_again);
                         homeFeedCache = data;
@@ -598,16 +651,17 @@ const api = {
         const data = await fetchNetworkHome();
 
         // Index all loaded products for instant modal & search lookups
-        if (data && !data.error) {
+        if (data && !data.error && reqEpoch === homeCacheEpoch) {
             hydrateFeedData(data);
             writePersistedHomeSnapshot(data);
+            checkCatalogMediaVersionBump(data);
             homeFeedCache = data;
             homeFeedCacheTime = Date.now();
             homeFeedCacheUserId = homeCacheKey;
 
             // Non-blocking enrichment for user-specific past purchases
             enrichPersonalizedBuyAgain(data).then(enriched => {
-                if (enriched && enriched.is_personalized_buy_again) {
+                if (enriched && enriched.is_personalized_buy_again && reqEpoch === homeCacheEpoch) {
                     indexProducts(enriched.buy_again);
                     homeFeedCache = enriched;
                 }
@@ -752,79 +806,99 @@ const api = {
         return res.json();
     },
 
-    // Cart (Instant 0ms SWR Memory Cache)
+    // Cart (Instant 0ms SWR Memory Cache + Strict User/Hostel/Auth In-Flight Deduplication)
+    _normalizeAndStoreCart(data, hid, scopeKey, reqEpoch) {
+        if (!data || !Array.isArray(data.items)) {
+            return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
+        }
+        const uniqueMap = new Map();
+        data.items.forEach(it => {
+            if (it.product_id && !uniqueMap.has(it.product_id)) {
+                uniqueMap.set(it.product_id, it);
+            }
+        });
+        data.items = Array.from(uniqueMap.values());
+
+        if (window.cartState) {
+            data.items = data.items.filter(it => {
+                if (!it.product_id) return false;
+                if (window.__pendingCartSync && window.__pendingCartSync[it.product_id] !== undefined) {
+                    return window.__pendingCartSync[it.product_id].targetQty > 0;
+                }
+                return true;
+            });
+        }
+
+        if (reqEpoch === cartCacheEpoch) {
+            cartMemoryCache = data;
+            cartMemoryCacheTime = Date.now();
+            cartMemoryCacheKey = scopeKey;
+            window.__lastCartHostel = hid;
+            data.items.forEach(item => {
+                if (item.product_id && item.stock_left !== undefined && window.__cachedProducts && window.__cachedProducts.has(item.product_id)) {
+                    const cp = window.__cachedProducts.get(item.product_id);
+                    cp.stock_left = item.stock_left;
+                    if (item.in_stock !== undefined) cp.in_stock = item.in_stock;
+                }
+            });
+            updateLocalCartState(data);
+        }
+        return data;
+    },
     async getCart(userId, hostelId = null) {
         const hid = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+        const scopeKey = `${userId || ''}::${hid}::${getCustomerAuthFingerprint()}`;
         const now = Date.now();
-        if (cartMemoryCache && Array.isArray(cartMemoryCache.items)) {
-            // SWR: return in-memory cart at 0ms, revalidate in background if > 2.5s
+        const reqEpoch = cartCacheEpoch;
+
+        const fetchLiveCart = () => {
+            if (cartInFlight.has(scopeKey)) {
+                return cartInFlight.get(scopeKey);
+            }
+            const queryParam = hid ? `?hostel_id=${encodeURIComponent(hid)}` : '';
+            const p = fetch(`${API_BASE}/cart/${userId}${queryParam}`, {
+                headers: getCustomerAuthHeaders({ 'x-hostel-id': hid }),
+                credentials: 'same-origin'
+            })
+                .then(res => (res.ok ? res.json() : null))
+                .then(data => (data && Array.isArray(data.items) ? this._normalizeAndStoreCart(data, hid, scopeKey, reqEpoch) : null))
+                .catch(err => {
+                    console.error('[getCart Error]', err);
+                    return null;
+                })
+                .finally(() => {
+                    if (cartInFlight.get(scopeKey) === p) cartInFlight.delete(scopeKey);
+                });
+            cartInFlight.set(scopeKey, p);
+            return p;
+        };
+
+        if (cartMemoryCache && cartMemoryCacheKey === scopeKey && Array.isArray(cartMemoryCache.items)) {
             if (now - cartMemoryCacheTime >= 2500 || window.__lastCartHostel !== hid) {
-                const queryParam = hid ? `?hostel_id=${encodeURIComponent(hid)}` : '';
-                fetch(`${API_BASE}/cart/${userId}${queryParam}`, {
-                    headers: getCustomerAuthHeaders({ 'x-hostel-id': hid }),
-                    credentials: 'same-origin'
-                }).then(r => r.ok ? r.json() : null).then(data => {
-                    if (data && Array.isArray(data.items)) {
-                        cartMemoryCache = data;
-                        cartMemoryCacheTime = Date.now();
-                        window.__lastCartHostel = hid;
-                    }
-                }).catch(() => {});
+                fetchLiveCart().catch(() => { });
             }
             return cartMemoryCache;
         }
-        try {
-            const queryParam = hid ? `?hostel_id=${encodeURIComponent(hid)}` : '';
-            const res = await fetch(`${API_BASE}/cart/${userId}${queryParam}`, {
-                headers: getCustomerAuthHeaders({ 'x-hostel-id': hid }),
-                credentials: 'same-origin'
-            });
-            if (!res.ok) {
-                if (cartMemoryCache && Array.isArray(cartMemoryCache.items)) return cartMemoryCache;
-                return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
-            }
-            const data = await res.json();
-            if (data && Array.isArray(data.items)) {
-                // Deduplicate items authoritatively
-                const uniqueMap = new Map();
-                data.items.forEach(it => {
-                    if (it.product_id && !uniqueMap.has(it.product_id)) {
-                        uniqueMap.set(it.product_id, it);
-                    }
-                });
-                data.items = Array.from(uniqueMap.values());
 
-                // Filter out any items that the user optimistically removed (quantity <= 0)
-                if (window.cartState) {
-                    data.items = data.items.filter(it => {
-                        if (!it.product_id) return false;
-                        if (window.__pendingCartSync && window.__pendingCartSync[it.product_id] !== undefined) {
-                            return window.__pendingCartSync[it.product_id].targetQty > 0;
-                        }
-                        return true;
-                    });
-                }
-
-                cartMemoryCache = data;
-                cartMemoryCacheTime = Date.now();
-                window.__lastCartHostel = hid;
-                data.items.forEach(item => {
-                    if (item.product_id && item.stock_left !== undefined) {
-                        if (window.__cachedProducts && window.__cachedProducts.has(item.product_id)) {
-                            const cp = window.__cachedProducts.get(item.product_id);
-                            cp.stock_left = item.stock_left;
-                            if (item.in_stock !== undefined) cp.in_stock = item.in_stock;
-                        }
-                    }
-                });
-                updateLocalCartState(data);
-            }
-            return data && Array.isArray(data.items) ? data : { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
-        } catch (err) {
-            console.error('[getCart Error]', err);
-            if (cartMemoryCache && Array.isArray(cartMemoryCache.items)) return cartMemoryCache;
-            return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
+        const live = await fetchLiveCart();
+        if (live && Array.isArray(live.items)) {
+            return live;
         }
+        if (cartMemoryCache && cartMemoryCacheKey === scopeKey && Array.isArray(cartMemoryCache.items)) {
+            return cartMemoryCache;
+        }
+        return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
+    },
+    _setCartMemoryCache(result, userId, hid) {
+        const uid = userId || (typeof window !== 'undefined' && typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : (typeof window !== 'undefined' ? window.CURRENT_USER_ID : '')) || '';
+        const scopeKey = `${uid}::${hid}::${getCustomerAuthFingerprint()}`;
+        cartCacheEpoch++;
+        cartInFlight.clear();
+        cartMemoryCache = result;
+        cartMemoryCacheTime = Date.now();
+        cartMemoryCacheKey = scopeKey;
+        if (typeof window !== 'undefined') window.__lastCartHostel = hid;
+        updateLocalCartState(result);
     },
     async setCartQuantity(userId, productId, quantity, hostelId = null) {
         const uid = userId || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : window.CURRENT_USER_ID);
@@ -847,10 +921,7 @@ const api = {
             throw err;
         }
         if (result && Array.isArray(result.items)) {
-            cartMemoryCache = result;
-            cartMemoryCacheTime = Date.now();
-            window.__lastCartHostel = hid;
-            updateLocalCartState(result);
+            this._setCartMemoryCache(result, uid, hid);
         }
         return result;
     },
@@ -874,10 +945,7 @@ const api = {
             throw err;
         }
         if (result && Array.isArray(result.items)) {
-            cartMemoryCache = result;
-            cartMemoryCacheTime = Date.now();
-            window.__lastCartHostel = hid;
-            updateLocalCartState(result);
+            this._setCartMemoryCache(result, userId, hid);
         }
         return result;
     },
@@ -901,10 +969,7 @@ const api = {
             throw err;
         }
         if (result && Array.isArray(result.items)) {
-            cartMemoryCache = result;
-            cartMemoryCacheTime = Date.now();
-            window.__lastCartHostel = hid;
-            updateLocalCartState(result);
+            this._setCartMemoryCache(result, userId, hid);
         }
         return result;
     },
@@ -925,31 +990,29 @@ const api = {
             throw new Error(result.error || 'Failed to remove item from cart');
         }
         if (result && Array.isArray(result.items)) {
-            cartMemoryCache = result;
-            cartMemoryCacheTime = Date.now();
-            window.__lastCartHostel = hid;
-            updateLocalCartState(result);
+            this._setCartMemoryCache(result, uid, hid);
         }
         return result;
     },
     async clearCart(userId) {
         const uid = userId || (typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : window.CURRENT_USER_ID);
+        const hid = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         const res = await fetch(`${API_BASE}/cart/user/${uid}`, {
             method: 'DELETE',
             headers: getCustomerAuthHeaders(),
             credentials: 'same-origin'
         });
         const result = await res.json();
-        cartMemoryCache = { items: [], item_count: 0, total_items: 0, pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
+        this._setCartMemoryCache({ items: [], item_count: 0, total_items: 0, pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } }, uid, hid);
         window.cartState = {};
-        if (typeof window.updateGlobalCartBadges === 'function') {
-            window.updateGlobalCartBadges();
-        }
         return result;
     },
     clearCartCache() {
         cartMemoryCache = null;
         cartMemoryCacheTime = 0;
+        cartMemoryCacheKey = '';
+        cartCacheEpoch++;
+        cartInFlight.clear();
     },
     async mergeCart(guestUserId, targetUserId, hostelId = null) {
         if (!guestUserId || !targetUserId || guestUserId === targetUserId) return;
@@ -966,10 +1029,7 @@ const api = {
             });
             const result = await res.json();
             if (result && Array.isArray(result.items)) {
-                cartMemoryCache = result;
-                cartMemoryCacheTime = Date.now();
-                window.__lastCartHostel = hid;
-                updateLocalCartState(result);
+                this._setCartMemoryCache(result, targetUserId, hid);
             }
             return result;
         } catch (e) {
@@ -1219,13 +1279,28 @@ const api = {
         }
     },
 
+    clearMediaCache() {
+        if (typeof caches !== 'undefined' && caches.delete) {
+            caches.delete('lpuquick-media-v1').catch(() => {});
+        }
+        try {
+            if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
+                navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_MEDIA_CACHE' });
+            }
+        } catch (e) { }
+    },
+
     clearProductsCache() {
+        this.clearMediaCache();
         homeFeedCache = null;
         homeFeedCacheTime = 0;
         homeFeedCacheUserId = null;
+        homeCacheEpoch++;
         categoriesCache = null;
         categoriesCacheTime = 0;
         categoriesCacheHostel = null;
+        checkoutSettingsCache = null;
+        checkoutSettingsCacheTime = 0;
         window.__fullCatalogIndexed = false;
         window.__earlyHomeFetch = null;
         if (window.__homeInFlight && typeof window.__homeInFlight.clear === 'function') {
@@ -1257,6 +1332,7 @@ const api = {
             caches.delete('lpuquick-api-cache-v2').catch(() => {});
             caches.delete('lpuquick-api-cache-v3').catch(() => {});
             caches.delete('lpuquick-api-cache-v4').catch(() => {});
+            caches.delete('lpuquick-api-cache-v5-lock-enforce').catch(() => {});
         }
     },
 
@@ -1324,60 +1400,90 @@ const api = {
     clearOrdersCache() {
         ordersMemoryCache = null;
         ordersMemoryCacheTime = 0;
+        ordersMemoryCacheKey = '';
         activeOrderMemoryCache = null;
         activeOrderMemoryCacheTime = 0;
+        activeOrderMemoryCacheKey = '';
+        ordersCacheEpoch++;
+        ordersInFlight.clear();
+        activeOrderInFlight.clear();
     },
 
-    // Orders (Instant 0ms SWR Memory Cache)
+    // Orders (Instant 0ms SWR Memory Cache + Strict User/Auth In-Flight Deduplication)
     async getOrders(userId, force = false) {
         if (!userId) return { active: [], past: [] };
-        if (!force && ordersMemoryCache && (Date.now() - ordersMemoryCacheTime < 8000)) {
+        const scopeKey = `${userId}::${getCustomerAuthFingerprint()}`;
+        const inFlightKey = `${scopeKey}::${force ? 'force' : 'swr'}`;
+        const reqEpoch = ordersCacheEpoch;
+
+        if (!force && ordersMemoryCache && ordersMemoryCacheKey === scopeKey && (Date.now() - ordersMemoryCacheTime < 8000)) {
             return ordersMemoryCache;
         }
-        const authHeaders = getCustomerAuthHeaders({ 'x-user-id': userId });
-        if (ordersMemoryCache && !force) {
-            fetch(`${API_BASE}/orders/${userId}`, { headers: authHeaders, credentials: 'same-origin' }).then(r => r.json()).then(data => {
-                if (data) {
-                    ordersMemoryCache = data;
-                    ordersMemoryCacheTime = Date.now();
-                }
-            }).catch(() => {});
+        const fetchLiveOrders = () => {
+            if (ordersInFlight.has(inFlightKey)) return ordersInFlight.get(inFlightKey);
+            const authHeaders = getCustomerAuthHeaders({ 'x-user-id': userId });
+            const p = fetch(`${API_BASE}/orders/${userId}`, { headers: authHeaders, credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && reqEpoch === ordersCacheEpoch) {
+                        ordersMemoryCache = data;
+                        ordersMemoryCacheTime = Date.now();
+                        ordersMemoryCacheKey = scopeKey;
+                        if (Array.isArray(data.active)) {
+                            activeOrderMemoryCache = { active: data.active[0] || null };
+                            activeOrderMemoryCacheTime = Date.now();
+                            activeOrderMemoryCacheKey = scopeKey;
+                        }
+                    }
+                    return data;
+                })
+                .catch(() => ((ordersMemoryCacheKey === scopeKey && ordersMemoryCache) ? ordersMemoryCache : { active: [], past: [] }))
+                .finally(() => {
+                    if (ordersInFlight.get(inFlightKey) === p) ordersInFlight.delete(inFlightKey);
+                });
+            ordersInFlight.set(inFlightKey, p);
+            return p;
+        };
+        if (ordersMemoryCache && ordersMemoryCacheKey === scopeKey && !force) {
+            fetchLiveOrders().catch(() => {});
             return ordersMemoryCache;
         }
-        try {
-            const res = await fetch(`${API_BASE}/orders/${userId}`, { headers: authHeaders, credentials: 'same-origin' });
-            const data = await res.json();
-            ordersMemoryCache = data;
-            ordersMemoryCacheTime = Date.now();
-            return data;
-        } catch (e) {
-            return ordersMemoryCache || { active: [], past: [] };
-        }
+        return fetchLiveOrders();
     },
     async getActiveOrder(userId, force = false) {
         if (!userId) return { active: null };
-        if (!force && activeOrderMemoryCache && (Date.now() - activeOrderMemoryCacheTime < 8000)) {
+        const scopeKey = `${userId}::${getCustomerAuthFingerprint()}`;
+        const inFlightKey = `${scopeKey}::${force ? 'force' : 'swr'}`;
+        const reqEpoch = ordersCacheEpoch;
+
+        if (!force && activeOrderMemoryCache && activeOrderMemoryCacheKey === scopeKey && (Date.now() - activeOrderMemoryCacheTime < 8000)) {
             return activeOrderMemoryCache;
         }
-        const authHeaders = getCustomerAuthHeaders({ 'x-user-id': userId });
-        if (activeOrderMemoryCache && !force) {
-            fetch(`${API_BASE}/orders/${userId}/active`, { headers: authHeaders, credentials: 'same-origin' }).then(r => r.json()).then(data => {
-                if (data) {
-                    activeOrderMemoryCache = data;
-                    activeOrderMemoryCacheTime = Date.now();
-                }
-            }).catch(() => {});
+        const fetchLiveActive = () => {
+            if (activeOrderInFlight.has(inFlightKey)) return activeOrderInFlight.get(inFlightKey);
+            const authHeaders = getCustomerAuthHeaders({ 'x-user-id': userId });
+            const p = fetch(`${API_BASE}/orders/${userId}/active`, { headers: authHeaders, credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && reqEpoch === ordersCacheEpoch) {
+                        activeOrderMemoryCache = data;
+                        activeOrderMemoryCacheTime = Date.now();
+                        activeOrderMemoryCacheKey = scopeKey;
+                    }
+                    return data;
+                })
+                .catch(() => ((activeOrderMemoryCacheKey === scopeKey && activeOrderMemoryCache) ? activeOrderMemoryCache : { active: null }))
+                .finally(() => {
+                    if (activeOrderInFlight.get(inFlightKey) === p) activeOrderInFlight.delete(inFlightKey);
+                });
+            activeOrderInFlight.set(inFlightKey, p);
+            return p;
+        };
+        if (activeOrderMemoryCache && activeOrderMemoryCacheKey === scopeKey && !force) {
+            fetchLiveActive().catch(() => {});
             return activeOrderMemoryCache;
         }
-        try {
-            const res = await fetch(`${API_BASE}/orders/${userId}/active`, { headers: authHeaders, credentials: 'same-origin' });
-            const data = await res.json();
-            activeOrderMemoryCache = data;
-            activeOrderMemoryCacheTime = Date.now();
-            return data;
-        } catch (e) {
-            return activeOrderMemoryCache || { active: null };
-        }
+        return fetchLiveActive();
     },
     async getOrderDetail(orderId) {
         const headers = getCustomerAuthHeaders();
@@ -1481,12 +1587,47 @@ const api = {
     },
 
     clearClientStatusCache(hostelId = null) {
-        if (typeof window === 'undefined' || !window.__clientStatusCache) return;
-        if (hostelId) window.__clientStatusCache.delete(hostelId);
-        else window.__clientStatusCache.clear();
+        if (typeof window === 'undefined') return;
+        if (window.__clientStatusCache) {
+            if (hostelId) window.__clientStatusCache.delete(hostelId);
+            else window.__clientStatusCache.clear();
+        }
+        if (window.__clientStatusInFlight) {
+            if (hostelId) window.__clientStatusInFlight.delete(hostelId);
+            else window.__clientStatusInFlight.clear();
+        }
     },
 
-    // Store Availability Status (Live network-first with 3s dedup TTL)
+    // Public Store Checkout Settings (Fees & Offers — 15s dedup + in-flight coalescing)
+    async getCheckoutSettings(force = false) {
+        const now = Date.now();
+        if (!force && checkoutSettingsCache && (now - checkoutSettingsCacheTime < 15000)) {
+            return checkoutSettingsCache;
+        }
+        if (checkoutSettingsInFlight && !force) {
+            return checkoutSettingsInFlight;
+        }
+        const endpoint = force ? `${API_BASE}/checkout/settings?_t=${now}` : `${API_BASE}/checkout/settings`;
+        const p = fetch(endpoint, force ? { cache: 'no-store' } : undefined)
+            .then(r => (r.ok ? r.json() : null))
+            .then(res => {
+                if (res && res.success && res.settings) {
+                    checkoutSettingsCache = res;
+                    checkoutSettingsCacheTime = Date.now();
+                    if (typeof window !== 'undefined') window.latestCheckoutSettings = res.settings;
+                    try { localStorage.setItem('lpuquick_checkout_settings', JSON.stringify(res.settings)); } catch (e) { }
+                }
+                return res || checkoutSettingsCache || null;
+            })
+            .catch(() => checkoutSettingsCache || null)
+            .finally(() => {
+                if (checkoutSettingsInFlight === p) checkoutSettingsInFlight = null;
+            });
+        checkoutSettingsInFlight = p;
+        return p;
+    },
+
+    // Store Availability Status (Live network-first with 3s dedup TTL + concurrent burst coalescing)
     async getClientStatus(hostelId, force = false) {
         const targetHostel = hostelId || (typeof window !== 'undefined' && (window.currentHostelId || localStorage.getItem('lpuquick_hostel_id'))) || 'BH-13';
         const cache = (typeof window !== 'undefined') ? (window.__clientStatusCache = window.__clientStatusCache || new Map()) : null;
@@ -1497,8 +1638,11 @@ const api = {
             const entry = cache.get(targetHostel);
             if (now - entry.ts < 3000) return entry.data;
         }
-        if (!force && inFlight && inFlight.has(targetHostel)) {
-            return inFlight.get(targetHostel);
+        if (inFlight && inFlight.has(targetHostel)) {
+            const existing = inFlight.get(targetHostel);
+            if (!force || (now - existing.startedAt < 500)) {
+                return existing.promise;
+            }
         }
 
         const p = (async () => {
@@ -1514,14 +1658,14 @@ const api = {
                 return data;
             } catch (e) {
                 const prev = cache && cache.get(targetHostel)?.data;
-                if (prev) return prev;
+                if (prev && (!force || prev.is_locked)) return prev;
                 if (force) return { success: false, is_locked: true, lock_status: 'UNAVAILABLE', message: 'Unable to verify store availability. Please retry.' };
                 return { is_locked: false, lock_status: 'AVAILABLE' };
             } finally {
-                if (inFlight) inFlight.delete(targetHostel);
+                if (inFlight && inFlight.get(targetHostel)?.promise === p) inFlight.delete(targetHostel);
             }
         })();
-        if (inFlight) inFlight.set(targetHostel, p);
+        if (inFlight) inFlight.set(targetHostel, { promise: p, startedAt: now });
         return p;
     },
 

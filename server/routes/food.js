@@ -47,10 +47,12 @@ function broadcastSiblingFoodInventory(productId, stockLeft, inStock, targetHost
     }
 }
 
-async function buildEnrichedCooksList(reqAdmin) {
-    await foodOrderService.syncCookAvailabilityFromCloud(true);
-    const foodMeta = await foodOrderService.syncFoodMetaFromCloud(true);
-    const allStaff = await supabaseDb.staff.getAllStaff();
+async function buildEnrichedCooksList(reqAdmin, foodMetaOverride = null) {
+    const [, foodMeta, allStaff] = await Promise.all([
+        foodOrderService.syncCookAvailabilityFromCloud(true),
+        foodMetaOverride ? Promise.resolve(foodMetaOverride) : foodOrderService.syncFoodMetaFromCloud(true),
+        supabaseDb.staff.getAllStaff()
+    ]);
     const isOwner = Boolean(reqAdmin?.is_owner || (reqAdmin?.roles || []).includes('owner'));
     const adminHostels = getScopedHostelsForAdmin(reqAdmin);
     const managerMode = isManagerOrOwner(reqAdmin);
@@ -989,10 +991,8 @@ async function handleFoodStatusUpdate(req, res) {
                 }
             }
 
-            const [{ orders }, cooks] = await Promise.all([
-                loadMergedFoodOrdersForAdmin(req.admin, {}),
-                buildEnrichedCooksList(req.admin)
-            ]);
+            const { orders, foodMeta } = await loadMergedFoodOrdersForAdmin(req.admin, {});
+            const cooks = await buildEnrichedCooksList(req.admin, foodMeta);
 
             const analytics = foodOrderService.computeFoodRevenueAnalytics({
                 orders,

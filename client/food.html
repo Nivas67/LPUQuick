@@ -870,6 +870,24 @@
             }
         }
 
+        let kitchenRtFailures = 0;
+        let kitchenRtRecoveryTimer = null;
+        let kitchenRtRecoveryCycles = 0;
+
+        function scheduleKitchenRealtimeRecovery() {
+            if (kitchenRtRecoveryTimer || typeof setTimeout !== 'function') return;
+            const delayMs = Math.min(120000, 30000 * Math.pow(2, kitchenRtRecoveryCycles));
+            kitchenRtRecoveryTimer = setTimeout(() => {
+                kitchenRtRecoveryTimer = null;
+                if (typeof document !== 'undefined' && document.hidden) return;
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+                if (supabaseRtChannel) return;
+                kitchenRtRecoveryCycles = Math.min(4, kitchenRtRecoveryCycles + 1);
+                kitchenRtFailures = 0;
+                connectKitchenRealtime();
+            }, delayMs);
+        }
+
         async function connectKitchenRealtime() {
             const token = getAuthToken();
             if (!token) return;
@@ -929,16 +947,53 @@
                                 if (ev === 'NEW_ORDER' || ev === 'FOOD_ORDER_PLACED') loadKitchenMenu(false);
                             });
                         });
-                        supabaseRtChannel.subscribe();
+                        supabaseRtChannel.subscribe((status) => {
+                            if (status === 'SUBSCRIBED') {
+                                kitchenRtFailures = 0;
+                                kitchenRtRecoveryCycles = 0;
+                                if (kitchenRtRecoveryTimer) {
+                                    clearTimeout(kitchenRtRecoveryTimer);
+                                    kitchenRtRecoveryTimer = null;
+                                }
+                            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                                kitchenRtFailures++;
+                                if (kitchenRtFailures >= 3 && supabaseRtChannel) {
+                                    const deadCh = supabaseRtChannel;
+                                    supabaseRtChannel = null;
+                                    try { deadCh.unsubscribe(); } catch (e) { }
+                                    try { if (supabaseRtClient?.removeChannel) supabaseRtClient.removeChannel(deadCh); } catch (e) { }
+                                    scheduleKitchenRealtimeRecovery();
+                                }
+                            }
+                        });
                     }
                 } catch (e) {}
             }
         }
 
         bootstrapCookSession();
-        setInterval(() => {
+        window.addEventListener('online', () => {
+            kitchenRtFailures = 0;
+            kitchenRtRecoveryCycles = 0;
+            if (kitchenRtRecoveryTimer) { clearTimeout(kitchenRtRecoveryTimer); kitchenRtRecoveryTimer = null; }
+            connectKitchenRealtime();
             loadKitchenOrders(false);
-            if (activeTab === 'menu') loadKitchenMenu(true);
+            if (activeTab === 'menu') loadKitchenMenu(false);
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                if (!supabaseRtChannel && !kitchenRtRecoveryTimer && navigator.onLine !== false) {
+                    kitchenRtFailures = 0;
+                    connectKitchenRealtime();
+                }
+                loadKitchenOrders(false);
+                if (activeTab === 'menu') loadKitchenMenu(false);
+            }
+        });
+        setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            loadKitchenOrders(false);
+            if (activeTab === 'menu' && !supabaseRtChannel) loadKitchenMenu(false);
         }, 6000);
     </script>
 </body>

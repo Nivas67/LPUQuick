@@ -27,11 +27,13 @@
         rel="stylesheet" />
     <link rel="stylesheet" href="/ad-new/css/admin.css?v=20261101_fullscreen_v1">
     <script>
-        // Proactively unregister any stale service worker for /admin and clear PWA cache
+        // Proactively unregister any stale service worker for /admin and prune ONLY legacy/admin caches (preserve customer storefront caches)
         if ('caches' in window) {
             caches.keys().then(function (names) {
                 names.forEach(function (n) {
-                    caches.delete(n);
+                    if (n.indexOf('admin') !== -1 || n === 'lpuquick-api-cache-v2' || n === 'lpuquick-api-cache-v3' || n === 'lpuquick-api-cache-v4') {
+                        caches.delete(n);
+                    }
                 });
             });
         }

@@ -241,40 +241,53 @@ function getDefaultConfig() {
     };
 }
 
+let _inFlightConfigSync = null;
+let _inFlightCookAvailSync = null;
+
 async function syncFoodConfigFromCloud(force = false) {
     if (!force && _cachedConfig && (Date.now() - _lastConfigSync < 15000)) {
         return _cachedConfig;
     }
+    if (_inFlightConfigSync) {
+        return _inFlightConfigSync;
+    }
     const base = _cachedConfig || loadFoodConfigDiskOnly();
-    try {
-        const supabase = getSupabaseClient();
-        if (supabase) {
-            const { data, error } = await supabase
-                .from('app_availability')
-                .select('message')
-                .eq('id', 'food_config_registry')
-                .maybeSingle();
-            if (!error && data && data.message) {
-                const parsed = JSON.parse(data.message);
-                if (parsed && typeof parsed === 'object') {
-                    _cachedConfig = { ...getDefaultConfig(), ...parsed };
-                    _lastConfigSync = Date.now();
-                    if (!process.env.VERCEL) {
-                        try {
-                            if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-                            fs.writeFileSync(CONFIG_FILE, JSON.stringify(_cachedConfig, null, 2), 'utf8');
-                        } catch (e) { }
+    const runConfigSync = async () => {
+        try {
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                const { data, error } = await supabase
+                    .from('app_availability')
+                    .select('message')
+                    .eq('id', 'food_config_registry')
+                    .maybeSingle();
+                if (!error && data && data.message) {
+                    const parsed = JSON.parse(data.message);
+                    if (parsed && typeof parsed === 'object') {
+                        _cachedConfig = { ...getDefaultConfig(), ...parsed };
+                        _lastConfigSync = Date.now();
+                        if (!process.env.VERCEL) {
+                            try {
+                                if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+                                fs.writeFileSync(CONFIG_FILE, JSON.stringify(_cachedConfig, null, 2), 'utf8');
+                            } catch (e) { }
+                        }
+                        return _cachedConfig;
                     }
-                    return _cachedConfig;
                 }
             }
+        } catch (e) {
+            console.warn('[Food Config Cloud Sync Note]:', e.message);
         }
-    } catch (e) {
-        console.warn('[Food Config Cloud Sync Note]:', e.message);
-    }
-    _cachedConfig = base;
-    _lastConfigSync = Date.now();
-    return _cachedConfig;
+        _cachedConfig = base;
+        _lastConfigSync = Date.now();
+        return _cachedConfig;
+    };
+    const p = runConfigSync().finally(() => {
+        if (_inFlightConfigSync === p) _inFlightConfigSync = null;
+    });
+    _inFlightConfigSync = p;
+    return p;
 }
 
 function loadFoodConfigDiskOnly() {
@@ -356,30 +369,40 @@ async function syncCookAvailabilityFromCloud(force = false) {
     if (!force && _cachedCookAvailability && (Date.now() - _lastCookAvailSync < 10000)) {
         return _cachedCookAvailability;
     }
+    if (_inFlightCookAvailSync) {
+        return _inFlightCookAvailSync;
+    }
     const base = loadCookAvailabilityDiskOnly();
-    try {
-        const supabase = getSupabaseClient();
-        if (supabase) {
-            const { data, error } = await supabase
-                .from('app_availability')
-                .select('message')
-                .eq('id', 'cook_availability_registry')
-                .maybeSingle();
-            if (!error && data && data.message) {
-                const parsed = JSON.parse(data.message);
-                if (parsed && typeof parsed === 'object') {
-                    _cachedCookAvailability = { ...base, ...parsed };
-                    _lastCookAvailSync = Date.now();
-                    return _cachedCookAvailability;
+    const runCookAvailSync = async () => {
+        try {
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                const { data, error } = await supabase
+                    .from('app_availability')
+                    .select('message')
+                    .eq('id', 'cook_availability_registry')
+                    .maybeSingle();
+                if (!error && data && data.message) {
+                    const parsed = JSON.parse(data.message);
+                    if (parsed && typeof parsed === 'object') {
+                        _cachedCookAvailability = { ...base, ...parsed };
+                        _lastCookAvailSync = Date.now();
+                        return _cachedCookAvailability;
+                    }
                 }
             }
+        } catch (e) {
+            console.warn('[Cook Availability Sync Note]:', e.message);
         }
-    } catch (e) {
-        console.warn('[Cook Availability Sync Note]:', e.message);
-    }
-    _cachedCookAvailability = base;
-    _lastCookAvailSync = Date.now();
-    return _cachedCookAvailability;
+        _cachedCookAvailability = base;
+        _lastCookAvailSync = Date.now();
+        return _cachedCookAvailability;
+    };
+    const p = runCookAvailSync().finally(() => {
+        if (_inFlightCookAvailSync === p) _inFlightCookAvailSync = null;
+    });
+    _inFlightCookAvailSync = p;
+    return p;
 }
 
 function getCookAvailability(cookId) {
@@ -640,9 +663,11 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
     }
 }
 
-syncFoodConfigFromCloud().catch(() => { });
-syncCookAvailabilityFromCloud().catch(() => { });
-syncFoodMetaFromCloud().catch(() => { });
+if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
+    syncFoodConfigFromCloud().catch(() => { });
+    syncCookAvailabilityFromCloud().catch(() => { });
+    syncFoodMetaFromCloud().catch(() => { });
+}
 
 // ============================================================
 // PRODUCT & ORDER FOOD CLASSIFICATION

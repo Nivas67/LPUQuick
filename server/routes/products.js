@@ -463,7 +463,7 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                     }
                 }
 
-                const forceFresh = Boolean(isAdmin && (req.query.force === 'true' || Boolean(req.query._t) || isAdmin));
+                const forceFresh = Boolean(isAdmin && (req.query.force === 'true' || Boolean(req.query._t)));
                 const cacheKey = `products:detail:${id}:${cleanHostel || 'all'}`;
                 if (forceFresh) {
                     cache.delete(cacheKey);
@@ -573,7 +573,7 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                 const subcategory = req.query.subcategory || '';
                 const sort = req.query.sort || '';
                 const wantsFresh = req.query.force === 'true' || Boolean(req.query._t);
-                const forceFresh = Boolean(isAdmin && (wantsFresh || isAdmin || includeInactive));
+                const forceFresh = Boolean(isAdmin && wantsFresh);
 
                 // Never cache live catalog behind Edge CDN for stale durations; ensure immediate update propagation
                 res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');

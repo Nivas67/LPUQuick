@@ -3128,10 +3128,14 @@ async function router() {
         return;
     }
 
-    // Clean up active orders tracking timer when navigating away from /orders
+    // Clean up active orders tracking timer & home carousel autoplay timer when navigating away
     if (path !== '/orders' && window.__ordersTrackingTimer) {
         clearInterval(window.__ordersTrackingTimer);
         window.__ordersTrackingTimer = null;
+    }
+    if (path !== '/' && path !== '/home' && window.__homeAutoSlideTimer) {
+        clearInterval(window.__homeAutoSlideTimer);
+        window.__homeAutoSlideTimer = null;
     }
 
     const pageName = getPageName(path);
@@ -3635,8 +3639,13 @@ function dispatchClientRealtimeEvent(data) {
         const isForMe = targetHostel === 'ALL' || normClient === normTarget;
 
         if (isForMe) {
+            const hasFullLockState = data.availability && data.availability.is_locked !== undefined;
             if (window.api && typeof window.api.clearClientStatusCache === 'function') {
-                window.api.clearClientStatusCache();
+                window.api.clearClientStatusCache(clientHostel);
+            }
+            if (hasFullLockState) {
+                window.__clientStatusCache = window.__clientStatusCache || new Map();
+                window.__clientStatusCache.set(clientHostel, { ts: Date.now(), data: data.availability });
             }
             window.__storeAvailability = data.availability;
             if (typeof window.renderStoreClosedBannerOrOverlay === 'function') {
@@ -3647,7 +3656,7 @@ function dispatchClientRealtimeEvent(data) {
             } else {
                 showClientToast('🚀 Storefront is now OPEN for orders!', 'success', 'bolt');
             }
-            if (typeof window.syncStoreAvailability === 'function') {
+            if (!hasFullLockState && typeof window.syncStoreAvailability === 'function') {
                 window.syncStoreAvailability(clientHostel, true);
             }
         }
@@ -3690,6 +3699,7 @@ function dispatchClientRealtimeEvent(data) {
     }
     // 7. Live Promotional Banner Carousel Updates from Admin
     else if (data.type === 'ADVERTISEMENTS_UPDATED') {
+        if (window.api?.clearMediaCache) window.api.clearMediaCache();
         if (window.api?.clearHomeCache) window.api.clearHomeCache();
         const banners = data.posters || data.banners;
         try {
@@ -3747,6 +3757,23 @@ function dispatchClientRealtimeEvent(data) {
             window.openLocationModal(false);
         }
     }
+}
+
+let clientSupabaseRecoveryTimer = null;
+
+function scheduleClientSupabaseRecovery() {
+    if (clientSupabaseRecoveryTimer || typeof setTimeout !== 'function') return;
+    const cycles = window.__clientSupabaseRecoveryCycles || 0;
+    const delayMs = Math.min(120000, 30000 * Math.pow(2, cycles));
+    clientSupabaseRecoveryTimer = setTimeout(() => {
+        clientSupabaseRecoveryTimer = null;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (window.__clientSupabaseSubscribed || clientSupabaseChannel) return;
+        window.__clientSupabaseRecoveryCycles = Math.min(4, cycles + 1);
+        window.__clientSupabaseRtFailures = 0;
+        initClientSupabaseRealtime();
+    }, delayMs);
 }
 
 async function initClientSupabaseRealtime() {
@@ -3808,14 +3835,28 @@ async function initClientSupabaseRealtime() {
             console.log(`[LPUQuick Client Supabase Realtime] Channel status: ${status}`);
             if (status === 'SUBSCRIBED') {
                 window.__clientSupabaseSubscribed = true;
+                window.__clientSupabaseRtFailures = 0;
+                window.__clientSupabaseRecoveryCycles = 0;
+                if (clientSupabaseRecoveryTimer) {
+                    clearTimeout(clientSupabaseRecoveryTimer);
+                    clientSupabaseRecoveryTimer = null;
+                }
                 // Supabase Cloud Realtime is active; stop redundant HTTP polling fallback to stay 100% within Vercel free limits
                 if (typeof stopClientPollingFallback === 'function') {
                     stopClientPollingFallback();
                 }
             } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
                 window.__clientSupabaseSubscribed = false;
+                window.__clientSupabaseRtFailures = (window.__clientSupabaseRtFailures || 0) + 1;
                 if (typeof startClientPollingFallback === 'function') {
                     startClientPollingFallback();
+                }
+                if (window.__clientSupabaseRtFailures >= 3 && clientSupabaseChannel) {
+                    const failingCh = clientSupabaseChannel;
+                    clientSupabaseChannel = null;
+                    try { failingCh.unsubscribe(); } catch (e) { }
+                    try { if (clientSupabaseClient && typeof clientSupabaseClient.removeChannel === 'function') clientSupabaseClient.removeChannel(failingCh); } catch (e) { }
+                    scheduleClientSupabaseRecovery();
                 }
             }
         });
@@ -3930,6 +3971,11 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     window.addEventListener('online', () => {
         console.log('[Client Network] 🌐 Reconnected to internet. Re-syncing live state...');
         clientWsReconnectAttempts = 0;
+        clientWsConsecutiveFailures = 0;
+        if (isLocalClientWsHost()) clientWsUnavailableOnHost = false;
+        window.__clientSupabaseRtFailures = 0;
+        window.__clientSupabaseRecoveryCycles = 0;
+        if (clientSupabaseRecoveryTimer) { clearTimeout(clientSupabaseRecoveryTimer); clientSupabaseRecoveryTimer = null; }
         if (clientWsReconnectTimer) { clearTimeout(clientWsReconnectTimer); clientWsReconnectTimer = null; }
         initGlobalClientWebSocket();
         if (window.isUserLoggedIn && window.isUserLoggedIn()) {
@@ -4794,7 +4840,7 @@ function scheduleBackgroundOrderSync(immediate = false) {
 
 async function _runBackgroundOrderSync() {
     const onOrdersPage = typeof getCurrentRoute === 'function' && getCurrentRoute() === '/orders';
-    if (!document.hidden && window.isUserLoggedIn && window.isUserLoggedIn() && !(onOrdersPage && window.__clientPollActive)) {
+    if (!document.hidden && window.isUserLoggedIn && window.isUserLoggedIn() && !(onOrdersPage && (window.__clientPollActive || window.__ordersTrackingTimer))) {
         if (currentTrackedOrderId || !window.__clientSupabaseSubscribed) {
             await checkAndConnectGlobalOrderTracking(Boolean(currentTrackedOrderId));
         }
@@ -4812,6 +4858,8 @@ document.addEventListener('visibilitychange', () => {
         _lastVisibilitySyncAt = now;
 
         if (!window.__clientSupabaseSubscribed) {
+            window.__clientSupabaseRtFailures = 0;
+            if (clientSupabaseRecoveryTimer) { clearTimeout(clientSupabaseRecoveryTimer); clientSupabaseRecoveryTimer = null; }
             initGlobalClientWebSocket();
         }
         if (window.isUserLoggedIn && window.isUserLoggedIn()) {
@@ -4935,6 +4983,14 @@ async function registerCustomerPushSubscription(opts = {}) {
             const userId = window.CURRENT_USER_ID || localStorage.getItem('lpuquick_user_id') || 'guest_student';
             const userName = window.CURRENT_USER_NAME || 'Student';
             const hostelId = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
+            const pushSig = `${sub.endpoint || ''}|${userId}|${hostelId}`;
+            try {
+                const prevSig = localStorage.getItem('lpuquick_push_synced_sig');
+                const prevAt = Number(localStorage.getItem('lpuquick_push_synced_at') || 0);
+                if (!opts.force && prevSig === pushSig && (Date.now() - prevAt < 24 * 60 * 60 * 1000)) {
+                    return true;
+                }
+            } catch (e) { }
 
             const headers = { 'Content-Type': 'application/json' };
             try {
@@ -4953,6 +5009,12 @@ async function registerCustomerPushSubscription(opts = {}) {
                     hostelId
                 })
             });
+            if (subRes.ok) {
+                try {
+                    localStorage.setItem('lpuquick_push_synced_sig', pushSig);
+                    localStorage.setItem('lpuquick_push_synced_at', String(Date.now()));
+                } catch (e) { }
+            }
             return subRes.ok;
         }
         return false;
@@ -5082,7 +5144,8 @@ if (typeof window !== 'undefined') {
         }
         if (document.visibilityState !== 'visible') return;
         const awayMs = lastHiddenAt ? (Date.now() - lastHiddenAt) : 0;
-        if (awayMs < 5000 || (Date.now() - lastResumeSyncAt) < 5000) return;
+        if (awayMs < 30000 || (Date.now() - lastResumeSyncAt) < 15000) return;
+        if (window.__clientSupabaseSubscribed) return;
         lastResumeSyncAt = Date.now();
 
         const activeHostel = window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';

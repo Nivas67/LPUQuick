@@ -125,6 +125,10 @@ function hashUserId(uid) {
 
             let globalSupabaseChannel = null;
             let statelessSupabaseChannel = null;
+            let supabaseChannelConsecutiveFailures = 0;
+            let lastSupabaseFailureAt = 0;
+            let supabaseRecoveryTimer = null;
+            const SUPABASE_RT_RETRY_COOLDOWN_MS = 60000;
 
             function isStatelessServerless() {
                 return Boolean(process.env.VERCEL);
@@ -132,24 +136,51 @@ function hashUserId(uid) {
 
             function getSupabaseRealtimeChannel() {
                 if (isStatelessServerless()) return null; // Serverless: avoid persistent WS connections at global/request scope
+                if (supabaseChannelConsecutiveFailures >= 2) {
+                    if (Date.now() - lastSupabaseFailureAt < SUPABASE_RT_RETRY_COOLDOWN_MS) {
+                        return null; // Stop retry loops during cooldown
+                    }
+                    // Cooldown elapsed — allow a clean recovery reconnect attempt
+                    supabaseChannelConsecutiveFailures = 0;
+                }
                 if (globalSupabaseChannel) return globalSupabaseChannel;
                 try {
                     const supabase = getSupabaseClient();
                     if (supabase) {
-                        globalSupabaseChannel = supabase.channel('lpuquick_global_realtime');
-                        globalSupabaseChannel.subscribe((status) => {
-                            console.log(`[Realtime Hub] Supabase Cloud Global Channel status: ${status}`);
+                        const ch = supabase.channel('lpuquick_global_realtime');
+                        globalSupabaseChannel = ch;
+                        ch.subscribe((status) => {
+                            if (status === 'SUBSCRIBED') {
+                                supabaseChannelConsecutiveFailures = 0;
+                                lastSupabaseFailureAt = 0;
+                                if (supabaseRecoveryTimer) {
+                                    clearTimeout(supabaseRecoveryTimer);
+                                    supabaseRecoveryTimer = null;
+                                }
+                                console.log(`[Realtime Hub] Supabase Cloud Global Channel status: ${status}`);
+                            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                                supabaseChannelConsecutiveFailures++;
+                                lastSupabaseFailureAt = Date.now();
+                                console.log(`[Realtime Hub] Supabase Cloud Global Channel status: ${status}`);
+                                if (supabaseChannelConsecutiveFailures >= 2 && globalSupabaseChannel === ch) {
+                                    globalSupabaseChannel = null;
+                                    try { ch.unsubscribe(); } catch (e) { }
+                                    try { if (typeof supabase.removeChannel === 'function') supabase.removeChannel(ch); } catch (e) { }
+                                    if (!isStatelessServerless() && !supabaseRecoveryTimer) {
+                                        supabaseRecoveryTimer = setTimeout(() => {
+                                            supabaseRecoveryTimer = null;
+                                            if (!globalSupabaseChannel) getSupabaseRealtimeChannel();
+                                        }, SUPABASE_RT_RETRY_COOLDOWN_MS);
+                                        if (typeof supabaseRecoveryTimer.unref === 'function') supabaseRecoveryTimer.unref();
+                                    }
+                                }
+                            }
                         });
                     }
                 } catch (e) {
                     console.warn('[Realtime Hub] Supabase Cloud Global Channel setup note:', e.message);
                 }
                 return globalSupabaseChannel;
-            }
-
-            // Proactively initialize Supabase Cloud persistent channel ONLY on persistent servers (never on Vercel Serverless)
-            if (!isStatelessServerless()) {
-                getSupabaseRealtimeChannel();
             }
 
             function getStatelessSupabaseChannel() {
@@ -183,7 +214,7 @@ function hashUserId(uid) {
 
             function broadcastToSupabase(event, payload) {
                 try {
-                    const persistentCh = !isStatelessServerless() ? getSupabaseRealtimeChannel() : null;
+                    const persistentCh = !isStatelessServerless() ? globalSupabaseChannel : null;
                     if (persistentCh && persistentCh.state === 'joined') {
                         return trackSupabaseBroadcast(persistentCh.send({
                             type: 'broadcast',
@@ -194,15 +225,18 @@ function hashUserId(uid) {
                         }));
                     }
 
-                    // Stateless REST broadcast via httpSend() — track promise so serverless functions can flush before response closes
+                    // Stateless REST broadcast via httpSend() — never open persistent WebSocket on Vercel Serverless
                     const ch = getStatelessSupabaseChannel();
                     if (ch) {
                         if (typeof ch.httpSend === 'function') {
-                            return trackSupabaseBroadcast(Promise.resolve(ch.httpSend(event, payload)).catch(() => {
+                            return trackSupabaseBroadcast(Promise.resolve(ch.httpSend(event, payload)).catch((err) => {
+                                if (isStatelessServerless()) return;
                                 return ch.send({ type: 'broadcast', event, payload }).catch(() => { });
                             }));
                         }
-                        return trackSupabaseBroadcast(Promise.resolve(ch.send({ type: 'broadcast', event, payload })).catch(() => { }));
+                        if (!isStatelessServerless()) {
+                            return trackSupabaseBroadcast(Promise.resolve(ch.send({ type: 'broadcast', event, payload })).catch(() => { }));
+                        }
                     }
                 } catch (e) {
                     console.warn(`[Supabase Realtime Hub Error] ${event}:`, e.message);
@@ -211,6 +245,9 @@ function hashUserId(uid) {
             }
 
             function setupRealtime(server) {
+                if (!isStatelessServerless()) {
+                    getSupabaseRealtimeChannel();
+                }
                 const wss = new WebSocket.Server({ noServer: true });
 
                 server.on('upgrade', async (request, socket, head) => {

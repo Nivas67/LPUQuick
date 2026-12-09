@@ -79,83 +79,55 @@ class PartnerService {
     async init(force = false, ttlMs = 15000) {
         const now = Date.now();
         if (!force && this._initialized && (now - (this._lastInitAt || 0) < ttlMs)) return;
-        this._loadFromDisk();
+        if (this._initInFlight && !force) return this._initInFlight;
 
-        const supabase = getSupabaseClient();
-        if (supabase) {
-            try {
-                // 1. Load Partners
-                const { data: pData, error: pErr } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'partner_registry')
-                    .maybeSingle();
+        const runInit = async () => {
+            this._loadFromDisk();
 
-                if (!pErr && pData && pData.message) {
-                    try {
-                        const parsed = JSON.parse(pData.message);
-                        if (Array.isArray(parsed)) this._partners = parsed;
-                    } catch (e) {}
-                } else if (!pErr && (!pData || !pData.message) && this._partners.length > 0) {
-                    await this._syncToSupabase('partner_registry', this._partners);
+            const supabase = getSupabaseClient();
+            if (supabase) {
+                try {
+                    const partnerKeys = ['partner_registry', 'partner_investments', 'partner_payments', 'hostel_expenses'];
+                    const { data: rows, error: qErr } = await supabase
+                        .from('app_availability')
+                        .select('id, message')
+                        .in('id', partnerKeys);
+
+                    if (!qErr && Array.isArray(rows)) {
+                        const rowMap = new Map(rows.map(r => [r.id, r.message]));
+                        const applyOrSeed = async (key, currentArr, setter) => {
+                            const rawMsg = rowMap.get(key);
+                            if (rawMsg) {
+                                try {
+                                    const parsed = JSON.parse(rawMsg);
+                                    if (Array.isArray(parsed)) setter(parsed);
+                                } catch (e) {}
+                            } else if (currentArr.length > 0) {
+                                await this._syncToSupabase(key, currentArr);
+                            }
+                        };
+
+                        await applyOrSeed('partner_registry', this._partners, (v) => { this._partners = v; });
+                        await applyOrSeed('partner_investments', this._investments, (v) => { this._investments = v; });
+                        await applyOrSeed('partner_payments', this._payments, (v) => { this._payments = v; });
+                        await applyOrSeed('hostel_expenses', this._expenses, (v) => { this._expenses = v; });
+                    }
+
+                    this._saveToDisk();
+                } catch (err) {
+                    console.warn('[PartnerService Supabase Init Note]:', err.message);
                 }
-
-                // 2. Load Investments
-                const { data: iData, error: iErr } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'partner_investments')
-                    .maybeSingle();
-
-                if (!iErr && iData && iData.message) {
-                    try {
-                        const parsed = JSON.parse(iData.message);
-                        if (Array.isArray(parsed)) this._investments = parsed;
-                    } catch (e) {}
-                } else if (!iErr && (!iData || !iData.message) && this._investments.length > 0) {
-                    await this._syncToSupabase('partner_investments', this._investments);
-                }
-
-                // 3. Load Payments
-                const { data: payData, error: payErr } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'partner_payments')
-                    .maybeSingle();
-
-                if (!payErr && payData && payData.message) {
-                    try {
-                        const parsed = JSON.parse(payData.message);
-                        if (Array.isArray(parsed)) this._payments = parsed;
-                    } catch (e) {}
-                } else if (!payErr && (!payData || !payData.message) && this._payments.length > 0) {
-                    await this._syncToSupabase('partner_payments', this._payments);
-                }
-
-                // 4. Load Expenses
-                const { data: expData, error: expErr } = await supabase
-                    .from('app_availability')
-                    .select('message')
-                    .eq('id', 'hostel_expenses')
-                    .maybeSingle();
-
-                if (!expErr && expData && expData.message) {
-                    try {
-                        const parsed = JSON.parse(expData.message);
-                        if (Array.isArray(parsed)) this._expenses = parsed;
-                    } catch (e) {}
-                } else if (!expErr && (!expData || !expData.message) && this._expenses.length > 0) {
-                    await this._syncToSupabase('hostel_expenses', this._expenses);
-                }
-
-                this._saveToDisk();
-            } catch (err) {
-                console.warn('[PartnerService Supabase Init Note]:', err.message);
             }
-        }
 
-        this._initialized = true;
-        this._lastInitAt = Date.now();
+            this._initialized = true;
+            this._lastInitAt = Date.now();
+        };
+
+        const p = runInit().finally(() => {
+            if (this._initInFlight === p) this._initInFlight = null;
+        });
+        this._initInFlight = p;
+        return p;
     }
 
     async _syncToSupabase(key, payload) {
