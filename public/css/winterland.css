@@ -1,0 +1,972 @@
+/* ============================================================
+   LPUQuick Winterland — Isolated Seasonal Skin (Light & Dark)
+   Matches the Winterland UI Reference closely while keeping 100% live data.
+   Scoped strictly under `html.theme-winterland` on customer pages.
+   ============================================================ */
+
+/* Hide Winterland-only elements when seasonal flag is disabled */
+html:not(.theme-winterland) .winterland-snow-field,
+html:not(.theme-winterland) .winterland-only,
+html:not(.theme-winterland) .wl-santa-hat,
+html:not(.theme-winterland) #winterland-top-catbar,
+html:not(.theme-winterland) #winterland-grand-hero-section,
+html:not(.theme-winterland) #winterland-mobile-cats,
+html:not(.theme-winterland) #winterland-specials-section,
+html:not(.theme-winterland) #winterland-explore-section,
+html:not(.theme-winterland) .winterland-promo-pines {
+    display: none !important;
+}
+
+/* Hide previous Diwali overlays when Winterland is active */
+html.theme-winterland .diwali-top-fairy-string,
+html.theme-winterland .diwali-firework-burst,
+html.theme-winterland .diwali-sparkle-field,
+html.theme-winterland .diwali-embers-field,
+html.theme-winterland .diwali-rangoli-mandala,
+html.theme-winterland #diwali-top-ribbon,
+html.theme-winterland #diwali-grand-hero-section {
+    display: none !important;
+}
+
+/* ============================================================
+   1. DESIGN TOKENS — ARCTIC SKY & FROST PALETTE
+   ============================================================ */
+html.theme-winterland {
+    --wl-ice-accent: #0284c7;
+    --wl-ice-bright: #38bdf8;
+    --wl-sapphire: #2563eb;
+    --wl-frost-white: rgba(255, 255, 255, 0.96);
+    --wl-snow-border: rgba(147, 197, 253, 0.78);
+
+    --bg-primary: #eaf3ff;
+    --bg-surface: rgba(255, 255, 255, 0.88);
+    --bg-surface-elevated: rgba(255, 255, 255, 0.97);
+    --bg-surface-secondary: rgba(224, 242, 254, 0.84);
+    --border-color: rgba(147, 197, 253, 0.78);
+    --border-subtle: rgba(186, 230, 253, 0.72);
+    --text-primary: #0b2247;
+    --text-secondary: #33527d;
+    --text-muted: #5d7ba3;
+
+    --brand-emerald: #0284c7;
+    --brand-emerald-dark: #1d4ed8;
+    --brand-emerald-light: rgba(14, 165, 233, 0.14);
+    --brand-emerald-border: rgba(56, 189, 248, 0.45);
+    --brand-emerald-gradient: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
+
+    --glass-bg: rgba(244, 250, 255, 0.88);
+    --glass-bg-hover: rgba(255, 255, 255, 0.98);
+    --glass-border: 1px solid rgba(147, 197, 253, 0.74);
+    --glass-border-subtle: 1px solid rgba(186, 230, 253, 0.6);
+    --glass-shadow: 0 12px 32px -6px rgba(14, 116, 184, 0.16), 0 2px 8px -2px rgba(15, 23, 42, 0.04), inset 0 1.5px 1px rgba(255, 255, 255, 0.98);
+    --glass-shadow-hover: 0 18px 42px -6px rgba(14, 116, 184, 0.26), 0 6px 14px -2px rgba(15, 23, 42, 0.06), inset 0 1.5px 2px rgba(255, 255, 255, 1);
+
+    --clay-bg: #eef6ff;
+    --clay-shadow: 6px 6px 16px rgba(148, 179, 214, 0.34), -6px -6px 16px rgba(255, 255, 255, 0.96), inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.92);
+    --clay-shadow-sm: 4px 4px 10px rgba(148, 179, 214, 0.28), -3px -3px 8px rgba(255, 255, 255, 0.96), inset 1px 1px 2px rgba(255, 255, 255, 0.92);
+    --clay-shadow-pressed: inset 3px 3px 6px rgba(148, 179, 214, 0.45), inset -3px -3px 6px rgba(255, 255, 255, 0.85);
+    --clay-emerald-shadow: 4px 8px 18px rgba(2, 132, 199, 0.35), -2px -2px 8px rgba(255, 255, 255, 0.85), inset 1.5px 1.5px 3px rgba(255, 255, 255, 0.45);
+    --clay-emerald-pressed: inset 3px 3px 6px rgba(29, 78, 216, 0.55), inset -2px -2px 4px rgba(255, 255, 255, 0.35);
+
+    --header-bg: rgba(9, 31, 70, 0.90);
+    --nav-bg: rgba(244, 250, 255, 0.95);
+}
+
+html.theme-winterland.dark {
+    --bg-primary: #06183a;
+    --bg-surface: rgba(13, 39, 86, 0.82);
+    --bg-surface-elevated: rgba(18, 52, 108, 0.92);
+    --bg-surface-secondary: rgba(18, 52, 108, 0.68);
+    --border-color: rgba(147, 197, 253, 0.40);
+    --border-subtle: rgba(186, 230, 253, 0.24);
+    --text-primary: #ffffff;
+    --text-secondary: #bae6fd;
+    --text-muted: #7dd3fc;
+
+    --brand-emerald: #38bdf8;
+    --brand-emerald-dark: #0284c7;
+    --brand-emerald-light: rgba(56, 189, 248, 0.22);
+    --brand-emerald-border: rgba(125, 211, 252, 0.52);
+    --brand-emerald-gradient: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
+
+    --glass-bg: rgba(14, 43, 94, 0.78);
+    --glass-bg-hover: rgba(20, 58, 120, 0.88);
+    --glass-border: 1px solid rgba(186, 230, 253, 0.44);
+    --glass-border-subtle: 1px solid rgba(186, 230, 253, 0.22);
+    --glass-shadow: 0 14px 36px -4px rgba(2, 12, 32, 0.68), 0 0 26px rgba(56, 189, 248, 0.20), inset 0 1.5px 1.5px rgba(255, 255, 255, 0.42);
+    --glass-shadow-hover: 0 18px 44px -4px rgba(2, 12, 32, 0.78), 0 0 34px rgba(56, 189, 248, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.54);
+
+    --clay-bg: rgba(17, 50, 104, 0.88);
+    --clay-shadow: 6px 6px 18px rgba(2, 8, 23, 0.65), -3px -3px 10px rgba(125, 211, 252, 0.12), inset 1px 1px 2px rgba(224, 242, 254, 0.28);
+    --clay-shadow-sm: 4px 4px 12px rgba(2, 8, 23, 0.55), inset 1px 1px 2px rgba(224, 242, 254, 0.24);
+    --clay-shadow-pressed: inset 4px 4px 8px rgba(2, 8, 23, 0.72), inset -2px -2px 5px rgba(125, 211, 252, 0.14);
+
+    --header-bg: rgba(8, 28, 64, 0.92);
+    --nav-bg: rgba(10, 32, 72, 0.95);
+}
+
+/* ============================================================
+   2. CANVAS BACKGROUNDS & ARCTIC AURORA ORBS
+   ============================================================ */
+/* Prevent horizontal overflow without breaking position:sticky on mobile & desktop */
+html.theme-winterland,
+html.theme-winterland body {
+    overflow-x: clip;
+}
+
+html.theme-winterland body:not(.dark) {
+    background-color: #dcebff !important;
+    background-image:
+        radial-gradient(at 10% 4%, rgba(56, 189, 248, 0.30) 0px, transparent 52%),
+        radial-gradient(at 90% 10%, rgba(37, 99, 235, 0.22) 0px, transparent 50%),
+        radial-gradient(at 50% 45%, rgba(186, 230, 253, 0.40) 0px, transparent 60%),
+        radial-gradient(at 15% 88%, rgba(96, 165, 250, 0.22) 0px, transparent 55%) !important;
+}
+
+html.theme-winterland.dark body,
+html.theme-winterland body.dark {
+    background-color: #06183a !important;
+    background-image:
+        radial-gradient(at 12% 6%, rgba(56, 189, 248, 0.36) 0px, transparent 48%),
+        radial-gradient(at 88% 10%, rgba(37, 99, 235, 0.34) 0px, transparent 52%),
+        radial-gradient(at 50% 42%, rgba(56, 189, 248, 0.22) 0px, transparent 58%),
+        radial-gradient(at 80% 88%, rgba(96, 165, 250, 0.24) 0px, transparent 50%) !important;
+}
+
+html.theme-winterland .liquid-orb-1 {
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.38) 0%, rgba(56, 189, 248, 0.03) 70%) !important;
+}
+html.theme-winterland .liquid-orb-2 {
+    background: radial-gradient(circle, rgba(37, 99, 235, 0.32) 0%, rgba(37, 99, 235, 0.03) 70%) !important;
+}
+html.theme-winterland .liquid-orb-3 {
+    background: radial-gradient(circle, rgba(125, 211, 252, 0.28) 0%, rgba(125, 211, 252, 0.02) 70%) !important;
+}
+html.theme-winterland .liquid-orb-4 {
+    background: radial-gradient(circle, rgba(99, 102, 241, 0.22) 0%, rgba(99, 102, 241, 0.02) 70%) !important;
+}
+
+/* ============================================================
+   3. LIGHTWEIGHT GPU SNOWFALL LAYER
+   ============================================================ */
+html.theme-winterland .winterland-snow-field {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 5;
+}
+
+html.theme-winterland .wl-flake {
+    position: fixed;
+    top: -6vh;
+    border-radius: 9999px;
+    pointer-events: none;
+    user-select: none;
+    will-change: transform, opacity;
+    background: radial-gradient(circle at 35% 35%, #ffffff 0%, rgba(224, 242, 254, 0.96) 55%, rgba(186, 230, 253, 0) 100%);
+    box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+    animation: winterlandSnowFall var(--wl-dur, 12s) linear infinite;
+    animation-delay: var(--wl-delay, 0s);
+}
+
+html.theme-winterland .wl-flake-crystal {
+    background: transparent;
+    box-shadow: none;
+    color: rgba(240, 249, 255, 0.92);
+    text-shadow: 0 0 8px rgba(125, 211, 252, 0.9);
+    font-size: var(--wl-size, 12px);
+    line-height: 1;
+}
+
+.wl-f1  { left: 4%;  width: 5.5px; height: 5.5px; opacity: 0.82; --wl-dur: 11s; --wl-delay: -1s;  --wl-drift: 18px; }
+.wl-f2  { left: 9%;  width: 3.5px; height: 3.5px; opacity: 0.68; --wl-dur: 15s; --wl-delay: -6s;  --wl-drift: -12px; }
+.wl-f3  { left: 14%; opacity: 0.84; --wl-size: 12px; --wl-dur: 13s; --wl-delay: -3s; --wl-drift: 22px; }
+.wl-f4  { left: 20%; width: 4.5px; height: 4.5px; opacity: 0.72; --wl-dur: 14s; --wl-delay: -9s;  --wl-drift: -16px; }
+.wl-f5  { left: 26%; width: 6.5px; height: 6.5px; opacity: 0.88; --wl-dur: 10s; --wl-delay: -2s;  --wl-drift: 20px; }
+.wl-f6  { left: 32%; width: 3.5px; height: 3.5px; opacity: 0.60; --wl-dur: 17s; --wl-delay: -11s; --wl-drift: -14px; }
+.wl-f7  { left: 38%; opacity: 0.78; --wl-size: 11px; --wl-dur: 12.5s; --wl-delay: -5s; --wl-drift: 16px; }
+.wl-f8  { left: 45%; width: 5px; height: 5px; opacity: 0.80; --wl-dur: 13.5s; --wl-delay: -7s; --wl-drift: -20px; }
+.wl-f9  { left: 52%; width: 4.5px; height: 4.5px; opacity: 0.68; --wl-dur: 16s; --wl-delay: -4s;  --wl-drift: 14px; }
+.wl-f10 { left: 58%; opacity: 0.84; --wl-size: 13px; --wl-dur: 11.5s; --wl-delay: -8s; --wl-drift: -18px; }
+.wl-f11 { left: 64%; width: 4px; height: 4px; opacity: 0.66; --wl-dur: 15.5s; --wl-delay: -2.5s; --wl-drift: 24px; }
+.wl-f12 { left: 70%; width: 6px; height: 6px; opacity: 0.88; --wl-dur: 10.5s; --wl-delay: -6.5s; --wl-drift: -15px; }
+.wl-f13 { left: 76%; width: 4.5px; height: 4.5px; opacity: 0.72; --wl-dur: 14.5s; --wl-delay: -12s; --wl-drift: 18px; }
+.wl-f14 { left: 82%; opacity: 0.82; --wl-size: 12px; --wl-dur: 12s; --wl-delay: -3.5s; --wl-drift: -22px; }
+.wl-f15 { left: 88%; width: 5.5px; height: 5.5px; opacity: 0.84; --wl-dur: 13s; --wl-delay: -10s; --wl-drift: 15px; }
+.wl-f16 { left: 94%; width: 4px; height: 4px; opacity: 0.66; --wl-dur: 16.5s; --wl-delay: -4.5s; --wl-drift: -16px; }
+.wl-f17 { left: 49%; width: 5.5px; height: 5.5px; opacity: 0.76; --wl-dur: 14s; --wl-delay: -13s; --wl-drift: 19px; }
+.wl-f18 { left: 97%; opacity: 0.74; --wl-size: 11px; --wl-dur: 15s; --wl-delay: -7.5s; --wl-drift: -14px; }
+
+@keyframes winterlandSnowFall {
+    0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+    50% { transform: translate3d(var(--wl-drift, 16px), 56vh, 0) rotate(90deg); }
+    100% { transform: translate3d(calc(var(--wl-drift, 16px) * -0.5), 112vh, 0) rotate(180deg); }
+}
+
+/* ============================================================
+   4. WINTERLAND TOP HEADER, SANTA HAT LOGO & HORIZONTAL CAT BAR
+   ============================================================ */
+html.theme-winterland .winterland-top-header {
+    position: sticky !important;
+    background: linear-gradient(180deg, rgba(6, 22, 54, 0.96) 0%, rgba(12, 41, 90, 0.92) 100%) !important;
+    border: 1.5px solid rgba(186, 230, 253, 0.56) !important;
+    box-shadow:
+        0 12px 34px -4px rgba(2, 10, 28, 0.65),
+        inset 0 2px 2px rgba(255, 255, 255, 0.52),
+        0 0 26px rgba(56, 189, 248, 0.28) !important;
+    backdrop-filter: blur(22px) saturate(190%) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(190%) !important;
+    color: #ffffff !important;
+}
+
+html.theme-winterland .winterland-top-header::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 20px;
+    right: 20px;
+    height: 3.5px;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, #ffffff 22%, #e0f2fe 50%, #ffffff 78%, rgba(255, 255, 255, 0) 100%);
+    pointer-events: none;
+    opacity: 0.95;
+}
+
+html.theme-winterland .winterland-top-header .clay-pill {
+    background: rgba(15, 48, 98, 0.85) !important;
+    border: 1px solid rgba(186, 230, 253, 0.45) !important;
+    color: #f8fbff !important;
+    box-shadow: 0 3px 10px rgba(2, 10, 28, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.25) !important;
+}
+
+html.theme-winterland .winterland-logo-wrap {
+    position: relative;
+}
+
+html.theme-winterland .wl-santa-hat {
+    position: absolute;
+    top: -11px;
+    left: -7px;
+    z-index: 15;
+    transform: rotate(-16deg);
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.48));
+}
+
+html.theme-winterland .winterland-brand-title {
+    color: #ffffff !important;
+    text-shadow: 0 0 14px rgba(56, 189, 248, 0.65);
+}
+
+html.theme-winterland .winterland-script-brand,
+html.theme-winterland .winterland-script-title {
+    font-family: 'Dancing Script', 'Playfair Display', Georgia, cursive !important;
+    font-weight: 700;
+    background: linear-gradient(180deg, #ffffff 12%, #e0f2fe 60%, #93c5fd 100%) !important;
+    -webkit-background-clip: text !important;
+    -webkit-text-fill-color: transparent !important;
+    filter: drop-shadow(0 2px 10px rgba(14, 165, 233, 0.85)) drop-shadow(0 1px 4px rgba(4, 16, 40, 0.9));
+}
+
+/* Desktop Horizontal Category Bar right below header (Reference exact match) */
+html.theme-winterland .winterland-catbar {
+    background: linear-gradient(90deg, rgba(10, 35, 78, 0.90) 0%, rgba(17, 54, 110, 0.88) 50%, rgba(10, 35, 78, 0.90) 100%);
+    border: 1.5px solid rgba(186, 230, 253, 0.46);
+    box-shadow: 0 8px 24px -6px rgba(2, 14, 38, 0.55), inset 0 1px 1px rgba(255, 255, 255, 0.42);
+    backdrop-filter: blur(18px) saturate(180%);
+    -webkit-backdrop-filter: blur(18px) saturate(180%);
+}
+
+html.theme-winterland .wl-cat-tab {
+    color: #dbeafe;
+    border: 1px solid transparent;
+    transition: all 0.2s ease;
+}
+html.theme-winterland .wl-cat-tab:hover {
+    background: rgba(186, 230, 253, 0.14);
+    color: #ffffff;
+}
+html.theme-winterland .wl-cat-tab.active {
+    background: linear-gradient(180deg, rgba(224, 242, 254, 0.28) 0%, rgba(147, 197, 253, 0.16) 100%);
+    border: 1px solid rgba(224, 242, 254, 0.65);
+    color: #ffffff;
+    box-shadow: 0 4px 16px rgba(56, 189, 248, 0.30), inset 0 1px 1px rgba(255, 255, 255, 0.55);
+}
+
+/* ============================================================
+   5. GRAND WINTERLAND HERO & SNOWY FOREGROUND
+   ============================================================ */
+html.theme-winterland .winterland-grand-banner {
+    background: #061b3f !important;
+    border: 2px solid rgba(224, 242, 254, 0.78) !important;
+    box-shadow:
+        0 20px 48px -8px rgba(2, 18, 46, 0.58),
+        0 0 38px rgba(56, 189, 248, 0.36),
+        inset 0 2px 3px rgba(255, 255, 255, 0.78) !important;
+    min-height: 205px;
+}
+
+html.theme-winterland .winterland-scene-svg,
+html.theme-winterland .winterland-scene-img {
+    z-index: 0;
+}
+
+html.theme-winterland .winterland-hero-scrim {
+    background: linear-gradient(180deg, rgba(4, 15, 38, 0.42) 0%, rgba(7, 25, 62, 0.18) 48%, rgba(220, 238, 255, 0) 85%, rgba(226, 242, 255, 0.14) 100%);
+    z-index: 1;
+}
+
+html.theme-winterland .winterland-grand-banner::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 24px;
+    right: 24px;
+    height: 3px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, #ffffff 50%, rgba(255, 255, 255, 0) 100%);
+    pointer-events: none;
+    z-index: 4;
+}
+
+html.theme-winterland .winterland-hero-snow {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    z-index: 3;
+}
+html.theme-winterland .wl-hflake {
+    position: absolute;
+    top: -12px;
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.94);
+    box-shadow: 0 0 8px rgba(186, 230, 253, 0.92);
+    color: rgba(240, 249, 255, 0.92);
+    font-size: 12px;
+    line-height: 1;
+    will-change: transform;
+    animation: winterlandHeroSnow var(--wl-hdur, 7s) linear infinite;
+    animation-delay: var(--wl-hdelay, 0s);
+}
+html.theme-winterland .wl-hf2,
+html.theme-winterland .wl-hf4,
+html.theme-winterland .wl-hf7 {
+    width: auto;
+    height: auto;
+    background: transparent;
+    box-shadow: none;
+}
+.wl-hf1 { left: 10%; --wl-hdur: 6.5s; --wl-hdelay: -1s; }
+.wl-hf2 { left: 22%; --wl-hdur: 8s;   --wl-hdelay: -3s; }
+.wl-hf3 { left: 36%; --wl-hdur: 7.2s; --wl-hdelay: -5s; }
+.wl-hf4 { left: 48%; --wl-hdur: 8.5s; --wl-hdelay: -2s; }
+.wl-hf5 { left: 62%; --wl-hdur: 6.8s; --wl-hdelay: -4s; }
+.wl-hf6 { left: 74%; --wl-hdur: 7.6s; --wl-hdelay: -1.5s; }
+.wl-hf7 { left: 84%; --wl-hdur: 8.2s; --wl-hdelay: -6s; }
+.wl-hf8 { left: 92%; --wl-hdur: 6.4s; --wl-hdelay: -3.5s; }
+
+@keyframes winterlandHeroSnow {
+    0% { transform: translate3d(0, 0, 0); opacity: 0; }
+    15% { opacity: 0.95; }
+    85% { opacity: 0.88; }
+    100% { transform: translate3d(16px, 280px, 0); opacity: 0; }
+}
+
+/* ============================================================
+   6. MOBILE 4-TILE QUICK CATEGORIES + WINTER SPECIALS TRAY
+   ============================================================ */
+html.theme-winterland .wl-mobile-cat-tile {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(224, 242, 254, 0.90) 100%);
+    border: 1.5px solid rgba(186, 230, 253, 0.88);
+    box-shadow: 0 8px 20px -4px rgba(14, 116, 184, 0.25), inset 0 1.5px 2px #ffffff;
+    color: #0b2247;
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+html.theme-winterland .wl-mobile-cat-tile:active {
+    transform: scale(0.95);
+}
+
+/* Luminous Frosted Glass Tray for `Winter Specials ❄️` */
+html.theme-winterland .winterland-specials-tray {
+    background: linear-gradient(180deg, rgba(235, 246, 255, 0.94) 0%, rgba(203, 230, 254, 0.88) 100%) !important;
+    border: 2px solid rgba(255, 255, 255, 0.94) !important;
+    box-shadow:
+        0 18px 42px -6px rgba(2, 18, 46, 0.48),
+        0 0 32px rgba(125, 211, 252, 0.36),
+        inset 0 2px 3px #ffffff !important;
+    position: relative;
+}
+
+/* Reference Food Photo Frame (Dark Galaxy for Cooked Dishes, Pure Ice Frost for Packaged Snacks) */
+html.theme-winterland .wl-special-photo-box {
+    background: radial-gradient(circle at 50% 45%, #ffffff 42%, #dbeafe 100%);
+    border-bottom: 1px solid rgba(186, 230, 253, 0.78);
+}
+html.theme-winterland .wl-special-card[data-category="lpq-food"] .wl-special-photo-box {
+    background: radial-gradient(circle at 50% 55%, #193e78 0%, #071936 100%);
+}
+html.theme-winterland .wl-special-card:not([data-category="lpq-food"]) .wl-special-photo-box img {
+    mix-blend-mode: multiply;
+}
+html.theme-winterland .wl-steam-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 5;
+}
+
+/* Circular Cobalt-Blue Plus Button for Reference Product Cards */
+html.theme-winterland .wl-special-card .product-action-slot {
+    min-width: 32px !important;
+    height: 30px !important;
+}
+html.theme-winterland .wl-special-card .add-to-cart-btn {
+    width: 30px !important;
+    min-width: 30px !important;
+    height: 30px !important;
+    padding: 0 !important;
+    border-radius: 9999px !important;
+    font-size: 0 !important;
+    line-height: 0 !important;
+    letter-spacing: 0 !important;
+}
+html.theme-winterland .wl-special-card .add-to-cart-btn::before {
+    content: '+';
+    font-size: 19px;
+    font-weight: 800;
+    line-height: 1;
+    color: #ffffff;
+}
+html.theme-winterland .wl-special-card .card-qty-stepper {
+    min-width: 68px !important;
+    height: 28px !important;
+    padding: 2px 5px !important;
+}
+
+/* ============================================================
+   7. BOTTOM PROMO BANNER (`Explore Winter Favourites ❄️`)
+   ============================================================ */
+html.theme-winterland .winterland-explore-banner {
+    background: #071d44;
+    border: 1.5px solid rgba(224, 242, 254, 0.75);
+    box-shadow:
+        0 14px 36px -6px rgba(2, 16, 44, 0.55),
+        0 0 28px rgba(56, 189, 248, 0.28),
+        inset 0 1.5px 2px rgba(255, 255, 255, 0.65);
+    min-height: 112px;
+}
+html.theme-winterland .winterland-explore-svg,
+html.theme-winterland .winterland-explore-img {
+    z-index: 0;
+}
+html.theme-winterland .winterland-explore-scrim {
+    background: linear-gradient(90deg, rgba(5, 21, 52, 0.88) 0%, rgba(10, 38, 86, 0.56) 46%, rgba(10, 38, 86, 0.12) 78%, rgba(10, 38, 86, 0) 100%);
+    z-index: 1;
+}
+html.theme-winterland .winterland-explore-title {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-style: italic;
+    text-shadow: 0 2px 10px rgba(4, 16, 40, 0.85);
+}
+
+/* ============================================================
+   8. SNOW-WHITE PRODUCT CARDS & FROSTED CATALOG OVERRIDES
+   ============================================================ */
+html.theme-winterland #mobile-search,
+html.theme-winterland #desktop-search {
+    background: rgba(244, 250, 255, 0.96) !important;
+    border: 1.5px solid rgba(186, 230, 253, 0.96) !important;
+    box-shadow: 0 4px 16px rgba(14, 165, 233, 0.20), inset 0 1px 2px #ffffff !important;
+    color: #0b2247 !important;
+}
+html.theme-winterland #mobile-search::placeholder,
+html.theme-winterland #desktop-search::placeholder {
+    color: #4b6a94 !important;
+}
+html.theme-winterland #btn-desktop-search,
+html.theme-winterland #btn-mobile-search {
+    color: #0284c7 !important;
+}
+html.theme-winterland .winterland-mobile-loc-chip {
+    background: rgba(244, 250, 255, 0.96) !important;
+    border: 1.5px solid rgba(186, 230, 253, 0.96) !important;
+    color: #0b2247 !important;
+    box-shadow: 0 4px 16px rgba(14, 165, 233, 0.18), inset 0 1px 2px #ffffff !important;
+}
+html.theme-winterland #mobile-search:focus,
+html.theme-winterland #desktop-search:focus {
+    background: #ffffff !important;
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.32), 0 0 22px rgba(56, 189, 248, 0.36) !important;
+}
+
+html.theme-winterland.dark input:not([type="checkbox"]):not([type="radio"]):not(#desktop-search):not(#mobile-search) {
+    background: rgba(12, 36, 76, 0.84) !important;
+    border: 1.5px solid rgba(147, 197, 253, 0.46) !important;
+    box-shadow: 0 4px 18px rgba(2, 10, 28, 0.38), inset 0 1px 1px rgba(224, 242, 254, 0.24) !important;
+    color: #f8fbff !important;
+}
+
+html.theme-winterland .glass-panel,
+html.theme-winterland .glass-card,
+html.theme-winterland .bento-tile {
+    border: var(--glass-border) !important;
+    box-shadow: var(--glass-shadow) !important;
+}
+
+/* Snow-White Product Cards across Catalog & Winter Specials (Light & Dark!) */
+html.theme-winterland .product-card-item,
+html.theme-winterland.dark .product-card-item,
+html.theme-winterland body.dark .product-card-item {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.99) 0%, rgba(235, 246, 255, 0.96) 100%) !important;
+    border: 1.5px solid rgba(186, 230, 253, 0.88) !important;
+    box-shadow:
+        0 12px 26px -6px rgba(2, 34, 79, 0.26),
+        0 0 18px rgba(125, 211, 252, 0.22),
+        inset 0 2px 2px #ffffff !important;
+}
+html.theme-winterland .product-card-item:hover,
+html.theme-winterland.dark .product-card-item:hover,
+html.theme-winterland body.dark .product-card-item:hover {
+    border-color: #38bdf8 !important;
+    box-shadow:
+        0 18px 36px -6px rgba(2, 132, 199, 0.38),
+        0 0 24px rgba(186, 230, 253, 0.45),
+        inset 0 2px 2px #ffffff !important;
+    transform: translateY(-3px) !important;
+}
+
+html.theme-winterland.dark .product-card-item h3,
+html.theme-winterland.dark .product-card-item .text-slate-900,
+html.theme-winterland.dark .product-card-item .dark\:text-slate-100,
+html.theme-winterland.dark .product-card-item .dark\:text-white {
+    color: #0b2247 !important;
+}
+html.theme-winterland.dark .product-card-item .text-slate-500,
+html.theme-winterland.dark .product-card-item .dark\:text-slate-400 {
+    color: #475569 !important;
+}
+html.theme-winterland.dark .product-card-item .clay-pill {
+    background: #eff6ff !important;
+    color: #334155 !important;
+    border-color: rgba(147, 197, 253, 0.65) !important;
+    box-shadow: 2px 2px 6px rgba(148, 179, 214, 0.25), -2px -2px 6px #ffffff !important;
+}
+html.theme-winterland.dark .product-card-item .wishlist-btn {
+    background: rgba(255, 255, 255, 0.94) !important;
+    color: #64748b !important;
+}
+html.theme-winterland.dark .product-card-item .border-t {
+    border-color: rgba(186, 230, 253, 0.65) !important;
+}
+
+html.theme-winterland.dark .card-pedestal,
+html.theme-winterland:not(.dark) .card-pedestal {
+    background: radial-gradient(circle at 50% 25%, #ffffff 0%, #e0f2fe 82%, #bae6fd 100%) !important;
+    border-color: rgba(186, 230, 253, 0.85) !important;
+    box-shadow: inset 0 -4px 12px rgba(147, 197, 253, 0.28), inset 0 1.5px 2px #ffffff !important;
+}
+html.theme-winterland.dark .glass-panel.card-pedestal {
+    background: rgba(14, 43, 94, 0.84) !important;
+    border-color: rgba(147, 197, 253, 0.42) !important;
+    box-shadow: var(--glass-shadow) !important;
+}
+
+html.theme-winterland .winterland-badge-glow {
+    background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%) !important;
+    color: #ffffff !important;
+    font-weight: 900 !important;
+}
+
+html.theme-winterland #category-promo-banner {
+    background: linear-gradient(135deg, #071e46 0%, #0f4386 55%, #1d64b8 100%) !important;
+    border: 1.5px solid rgba(224, 242, 254, 0.72) !important;
+    box-shadow: 0 12px 32px rgba(2, 18, 46, 0.48), 0 0 28px rgba(56, 189, 248, 0.30), inset 0 1.5px 1.5px rgba(255, 255, 255, 0.65) !important;
+}
+html.theme-winterland .winterland-promo-pines {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.9;
+}
+
+/* Ice-Blue Action Buttons & Steppers */
+html.theme-winterland .add-to-cart-btn,
+html.theme-winterland.dark .add-to-cart-btn {
+    background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%) !important;
+    border: 1px solid rgba(224, 242, 254, 0.78) !important;
+    color: #ffffff !important;
+    box-shadow: 0 4px 14px rgba(14, 165, 233, 0.42), 0 0 10px rgba(56, 189, 248, 0.28), inset 0 1px 1px rgba(255, 255, 255, 0.55) !important;
+}
+html.theme-winterland .add-to-cart-btn:hover,
+html.theme-winterland.dark .add-to-cart-btn:hover {
+    background: linear-gradient(135deg, #38bdf8 0%, #1d4ed8 100%) !important;
+    border-color: #ffffff !important;
+    color: #ffffff !important;
+    box-shadow: 0 6px 20px rgba(14, 165, 233, 0.55), 0 0 16px rgba(186, 230, 253, 0.55) !important;
+}
+html.theme-winterland .card-qty-stepper,
+html.theme-winterland .clay-btn-primary {
+    background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%) !important;
+    border: 1px solid rgba(224, 242, 254, 0.65) !important;
+    color: #ffffff !important;
+    box-shadow: 0 4px 14px rgba(14, 165, 233, 0.42), 0 0 14px rgba(56, 189, 248, 0.3) !important;
+}
+
+/* Category Rail Frost Highlights */
+html.theme-winterland .category-rail-item.active {
+    background: rgba(56, 189, 248, 0.22) !important;
+    border-color: rgba(125, 211, 252, 0.58) !important;
+    box-shadow: 0 4px 16px rgba(14, 165, 233, 0.24) !important;
+}
+html.theme-winterland .category-rail-item.active .category-rail-indicator,
+html.theme-winterland.dark .category-rail-item.active .category-rail-indicator {
+    background: linear-gradient(180deg, #7dd3fc, #2563eb) !important;
+    box-shadow: 0 0 14px rgba(56, 189, 248, 0.95) !important;
+}
+html.theme-winterland .category-rail-item.active .category-rail-icon-box,
+html.theme-winterland.dark .category-rail-item.active .category-rail-icon-box {
+    background: rgba(56, 189, 248, 0.26) !important;
+    border: 1.5px solid rgba(186, 230, 253, 0.88) !important;
+    box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.55), 0 4px 16px rgba(56, 189, 248, 0.42) !important;
+}
+
+/* Bottom Dock, Modals & Floating Cart */
+html.theme-winterland nav.liquid-dock-pill,
+html.theme-winterland div.liquid-dock-pill {
+    position: relative;
+    background: linear-gradient(180deg, rgba(16, 48, 102, 0.95) 0%, rgba(7, 23, 54, 0.98) 100%) !important;
+    border: 1.5px solid rgba(186, 230, 253, 0.72) !important;
+    box-shadow: 0 -4px 32px rgba(2, 10, 28, 0.85), 0 0 28px rgba(56, 189, 248, 0.38), inset 0 2.5px 2px rgba(255, 255, 255, 0.72) !important;
+    color: #e0f2fe !important;
+}
+html.theme-winterland nav.liquid-dock-pill a {
+    color: #bae6fd !important;
+}
+html.theme-winterland nav.liquid-dock-pill a.clay-pill {
+    background: rgba(56, 189, 248, 0.26) !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(224, 242, 254, 0.65) !important;
+    box-shadow: 0 0 14px rgba(56, 189, 248, 0.38) !important;
+}
+html.theme-winterland #bottom-nav-cart-count {
+    background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%) !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 8px rgba(239, 68, 68, 0.55) !important;
+}
+
+html.theme-winterland.dark .modal-overlay > .glass-panel,
+html.theme-winterland.dark .modal-overlay > .modal-content,
+html.theme-winterland.dark #desktop-search-dropdown,
+html.theme-winterland.dark #mobile-search-dropdown {
+    background: rgba(9, 28, 62, 0.96) !important;
+    border: 1px solid rgba(147, 197, 253, 0.44) !important;
+    box-shadow: 0 20px 50px rgba(2, 10, 28, 0.86), 0 0 26px rgba(56, 189, 248, 0.22) !important;
+}
+
+html.theme-winterland #floating-cart-inner,
+html.theme-winterland #floating-cart-bar {
+    background: linear-gradient(135deg, rgba(8, 59, 118, 0.96) 0%, rgba(14, 116, 184, 0.95) 55%, rgba(30, 64, 175, 0.96) 100%) !important;
+    border: 1.5px solid rgba(186, 230, 253, 0.65) !important;
+    box-shadow: 0 14px 34px -4px rgba(2, 48, 102, 0.55), 0 0 22px rgba(56, 189, 248, 0.38), inset 0 1px 1px rgba(255, 255, 255, 0.55) !important;
+}
+
+/* Store Closed Restock Winter Card & Global Lock Bar */
+html.theme-winterland #global-store-lock-bar {
+    height: 30px !important;
+    min-height: 30px !important;
+    padding: 0 10px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    background: linear-gradient(90deg, rgba(5, 19, 46, 0.97) 0%, rgba(12, 46, 102, 0.97) 100%) !important;
+    border-bottom: 1px solid rgba(147, 197, 253, 0.45) !important;
+    box-shadow: 0 4px 18px rgba(2, 10, 28, 0.55) !important;
+}
+html.theme-winterland #global-store-lock-bar > * {
+    flex-wrap: nowrap !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    max-width: 100%;
+    font-size: 10.5px !important;
+    line-height: 1.1 !important;
+    gap: 5px !important;
+}
+html.theme-winterland #global-store-lock-bar * {
+    white-space: nowrap !important;
+    font-size: inherit !important;
+    line-height: 1.1 !important;
+}
+html.theme-winterland body.store-locked-active {
+    padding-top: 30px !important;
+}
+html.theme-winterland body.store-locked-active .winterland-top-header {
+    top: 0.5rem !important;
+}
+html.theme-winterland .winterland-store-closed-card {
+    background: linear-gradient(145deg, rgba(11, 36, 80, 0.94) 0%, rgba(5, 19, 44, 0.97) 100%) !important;
+    border: 1.5px solid rgba(147, 197, 253, 0.72) !important;
+    box-shadow: 0 0 28px rgba(56, 189, 248, 0.28), inset 0 0 22px rgba(56, 189, 248, 0.14), 0 14px 32px rgba(2, 10, 28, 0.72) !important;
+}
+html.theme-winterland #btn-notify-store-open {
+    background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%) !important;
+    border: 1px solid rgba(224, 242, 254, 0.72) !important;
+    box-shadow: 0 6px 18px rgba(14, 165, 233, 0.42) !important;
+}
+html.theme-winterland #btn-notify-store-open .material-symbols-outlined {
+    color: #e0f2fe !important;
+}
+
+/* ============================================================
+   9. MOBILE RESPONSIVENESS, DOCK CONTINUITY & PERFORMANCE
+   ============================================================ */
+@media (max-width: 1023px) {
+    /* Prevent pwa-install.js removing Tailwind .hidden from exposing #btn-header-install-app in mobile/tablet header */
+    html.theme-winterland #btn-header-install-app {
+        display: none !important;
+    }
+}
+
+@media (max-width: 767px) {
+    html.theme-winterland,
+    html.theme-winterland body {
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+    }
+    html.theme-winterland::-webkit-scrollbar,
+    html.theme-winterland body::-webkit-scrollbar {
+        display: none;
+        width: 0;
+        height: 0;
+    }
+
+    html.theme-winterland #global-bottom-nav-dock,
+    html.theme-winterland div.fixed:has(> nav.liquid-dock-pill) {
+        display: flex !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
+    }
+
+    html.theme-winterland nav.liquid-dock-pill {
+        position: relative !important;
+        max-width: 100% !important;
+        width: 100% !important;
+        height: 64px !important;
+        border-radius: 26px 26px 0 0 !important;
+        border-top: 1px solid rgba(255, 255, 255, 0.58) !important;
+        border-left: none !important;
+        border-right: none !important;
+        border-bottom: none !important;
+        padding: 10px 6px env(safe-area-inset-bottom, 6px) !important;
+        background: radial-gradient(ellipse at 50% 0%, rgba(28, 70, 132, 0.94) 0%, rgba(10, 34, 78, 0.98) 56%, rgba(5, 19, 46, 0.99) 100%) !important;
+        box-shadow: 0 -8px 28px rgba(4, 16, 42, 0.56), inset 0 6px 14px rgba(186, 230, 253, 0.16) !important;
+        overflow: visible !important;
+    }
+
+    html.theme-winterland nav.liquid-dock-pill::before {
+        content: '';
+        position: absolute;
+        top: -15px;
+        left: 0;
+        right: 0;
+        height: 26px;
+        border-radius: 0;
+        background-color: transparent;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 390 28' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='snowTop' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23ffffff'/%3E%3Cstop offset='65%25' stop-color='%23e8f4ff'/%3E%3Cstop offset='100%25' stop-color='%239cc7f5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 15 Q16 5 34 11 Q56 2 84 9 Q110 4 136 10 Q168 3 198 9 Q232 2 264 10 Q294 4 326 9 Q356 3 390 14 L390 21 Q376 25 368 18 Q354 22 344 17 Q332 27 322 18 Q304 23 292 17 Q278 24 266 17 Q248 22 234 17 Q218 26 206 18 Q186 23 172 17 Q156 24 142 18 Q122 22 108 17 Q92 26 80 18 Q62 22 48 17 Q32 25 18 18 Q8 22 0 18 Z' fill='%237cb5ec' opacity='0.48'/%3E%3Cpath d='M0 13 Q18 3 38 10 Q60 1 88 8 Q114 3 140 9 Q172 2 202 8 Q236 1 268 9 Q298 3 330 8 Q360 2 390 12 L390 18 Q376 21 368 15 Q354 18 344 14 Q332 23 322 15 Q304 19 292 14 Q278 20 266 14 Q248 18 234 14 Q218 22 206 15 Q186 19 172 14 Q156 20 142 15 Q122 18 108 14 Q92 22 80 15 Q62 18 48 14 Q32 21 18 15 Q8 18 0 16 Z' fill='url(%23snowTop)'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-size: 100% 100%;
+        filter: drop-shadow(0 -2px 5px rgba(255, 255, 255, 0.55));
+        pointer-events: none;
+        z-index: 3;
+    }
+
+    html.theme-winterland nav.liquid-dock-pill a {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 2px 3px !important;
+        color: rgba(235, 246, 255, 0.90) !important;
+        position: relative;
+        z-index: 4;
+    }
+
+    html.theme-winterland nav.liquid-dock-pill a .material-symbols-outlined {
+        font-size: 22px !important;
+        line-height: 1 !important;
+    }
+
+    html.theme-winterland nav.liquid-dock-pill a.clay-pill {
+        background: transparent !important;
+        border-color: transparent !important;
+        box-shadow: none !important;
+        color: #ffffff !important;
+        text-shadow: 0 0 12px rgba(255, 255, 255, 0.95) !important;
+        filter: drop-shadow(0 0 8px rgba(186, 230, 253, 0.78));
+    }
+
+    html.theme-winterland nav.liquid-dock-pill #bottom-nav-cart-count {
+        background: linear-gradient(135deg, #fb4d60 0%, #e11d48 100%) !important;
+        color: #ffffff !important;
+        --tw-ring-color: rgba(11, 36, 78, 0.95) !important;
+        box-shadow: 0 2px 8px rgba(225, 29, 72, 0.6) !important;
+        min-width: 17px !important;
+        height: 17px !important;
+        font-size: 10px !important;
+        top: -4px !important;
+        right: -8px !important;
+    }
+
+    html.theme-winterland .winterland-top-header {
+        position: sticky !important;
+        top: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        background: linear-gradient(180deg, rgba(4, 15, 38, 0.56) 0%, rgba(4, 15, 38, 0.14) 72%, rgba(4, 15, 38, 0) 100%) !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        padding: 0.35rem 0.85rem 0.25rem !important;
+    }
+    html.theme-winterland body.store-locked-active .winterland-top-header {
+        top: 0 !important;
+    }
+    html.theme-winterland #global-store-lock-bar {
+        padding: 0 6px !important;
+    }
+    html.theme-winterland #global-store-lock-bar > * {
+        font-size: 9.5px !important;
+        gap: 4px !important;
+    }
+    html.theme-winterland #global-store-lock-bar .truncate {
+        max-width: 162px !important;
+    }
+    html.theme-winterland .winterland-top-header::before {
+        display: none !important;
+    }
+    html.theme-winterland .winterland-top-header .wl-santa-hat {
+        top: -12px;
+        left: -13px;
+    }
+    html.theme-winterland .winterland-top-header .clay-pill {
+        background: rgba(15, 48, 98, 0.45) !important;
+        border: 1px solid rgba(224, 242, 254, 0.48) !important;
+        border-radius: 9999px !important;
+    }
+
+    html.theme-winterland #winterland-grand-hero-section {
+        margin-left: -0.625rem;
+        margin-right: -0.625rem;
+        width: calc(100% + 1.25rem);
+        margin-top: -50px;
+    }
+
+    html.theme-winterland .winterland-grand-banner {
+        min-height: 298px !important;
+        border-top: none !important;
+        border-left: none !important;
+        border-right: none !important;
+        border-bottom: 2px solid rgba(255, 255, 255, 0.88) !important;
+        border-radius: 0 0 26px 26px !important;
+        box-shadow: 0 12px 28px -6px rgba(14, 116, 184, 0.30) !important;
+    }
+    html.theme-winterland .wl-hero-lockup {
+        padding-top: 66px !important;
+        padding-bottom: 128px !important;
+    }
+    html.theme-winterland .winterland-grand-banner::before {
+        display: none !important;
+    }
+
+    html.theme-winterland #winterland-specials-grid {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        gap: 8px !important;
+        overflow-x: auto !important;
+        scroll-snap-type: x mandatory;
+    }
+    html.theme-winterland #winterland-specials-grid .wl-special-card {
+        flex: 0 0 calc((100% - 16px) / 3) !important;
+        width: calc((100% - 16px) / 3) !important;
+        min-width: calc((100% - 16px) / 3) !important;
+        max-width: calc((100% - 16px) / 3) !important;
+        padding: 0 !important;
+        border-radius: 14px !important;
+    }
+
+    html.theme-winterland #pwa-floating-install-banner {
+        display: none !important;
+    }
+    html.theme-winterland #global-floating-cart-bar {
+        bottom: 72px !important;
+        z-index: 46 !important;
+    }
+
+    html.theme-winterland .winterland-explore-banner {
+        min-height: 112px !important;
+    }
+
+    html.theme-winterland .wl-special-photo-box {
+        height: 74px !important;
+    }
+
+    html.theme-winterland .wl-special-card .product-action-slot {
+        min-width: 25px !important;
+        height: 25px !important;
+    }
+    html.theme-winterland .wl-special-card .add-to-cart-btn {
+        width: 25px !important;
+        min-width: 25px !important;
+        height: 25px !important;
+    }
+    html.theme-winterland .wl-special-card .add-to-cart-btn::before {
+        font-size: 16px;
+    }
+
+    /* Override mobile Diwali amber/dark horizontal category rail with frosted icy glass */
+    html.theme-winterland #category-rail-container {
+        top: 3.75rem !important;
+        background: linear-gradient(90deg, rgba(10, 35, 78, 0.92) 0%, rgba(17, 54, 110, 0.90) 50%, rgba(10, 35, 78, 0.92) 100%) !important;
+        border: 1.5px solid rgba(186, 230, 253, 0.58) !important;
+        box-shadow: 0 8px 24px -4px rgba(2, 18, 46, 0.48), 0 0 18px rgba(56, 189, 248, 0.25) !important;
+    }
+    html.theme-winterland #category-rail-container .category-rail-label {
+        color: #f0f9ff !important;
+    }
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+    html.theme-winterland .wl-f2,
+    html.theme-winterland .wl-f4,
+    html.theme-winterland .wl-f6,
+    html.theme-winterland .wl-f9,
+    html.theme-winterland .wl-f11,
+    html.theme-winterland .wl-f13,
+    html.theme-winterland .wl-f16,
+    html.theme-winterland .wl-f17 {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html.theme-winterland .wl-flake,
+    html.theme-winterland .wl-hflake,
+    html.theme-winterland .liquid-orb {
+        animation: none !important;
+    }
+    html.theme-winterland .winterland-snow-field,
+    html.theme-winterland .winterland-hero-snow {
+        display: none !important;
+    }
+}

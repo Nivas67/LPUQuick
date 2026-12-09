@@ -2629,8 +2629,10 @@ window.renderStoreClosedBannerOrOverlay = function () {
         const targetEnd = avail.end_at || avail.reopen_at;
         if (homeHeroContainer) {
             const hasCountdown = Boolean(avail.remaining_seconds || targetEnd);
+            const isWinterClosed = Boolean(typeof window.isWinterlandThemeActive === 'function' && window.isWinterlandThemeActive());
             const closedCardHtml = `
-                <div id="store-closed-hero-card" class="diwali-store-closed-card relative overflow-hidden rounded-3xl p-5 sm:p-8 shadow-2xl my-3 sm:my-4 animate-fade-in text-white text-center">
+                <div id="store-closed-hero-card" class="${isWinterClosed ? 'winterland-store-closed-card' : 'diwali-store-closed-card'} relative overflow-hidden rounded-3xl p-5 sm:p-8 shadow-2xl my-3 sm:my-4 animate-fade-in text-white text-center">
+                    ${isWinterClosed ? '' : `
                     <!-- Indian Golden Filigree Toran Arches in all 4 Corners -->
                     <div class="diwali-filigree diwali-filigree-tl" aria-hidden="true"></div>
                     <div class="diwali-filigree diwali-filigree-tr" aria-hidden="true"></div>
@@ -2640,12 +2642,13 @@ window.renderStoreClosedBannerOrOverlay = function () {
                     <!-- Golden Fireworks Sparkles left and right -->
                     <div class="closed-firework closed-fw-left" aria-hidden="true"></div>
                     <div class="closed-firework closed-fw-right" aria-hidden="true"></div>
+                    `}
 
                     <div class="relative z-10 flex flex-col items-center max-w-lg mx-auto space-y-3">
                         <!-- Badge -->
-                        <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-[10.5px] sm:text-xs font-black uppercase tracking-wider bg-black/50 text-amber-300 border border-amber-500/60 shadow-md">
+                        <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-[10.5px] sm:text-xs font-black uppercase tracking-wider bg-black/50 ${isWinterClosed ? 'text-sky-200 border border-sky-400/50' : 'text-amber-300 border border-amber-500/60'} shadow-md">
                             <span class="w-2 h-2 rounded-full bg-rose-500 animate-ping"></span>
-                            <span>TEMPORARY STORE RESTOCK</span>
+                            <span>${isWinterClosed ? '❄️ TEMPORARY STORE RESTOCK' : 'TEMPORARY STORE RESTOCK'}</span>
                         </div>
 
                         <!-- Reopen Headline -->
@@ -2654,32 +2657,30 @@ window.renderStoreClosedBannerOrOverlay = function () {
                         </h1>
 
                         <!-- Subtitle -->
-                        <p class="text-xs sm:text-sm text-amber-200/90 font-bold uppercase tracking-wider" id="client-closed-subtitle">
+                        <p class="text-xs sm:text-sm ${isWinterClosed ? 'text-sky-200/90' : 'text-amber-200/90'} font-bold uppercase tracking-wider" id="client-closed-subtitle">
                             ${window.escapeClientHtml(secondaryText || 'RESTOCKING MY LOVELY CUSTOMER')}
                         </p>
 
-                        <!-- Live Ticking Countdown Capsule with Neon Amber Border -->
+                        <!-- Live Ticking Countdown Capsule -->
                         <div id="client-countdown-wrapper" class="pt-0.5">
-                            <div class="inline-flex items-center gap-2.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-2xl bg-black/60 border-2 border-amber-500/75 text-white font-mono text-xs sm:text-sm shadow-[0_0_15px_rgba(245,158,11,0.35)]">
-                                <span class="material-symbols-outlined text-base text-amber-400 animate-pulse">timer</span>
-                                <span class="text-xs font-bold text-amber-200">Time remaining:</span>
+                            <div class="inline-flex items-center gap-2.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-2xl bg-black/60 border-2 ${isWinterClosed ? 'border-sky-400/75 shadow-[0_0_15px_rgba(56,189,248,0.35)]' : 'border-amber-500/75 shadow-[0_0_15px_rgba(245,158,11,0.35)]'} text-white font-mono text-xs sm:text-sm">
+                                <span class="material-symbols-outlined text-base ${isWinterClosed ? 'text-sky-400' : 'text-amber-400'} animate-pulse">timer</span>
+                                <span class="text-xs font-bold ${isWinterClosed ? 'text-sky-200' : 'text-amber-200'}">Time remaining:</span>
                                 <span class="font-black text-white font-mono text-sm sm:text-base tracking-widest" id="client-countdown-display">00:00:00</span>
                             </div>
                         </div>
 
-                        <!-- Hanging Red Signboard on Golden Chains (Visual Match to Screen 1) -->
+                        <!-- Hanging Red Signboard on Chains -->
                         <div class="pt-2 select-none flex flex-col items-center">
-                            <!-- Top Golden Chains -->
                             <div class="flex justify-between w-28 px-3 mb-[-3px] relative z-0">
-                                <div class="w-[3px] h-8 bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700 shadow-md"></div>
-                                <div class="w-[3px] h-8 bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700 shadow-md"></div>
+                                <div class="w-[3px] h-8 ${isWinterClosed ? 'bg-gradient-to-b from-sky-200 via-sky-400 to-sky-700' : 'bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700'} shadow-md"></div>
+                                <div class="w-[3px] h-8 ${isWinterClosed ? 'bg-gradient-to-b from-sky-200 via-sky-400 to-sky-700' : 'bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700'} shadow-md"></div>
                             </div>
 
-                            <!-- Red & Gold Board -->
-                            <div class="relative z-10 w-44 sm:w-52 bg-gradient-to-b from-[#dc2626] to-[#991b1b] border-2 border-amber-400 rounded-3xl p-3.5 text-center shadow-[0_12px_32px_rgba(0,0,0,0.7),0_0_20px_rgba(239,68,68,0.4)] transform hover:rotate-1 transition-transform duration-300">
-                                <div class="absolute top-2 left-3 w-2 h-2 rounded-full bg-amber-300 shadow-inner"></div>
-                                <div class="absolute top-2 right-3 w-2 h-2 rounded-full bg-amber-300 shadow-inner"></div>
-                                <p class="text-[9.5px] font-black uppercase tracking-widest text-amber-200">SORRY, WE ARE</p>
+                            <div class="relative z-10 w-44 sm:w-52 bg-gradient-to-b from-[#dc2626] to-[#991b1b] border-2 ${isWinterClosed ? 'border-sky-200' : 'border-amber-400'} rounded-3xl p-3.5 text-center shadow-[0_12px_32px_rgba(0,0,0,0.7)] transform hover:rotate-1 transition-transform duration-300">
+                                <div class="absolute top-2 left-3 w-2 h-2 rounded-full ${isWinterClosed ? 'bg-sky-200' : 'bg-amber-300'} shadow-inner"></div>
+                                <div class="absolute top-2 right-3 w-2 h-2 rounded-full ${isWinterClosed ? 'bg-sky-200' : 'bg-amber-300'} shadow-inner"></div>
+                                <p class="text-[9.5px] font-black uppercase tracking-widest ${isWinterClosed ? 'text-sky-100' : 'text-amber-200'}">SORRY, WE ARE</p>
                                 <h2 class="text-2xl sm:text-3xl font-black uppercase tracking-wider text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)] mt-0.5">CLOSED</h2>
                             </div>
                         </div>
@@ -2692,6 +2693,12 @@ window.renderStoreClosedBannerOrOverlay = function () {
                             </button>
                         </div>
 
+                        ${isWinterClosed ? `
+                        <div class="w-full flex justify-between items-center pt-1 px-4 text-sky-200/80 text-xl select-none" aria-hidden="true">
+                            <span>❄️</span>
+                            <span>❄️</span>
+                        </div>
+                        ` : `
                         <!-- Bottom Traditional Glowing Diyas on Rangoli Base (Left & Right) -->
                         <div class="w-full flex justify-between items-end pt-2 px-3 sm:px-6">
                             <!-- Left Diya -->
@@ -2718,6 +2725,7 @@ window.renderStoreClosedBannerOrOverlay = function () {
                                 </svg>
                             </div>
                         </div>
+                        `}
                     </div>
                 </div>
             `;

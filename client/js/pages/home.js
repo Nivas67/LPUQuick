@@ -263,6 +263,7 @@ window.isProductInStock = isProductInStock;
 
 function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
     if (!items || items.length === 0) return '';
+    const isWinterTheme = Boolean(typeof window !== 'undefined' && typeof window.isWinterlandThemeActive === 'function' && window.isWinterlandThemeActive());
 
     return items.map((p, idx) => {
         const stockLeft = p.stock_left !== undefined && p.stock_left !== null ? Number(p.stock_left) : Number(p.stock ?? 0);
@@ -279,6 +280,7 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
              data-product-id="${p.id}" 
              data-category="${catTag}" 
              data-out-of-stock="${isOutOfStock}"
+             data-discount="${discountPercent > 0 ? '1' : '0'}"
              data-initial-index="${overallIndex}"
              data-veg="${p.is_veg !== 0 ? '1' : '0'}"
              data-price="${p.price}">
@@ -316,8 +318,8 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
                         Bought Earlier
                     </div>
                     ` : (discountPercent > 0 ? `
-                    <div class="diwali-badge-glow absolute top-1 left-1 sm:top-1.5 sm:left-1.5 z-10 text-[7.5px] sm:text-[9px] font-black px-1.5 py-0.5 rounded-md shadow-xs flex items-center gap-0.5">
-                        <span>🪔</span>
+                    <div class="${isWinterTheme ? 'winterland-badge-glow' : 'diwali-badge-glow'} absolute top-1 left-1 sm:top-1.5 sm:left-1.5 z-10 text-[7.5px] sm:text-[9px] font-black px-1.5 py-0.5 rounded-md shadow-xs flex items-center gap-0.5">
+                        <span>${isWinterTheme ? '❄️' : '🪔'}</span>
                         <span>${discountPercent}% OFF</span>
                     </div>
                     ` : ''))))}
@@ -391,6 +393,65 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
             </div>
         </div>
         `;
+    }).join('');
+}
+
+function buildWinterSpecialCardsHTML(items) {
+    if (!items || items.length === 0) return '';
+    return items.map((p, idx) => {
+        const stockLeft = p.stock_left !== undefined && p.stock_left !== null ? Number(p.stock_left) : Number(p.stock ?? 0);
+        const isOutOfStock = Boolean(!p.in_stock || stockLeft <= 0);
+        const isLowStock = !isOutOfStock && stockLeft > 0 && stockLeft <= 5;
+        const discountPercent = (p.mrp && p.mrp > p.price) ? Math.round(((p.mrp - p.price) / p.mrp) * 100) : 0;
+        const catTag = classifyProductCategory(p);
+        const isCookedFood = catTag === 'lpq-food' || Boolean(p.is_food_product);
+        const safeName = window.escapeClientHtml ? window.escapeClientHtml(p.name) : String(p.name || '');
+
+        const topBadge = isOutOfStock
+            ? `<div class="stock-badge absolute top-1.5 left-1.5 z-10 text-[8px] sm:text-[9.5px] font-black px-2 py-0.5 rounded-full bg-rose-600 text-white shadow-sm" data-id="${p.id}">Out of Stock</div>`
+            : (isCookedFood
+                ? `<div class="absolute top-1.5 left-1.5 z-10 text-[8px] sm:text-[9.5px] font-black px-2 py-0.5 rounded-full bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-sm">Hot &amp; Fresh</div>`
+                : (isLowStock
+                    ? `<div class="stock-badge absolute top-1.5 left-1.5 z-10 text-[8px] sm:text-[9.5px] font-black px-2 py-0.5 rounded-full bg-amber-500 text-white shadow-sm" data-id="${p.id}">Only ${stockLeft} left</div>`
+                    : (discountPercent > 0
+                        ? `<div class="absolute top-1.5 left-1.5 z-10 text-[8px] sm:text-[9.5px] font-black px-2 py-0.5 rounded-full bg-sky-600 text-white shadow-sm">${discountPercent}% OFF</div>`
+                        : '')));
+
+        return `
+        <div class="product-card-item wl-special-card product-detail-trigger rounded-2xl overflow-hidden flex flex-col justify-between shrink-0 w-[calc((100%-16px)/3)] md:w-auto snap-start cursor-pointer select-none ${isOutOfStock ? 'opacity-75' : ''}"
+             data-product-id="${p.id}"
+             data-category="${catTag}"
+             data-out-of-stock="${isOutOfStock}"
+             data-discount="${discountPercent > 0 ? '1' : '0'}"
+             data-initial-index="${idx}"
+             data-veg="${p.is_veg !== 0 ? '1' : '0'}"
+             data-price="${p.price}">
+            <div class="wl-special-photo-box relative h-24 sm:h-28 md:h-32 w-full flex items-center justify-center overflow-hidden ${isCookedFood ? 'p-0' : 'p-1.5'}">
+                ${topBadge}
+                <img class="${isCookedFood ? 'object-cover w-full h-full' : 'object-contain w-full h-full max-h-[92%] max-w-[92%]'} drop-shadow-lg transition-transform duration-300 group-hover:scale-105 pointer-events-none"
+                     src="${window.safeClientImageUrl(p.image_url, '/icon-192.png')}"
+                     alt="${safeName}"
+                     loading="eager"
+                     decoding="async"
+                     onerror="this.onerror=null; this.src='/icon-192.png';">
+            </div>
+            <div class="p-2 sm:p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+                <h3 class="font-bold text-[10.5px] sm:text-xs text-slate-900 line-clamp-2 leading-tight min-h-[26px] sm:min-h-[30px]">${safeName}</h3>
+                <div class="flex items-center justify-between gap-1 pt-0.5">
+                    <div class="flex items-baseline gap-1 min-w-0">
+                        <span class="text-xs sm:text-sm font-black text-slate-900 tracking-tight">₹${p.price}</span>
+                        ${p.mrp && p.mrp > p.price ? `<span class="text-[9px] sm:text-[10px] text-slate-400 line-through">₹${p.mrp}</span>` : ''}
+                    </div>
+                    <div class="product-action-slot shrink-0" data-id="${p.id}" data-out-of-stock="${isOutOfStock}" data-stock-left="${stockLeft}">
+                        ${isOutOfStock ? `
+                        <span class="clay-pill text-[8.5px] font-bold text-slate-400 px-2 py-0.5 rounded-full cursor-not-allowed select-none">Out</span>
+                        ` : `
+                        <button type="button" class="add-to-cart-btn uppercase" aria-label="Add ${safeName} to cart" data-id="${p.id}" data-stock-left="${stockLeft}">ADD</button>
+                        `}
+                    </div>
+                </div>
+            </div>
+        </div>`;
     }).join('');
 }
 
@@ -548,75 +609,75 @@ window.handleBannerTargetClick = function (targetUrl, event) {
             if (!newWin || newWin.closed || typeof newWin.closed === 'undefined') {
                 window.location.href = parsedUrl.toString();
             }
-    } catch (e) { }
-    return;
-}
-
-// 2. In-Page Section Anchors on Current Page (e.g. #shop-catalog-section)
-const cleanAnchorId = url.replace(/^[#/]+/, '');
-const isAnchorRequest = url.startsWith('#') && !url.startsWith('#/');
-const targetEl = document.getElementById(cleanAnchorId) || (isAnchorRequest ? document.querySelector(url) : null);
-
-if (targetEl) {
-    const headerOffset = 76;
-    const elementPosition = targetEl.getBoundingClientRect().top;
-    const offsetPosition = elementPosition + window.pageYOffset - headerOffset;
-    window.scrollTo({
-        top: Math.max(0, offsetPosition),
-        behavior: 'smooth'
-    });
-
-    // Subtle focus highlight ring
-    targetEl.classList.add('ring-2', 'ring-emerald-500/60', 'transition-all');
-    setTimeout(() => {
-        targetEl.classList.remove('ring-2', 'ring-emerald-500/60');
-    }, 1500);
-    return;
-}
-
-// 3. Category Filter Shortcuts (e.g. category:chips, cat:chips, #cat-drinks, chips)
-const catMatch = url.match(/^(category:|cat:|#cat-)?(all|chips|biscuits|namkeen|chocolates|instant|snacks|bakery|sweets|candies|drinks|juices|popcorn|others)$/i);
-if (catMatch) {
-    const catId = catMatch[2].toLowerCase();
-    if (typeof window.selectHomeCategory === 'function') {
-        window.selectHomeCategory(catId);
-    } else {
-        const catBtn = document.querySelector(`[data-cat-id="${catId}"]`);
-        if (catBtn) catBtn.click();
+        } catch (e) { }
+        return;
     }
-    const catalogSec = document.getElementById('shop-catalog-section');
-    if (catalogSec) {
+
+    // 2. In-Page Section Anchors on Current Page (e.g. #shop-catalog-section)
+    const cleanAnchorId = url.replace(/^[#/]+/, '');
+    const isAnchorRequest = url.startsWith('#') && !url.startsWith('#/');
+    const targetEl = document.getElementById(cleanAnchorId) || (isAnchorRequest ? document.querySelector(url) : null);
+
+    if (targetEl) {
         const headerOffset = 76;
-        const offsetPosition = catalogSec.getBoundingClientRect().top + window.pageYOffset - headerOffset;
-        window.scrollTo({ top: Math.max(0, offsetPosition), behavior: 'smooth' });
+        const elementPosition = targetEl.getBoundingClientRect().top;
+        const offsetPosition = elementPosition + window.pageYOffset - headerOffset;
+        window.scrollTo({
+            top: Math.max(0, offsetPosition),
+            behavior: 'smooth'
+        });
+
+        // Subtle focus highlight ring
+        targetEl.classList.add('ring-2', 'ring-emerald-500/60', 'transition-all');
+        setTimeout(() => {
+            targetEl.classList.remove('ring-2', 'ring-emerald-500/60');
+        }, 1500);
+        return;
     }
-    return;
-}
 
-// 4. Anchor on Home Page when currently on another page
-if (cleanAnchorId === 'shop-catalog-section' || cleanAnchorId === 'home-main-products-grid') {
-    sessionStorage.setItem('lpuquick_pending_scroll', cleanAnchorId);
-    window.location.hash = '#/';
-    return;
-}
+    // 3. Category Filter Shortcuts (e.g. category:chips, cat:chips, #cat-drinks, chips)
+    const catMatch = url.match(/^(category:|cat:|#cat-)?(all|chips|biscuits|namkeen|chocolates|instant|snacks|bakery|sweets|candies|drinks|juices|popcorn|others)$/i);
+    if (catMatch) {
+        const catId = catMatch[2].toLowerCase();
+        if (typeof window.selectHomeCategory === 'function') {
+            window.selectHomeCategory(catId);
+        } else {
+            const catBtn = document.querySelector(`[data-cat-id="${catId}"]`);
+            if (catBtn) catBtn.click();
+        }
+        const catalogSec = document.getElementById('shop-catalog-section');
+        if (catalogSec) {
+            const headerOffset = 76;
+            const offsetPosition = catalogSec.getBoundingClientRect().top + window.pageYOffset - headerOffset;
+            window.scrollTo({ top: Math.max(0, offsetPosition), behavior: 'smooth' });
+        }
+        return;
+    }
 
-// 5. SPA Route Navigation (e.g. #/categories, /categories, categories, #/flow-assist, etc.)
-let routePath = url;
-if (routePath.startsWith('#/')) {
-    routePath = routePath.slice(2);
-} else if (routePath.startsWith('#')) {
-    routePath = routePath.slice(1);
-} else if (routePath.startsWith('/')) {
-    routePath = routePath.slice(1);
-}
+    // 4. Anchor on Home Page when currently on another page
+    if (cleanAnchorId === 'shop-catalog-section' || cleanAnchorId === 'home-main-products-grid') {
+        sessionStorage.setItem('lpuquick_pending_scroll', cleanAnchorId);
+        window.location.hash = '#/';
+        return;
+    }
 
-const targetHash = '#/' + (routePath || '');
-if (window.location.hash === targetHash) {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (typeof window.router === 'function') window.router();
-} else {
-    window.location.hash = targetHash;
-}
+    // 5. SPA Route Navigation (e.g. #/categories, /categories, categories, #/flow-assist, etc.)
+    let routePath = url;
+    if (routePath.startsWith('#/')) {
+        routePath = routePath.slice(2);
+    } else if (routePath.startsWith('#')) {
+        routePath = routePath.slice(1);
+    } else if (routePath.startsWith('/')) {
+        routePath = routePath.slice(1);
+    }
+
+    const targetHash = '#/' + (routePath || '');
+    if (window.location.hash === targetHash) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if (typeof window.router === 'function') window.router();
+    } else {
+        window.location.hash = targetHash;
+    }
 };
 
 function renderHomeBannerSlideHTML(poster, index) {
@@ -771,8 +832,6 @@ window.pages.home = async function () {
     const instantFood = inStockProducts.filter(p => classifyProductCategory(p) === 'lpq-food');
     const snacks = inStockProducts.filter(p => classifyProductCategory(p) === 'snacks');
 
-    const address = getHomeHostelDisplayName();
-
     // isProductInStock declared at top-level
 
     // Order products: In-Stock items first, followed by Out-of-Stock items so all items are searchable
@@ -804,6 +863,31 @@ window.pages.home = async function () {
     const chipCards = buildProductCardsHTML(sortInStockFirst(allProductsFromApi.filter(p => classifyProductCategory(p) === 'chips')));
     const chocolateCards = buildProductCardsHTML(sortInStockFirst(allProductsFromApi.filter(p => classifyProductCategory(p) === 'chocolates')));
     const snackCards = buildProductCardsHTML(sortInStockFirst(allProductsFromApi.filter(p => classifyProductCategory(p) === 'snacks')));
+
+    const address = getHomeHostelDisplayName();
+    const isWinter = Boolean(typeof window !== 'undefined' && typeof window.isWinterlandThemeActive === 'function' && window.isWinterlandThemeActive());
+    const inStockFoodItems = foodItemsList.filter(p => isProductInStock(p));
+    const winterSpecialPool = [
+        ...inStockFoodItems,
+        ...inStockProducts.filter(p => !inStockFoodItems.some(f => f.id === p.id)),
+        ...foodItemsList.filter(p => !inStockFoodItems.some(f => f.id === p.id))
+    ];
+    const winterSpecialItems = winterSpecialPool.slice(0, 6);
+    const winterSpecialCardsHTML = isWinter ? buildWinterSpecialCardsHTML(winterSpecialItems) : '';
+    const liveDeliveryEta = data?.delivery_time || (hasFoodProducts ? '5–11 mins' : '3 mins');
+    let liveHandlingFee = 3;
+    try {
+        const cfg = window.latestCheckoutSettings || JSON.parse(localStorage.getItem('lpuquick_checkout_settings') || 'null');
+        if (cfg && cfg.handling_fee !== undefined && cfg.handling_fee !== null) {
+            liveHandlingFee = Number(cfg.handling_fee);
+        }
+    } catch (e) { }
+    const mobileQuickCats = [
+        { id: 'lpq-food', label: 'Instant Food', wlImg: '/img/wl-cat-food.png', catObj: STORE_CATEGORIES.find(c => c.id === 'lpq-food') },
+        { id: 'snacks', label: 'Snacks', wlImg: '/img/wl-cat-snacks.png', catObj: STORE_CATEGORIES.find(c => c.id === 'snacks') },
+        { id: 'drinks', label: 'Beverages', wlImg: '/img/wl-cat-drinks.png', catObj: STORE_CATEGORIES.find(c => c.id === 'drinks') },
+        { id: 'others', label: 'Essentials', wlImg: '/img/wl-cat-essentials.png', catObj: STORE_CATEGORIES.find(c => c.id === 'others') }
+    ];
 
     // Prepare promotional carousel banners (support dynamically added admin posters & gradients)
     let bannerList = (data?.banners && Array.isArray(data.banners) && data.banners.length > 0)
@@ -876,22 +960,21 @@ window.pages.home = async function () {
     `;
     }).join('');
 
-    return `
-<div class="min-h-screen pb-52 sm:pb-40 pb-[calc(13rem+env(safe-area-inset-bottom,24px))]">
+    const mobileSmartBannerHTML = `
     <!-- Sticky Mobile Web Smart App Banner (Industry standard for mobile web) -->
-    <div id="home-mobile-smart-banner" onclick="window.showInstallPrompt()" class="btn-install-app sm:hidden w-full bg-slate-900 text-white px-3.5 py-2 border-b border-emerald-500/30 flex items-center justify-between gap-2 shadow-lg z-50 cursor-pointer">
+    <div id="home-mobile-smart-banner" onclick="window.showInstallPrompt()" class="btn-install-app sm:hidden w-full ${isWinter ? 'rounded-2xl bg-sky-950/95 border border-sky-200/40' : 'bg-slate-900 border-b border-emerald-500/30'} text-white px-3.5 py-2 flex items-center justify-between gap-2 shadow-lg z-50 cursor-pointer">
         <div class="flex items-center gap-2.5 min-w-0">
             <img src="/icon-192.png" class="w-8 h-8 rounded-xl object-cover shadow-xs border border-white/20 shrink-0" alt="LPUQuick">
             <div class="truncate">
                 <p class="text-[11px] font-black text-white leading-tight flex items-center gap-1.5">
                     <span>LPUQuick Mobile App</span>
-                    <span class="text-[9px] bg-emerald-500 text-white font-black px-1.5 py-0.2 rounded-full">REAL APK</span>
+                    <span class="text-[9px] ${isWinter ? 'bg-sky-500' : 'bg-emerald-500'} text-white font-black px-1.5 py-0.2 rounded-full">REAL APK</span>
                 </p>
-                <p class="text-[10px] text-emerald-400 font-bold truncate">⚡ 1-Tap & APK Download for Mobiles</p>
+                <p class="text-[10px] ${isWinter ? 'text-sky-300' : 'text-emerald-400'} font-bold truncate">⚡ 1-Tap &amp; APK Download for Mobiles</p>
             </div>
         </div>
         <div class="flex items-center gap-2 shrink-0">
-            <button type="button" onclick="event.stopPropagation(); window.showInstallPrompt()" class="bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white font-black text-[11px] px-3.5 py-1 rounded-full shadow-md flex items-center gap-1 cursor-pointer transition-all">
+            <button type="button" onclick="event.stopPropagation(); window.showInstallPrompt()" class="${isWinter ? 'bg-sky-500 hover:bg-sky-600' : 'bg-emerald-500 hover:bg-emerald-600'} active:scale-95 text-white font-black text-[11px] px-3.5 py-1 rounded-full shadow-md flex items-center gap-1 cursor-pointer transition-all">
                 <svg class="w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
                 <span>INSTALL</span>
             </button>
@@ -899,8 +982,80 @@ window.pages.home = async function () {
                 <svg class="w-4 h-4 text-slate-400 hover:text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
             </button>
         </div>
-    </div>
+    </div>`;
 
+    const promoCarouselBentoInstallHTML = `
+        <!-- ============================================================
+             NEXT-GEN PROMOTIONAL BANNER CAROUSEL (SWIPEABLE & AUTO-SLIDING)
+             ============================================================ -->
+        <section class="hero-carousel-container relative overflow-hidden w-full rounded-3xl" id="hero-banner-carousel" style="position: relative; overflow: hidden; width: 100%; border-radius: 1.5rem; user-select: none; box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.12), 0 4px 12px -2px rgba(0, 0, 0, 0.06); touch-action: pan-y pinch-zoom;">
+            <button type="button" class="hero-carousel-arrow hero-carousel-prev hidden sm:flex" id="carousel-prev-btn" aria-label="Previous Slide">
+                <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"></path></svg>
+            </button>
+            <button type="button" class="hero-carousel-arrow hero-carousel-next hidden sm:flex" id="carousel-next-btn" aria-label="Next Slide">
+                <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
+            </button>
+            <div class="hero-carousel-track flex flex-row flex-nowrap w-full" id="carousel-track" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100% !important; transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1) !important; will-change: transform !important;">
+                ${carouselSlidesHTML}
+            </div>
+            <div class="hero-carousel-dots" id="carousel-dots">
+                ${carouselDotsHTML}
+            </div>
+        </section>
+
+        <!-- Bento Highlights Row (Flat ₹0 & Discreet Packaging) -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+            <div class="bento-tile p-4 sm:p-5 flex items-center justify-between gap-3" style="background: radial-gradient(circle at 10% 50%, ${isWinter ? 'rgba(14, 165, 233, 0.18)' : 'rgba(245, 158, 11, 0.18)'}, transparent 70%), var(--glass-bg);">
+                <div class="space-y-1">
+                    <span class="liquid-badge text-[9px] font-black px-2 py-0.5">CAMPUS PERK</span>
+                    <h3 class="text-sm font-black text-slate-900 dark:text-white tracking-tight">Zero Delivery Fees Forever</h3>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Free 3-minute delivery to any room.</p>
+                </div>
+                <div class="w-10 h-10 rounded-2xl clay-card ${isWinter ? 'text-sky-500' : 'text-amber-500'} flex items-center justify-center shrink-0 shadow-xs">
+                    <span class="material-symbols-outlined text-xl">local_shipping</span>
+                </div>
+            </div>
+            <div class="bento-tile p-4 sm:p-5 flex items-center justify-between gap-3" style="background: radial-gradient(circle at 90% 50%, rgba(6, 182, 212, 0.18), transparent 70%), var(--glass-bg);">
+                <div class="space-y-1">
+                    <span class="clay-pill px-2.5 py-0.5 text-[9px] font-bold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 border border-cyan-500/25">100% PRIVATE</span>
+                    <h3 class="text-sm font-black text-slate-900 dark:text-white tracking-tight">Discreet Opaque Packaging</h3>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Sealed bags for complete privacy.</p>
+                </div>
+                <div class="w-10 h-10 rounded-2xl clay-card text-cyan-500 flex items-center justify-center shrink-0 shadow-xs">
+                    <span class="material-symbols-outlined text-xl">shield</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- High-Visibility In-Feed Install Card (Blinkit/Zepto PWA Style) -->
+        <section class="btn-install-app p-4 sm:p-5 rounded-3xl border-2 ${isWinter ? 'border-sky-400/40 bg-gradient-to-r from-sky-900/85 via-blue-900/85 to-sky-950/90 text-white' : 'border-emerald-500/40 dark:border-emerald-500/30 bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-emerald-600/15 dark:from-emerald-950/40 dark:to-teal-950/30'} backdrop-blur-xl shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 transition-all cursor-pointer select-none" onclick="window.showInstallPrompt()">
+            <div class="flex items-center gap-3.5 min-w-0">
+                <div class="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl ${isWinter ? 'bg-sky-500 shadow-sky-500/30' : 'bg-emerald-500 shadow-emerald-500/30'} text-white flex items-center justify-center shadow-lg shrink-0">
+                    <svg class="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
+                </div>
+                <div class="space-y-0.5 min-w-0">
+                    <div class="flex items-center gap-2">
+                        <h3 class="text-sm sm:text-base font-black ${isWinter ? 'text-white' : 'text-slate-900 dark:text-white'} tracking-tight">Install LPUQuick Real App</h3>
+                        <span class="liquid-badge text-[9px] font-black px-2 py-0.5 ${isWinter ? 'bg-sky-500' : 'bg-emerald-500'} text-white">⚡ APK &amp; WebAPK</span>
+                    </div>
+                    <p class="text-xs ${isWinter ? 'text-sky-100/90' : 'text-slate-600 dark:text-slate-300'} font-medium leading-relaxed">
+                        Download official Android APK or 1-Tap install to your phone's App Drawer for lightning-fast 3-min delivery &amp; live hostel tracking.
+                    </p>
+                </div>
+            </div>
+            <div class="w-full sm:w-auto flex items-center justify-end shrink-0">
+                <button type="button" onclick="event.stopPropagation(); window.showInstallPrompt()" class="w-full sm:w-auto clay-btn clay-btn-primary px-4 py-2 sm:py-2.5 rounded-xl font-black text-xs text-white shadow-md active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer transition-all">
+                    <svg class="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                    <span>Get Real App</span>
+                </button>
+            </div>
+        </section>`;
+
+    return `
+<div class="min-h-screen pb-52 sm:pb-40 pb-[calc(13rem+env(safe-area-inset-bottom,24px))]">
+    ${isWinter ? '' : mobileSmartBannerHTML}
+
+    ${isWinter ? '' : `
     <!-- Shubh Diwali Festive Announcement Ribbon (GPU accelerated, ultra light) -->
     <div id="diwali-top-ribbon" class="diwali-top-toran w-full text-white text-[10px] sm:text-xs font-black py-1.5 px-3 text-center flex items-center justify-center gap-2 sm:gap-3.5 shadow-md uppercase tracking-wider select-none relative z-40">
         <span class="diwali-live-diya" aria-hidden="true">
@@ -941,27 +1096,53 @@ window.pages.home = async function () {
             </svg>
         </span>
     </div>
+    `}
 
     <!-- Floating Dynamic Island Header (Next-Gen Translucent Capsule) -->
-    <header class="dynamic-island-nav flex items-center justify-between gap-3 sm:gap-4 select-none">
+    <header class="dynamic-island-nav ${isWinter ? 'winterland-top-header' : ''} flex items-center justify-between gap-2 sm:gap-4 select-none relative">
+        <!-- Mobile Left Hamburger Menu (Matches Winterland Mobile Top Bar) -->
+        ${isWinter ? `
+        <button type="button" id="btn-wl-mobile-menu" class="md:hidden clay-pill w-9 h-9 flex items-center justify-center text-white shrink-0 cursor-pointer active:scale-95" title="Menu & Location" aria-label="Open menu">
+            <span class="material-symbols-outlined text-lg">menu</span>
+        </button>` : ''}
+
         <!-- Brand + Location Capsule -->
-        <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div class="flex items-center gap-2 sm:gap-3 ${isWinter ? 'mx-auto md:mx-0' : ''} shrink-0">
             <a href="#/" class="flex items-center gap-2 hover:scale-105 active:scale-95 transition-transform">
-                <div class="w-8 h-8 rounded-xl overflow-hidden flex items-center justify-center shadow-sm border border-emerald-500/20 shrink-0">
-                    <img src="/icon-192.png" alt="LPUQuick" class="w-full h-full object-cover">
+                <div class="relative winterland-logo-wrap shrink-0 ${isWinter ? 'hidden md:block' : ''}">
+                    ${isWinter && typeof window.getWinterlandLogoCapSvg === 'function' ? window.getWinterlandLogoCapSvg('w-6 h-5') : ''}
+                    <div class="w-8 h-8 rounded-xl overflow-hidden flex items-center justify-center shadow-sm border border-emerald-500/20">
+                        <img src="/icon-192.png" alt="LPUQuick" class="w-full h-full object-cover">
+                    </div>
                 </div>
-                <div class="hidden sm:flex flex-col">
-                    <span class="brand-title text-base font-black tracking-tight leading-none text-emerald-700 dark:text-emerald-400">LPUQuick</span>
-                    <span class="text-[9px] text-slate-400 font-bold tracking-widest uppercase">Campus Hub</span>
+                ${isWinter ? `
+                <div class="flex md:hidden flex-col items-center text-center leading-none relative pl-2">
+                    <div class="relative inline-flex items-baseline">
+                        ${typeof window.getWinterlandLogoCapSvg === 'function' ? window.getWinterlandLogoCapSvg('w-6 h-5') : ''}
+                        <span class="text-[19px] font-black italic tracking-tight drop-shadow-[0_2px_8px_rgba(2,132,199,0.85)]">
+                            <span class="text-amber-300">LPU</span><span class="text-white">Quick</span>
+                        </span>
+                    </div>
+                    <span class="winterland-script-brand text-[15px] leading-none mt-0.5 flex items-center gap-1">
+                        <span>Winterland</span>
+                        <span class="not-italic text-[11px] text-sky-200">❄️</span>
+                    </span>
+                </div>` : ''}
+                <div class="${isWinter ? 'hidden md:flex' : 'hidden sm:flex'} flex-col text-left">
+                    <span class="brand-title ${isWinter ? 'winterland-brand-title' : ''} text-base font-black tracking-tight leading-none text-emerald-700 dark:text-emerald-400">LPUQuick</span>
+                    ${isWinter
+            ? `<span class="winterland-script-brand text-[13px] sm:text-sm leading-none mt-0.5">Winterland <span class="not-italic text-[10px]">❄️</span></span>`
+            : `<span class="text-[9px] text-slate-400 font-bold tracking-widest uppercase">Campus Hub</span>`}
                 </div>
             </a>
 
             <!-- Address Trigger Pill -->
-            <button type="button" onclick="window.openAddressModal()" class="address-selector-trigger clay-pill px-3 py-1 text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform" id="btn-header-address">
-                <span class="w-2 h-2 rounded-full bg-emerald animate-pulse"></span>
-                <span class="text-slate-800 dark:text-slate-200">Deliver to <strong>${address}</strong></span>
-                <span class="liquid-badge text-[9px] font-black px-1.5 py-0.2">3m</span>
-                <span class="material-symbols-outlined text-xs text-slate-400">expand_more</span>
+            <button type="button" onclick="window.openAddressModal()" class="address-selector-trigger ${isWinter ? 'hidden md:flex' : 'flex'} clay-pill px-3 py-1 text-xs font-bold items-center gap-1.5 cursor-pointer active:scale-95 transition-transform" id="btn-header-address">
+                <span class="material-symbols-outlined text-[14px] ${isWinter ? 'text-sky-300' : 'hidden'}">location_on</span>
+                <span class="w-2 h-2 rounded-full bg-emerald animate-pulse ${isWinter ? 'hidden' : ''}"></span>
+                <span class="${isWinter ? 'text-white' : 'text-slate-800 dark:text-slate-200'}"><span class="${isWinter ? 'hidden lg:inline' : ''}">Deliver to </span><strong>${address}</strong></span>
+                <span class="liquid-badge text-[9px] font-black px-1.5 py-0.2 ${isWinter ? 'hidden xl:inline-flex' : ''}">3m</span>
+                <span class="material-symbols-outlined text-xs ${isWinter ? 'text-sky-200' : 'text-slate-400'}">expand_more</span>
             </button>
         </div>
 
@@ -974,7 +1155,7 @@ window.pages.home = async function () {
                 <span class="material-symbols-outlined text-base">search</span>
             </button>
             <input class="w-full pl-9 pr-14 py-1.5 rounded-full border border-[var(--glass-border)] bg-slate-100/60 dark:bg-slate-800/60 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 transition-all" 
-                   placeholder="Search snacks, drinks, magiee, chocolates..." 
+                   placeholder="${isWinter ? 'Search for snacks, pasta, coffee...' : 'Search snacks, drinks, magiee, chocolates...'}" 
                    type="text" 
                    id="desktop-search" 
                    autocomplete="off">
@@ -988,19 +1169,19 @@ window.pages.home = async function () {
 
         <!-- Quick Actions (Theme, Orders, Cart, Profile) -->
         <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <!-- Install App Shortcut (Visible on both Mobile & Desktop) -->
+            <!-- Install App Shortcut -->
             <button type="button" 
                     id="btn-header-install-app" 
                     onclick="window.showInstallPrompt()" 
-                    class="btn-install-app clay-pill px-2.5 py-1 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 border border-emerald-500/30 transition-transform active:scale-95 cursor-pointer flex items-center gap-1.5 shrink-0 shadow-xs" 
+                    class="btn-install-app ${isWinter ? 'hidden lg:flex' : 'flex'} clay-pill px-2.5 py-1 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 border border-emerald-500/30 transition-transform active:scale-95 cursor-pointer items-center gap-1.5 shrink-0 shadow-xs" 
                     title="Install LPUQuick App">
-                <span class="material-symbols-outlined text-sm text-emerald-500">install_mobile</span>
+                <span class="material-symbols-outlined text-sm ${isWinter ? 'text-sky-300' : 'text-emerald-500'}">install_mobile</span>
                 <span class="text-[11px] font-black">Install</span>
             </button>
 
             <!-- Sleek Theme Toggle -->
             <button type="button" 
-                    class="theme-toggle-switch relative inline-flex items-center w-[48px] h-[26px] rounded-full p-[2px] transition-all cursor-pointer select-none clay-pill shrink-0 shadow-xs" 
+                    class="theme-toggle-switch ${isWinter ? 'hidden md:inline-flex' : 'inline-flex'} relative items-center w-[48px] h-[26px] rounded-full p-[2px] transition-all cursor-pointer select-none clay-pill shrink-0 shadow-xs" 
                     role="switch" 
                     aria-checked="false" 
                     title="Toggle Light / Dark Mode"
@@ -1016,106 +1197,135 @@ window.pages.home = async function () {
             <button type="button" 
                     id="btn-header-notifications" 
                     onclick="window.openCustomerNotificationsModal()" 
-                    class="clay-pill w-8 h-8 flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95 relative cursor-pointer" 
+                    class="clay-pill ${isWinter ? 'w-9 h-9 md:w-8 md:h-8' : 'w-8 h-8'} flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95 relative cursor-pointer" 
                     title="Campus Announcements & Offers">
-                <span class="material-symbols-outlined text-base text-amber-500">notifications</span>
+                <span class="material-symbols-outlined text-base ${isWinter ? 'text-sky-100' : 'text-amber-500'}">notifications</span>
                 <span id="header-notif-badge" class="absolute -top-1 -right-1 bg-rose-500 text-white text-[8px] font-black min-w-[14px] h-[14px] px-0.5 rounded-full flex items-center justify-center hidden border border-white dark:border-slate-900">0</span>
             </button>
 
             <!-- Orders Shortcut -->
-            <a href="#/orders" class="clay-pill w-8 h-8 flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95" title="My Orders">
+            <a href="#/orders" class="clay-pill ${isWinter ? 'hidden lg:flex' : 'flex'} w-8 h-8 items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95" title="My Orders">
                 <span class="material-symbols-outlined text-base">receipt_long</span>
             </a>
 
             <!-- Cart Shortcut with Live Badge -->
-            <a href="#/cart" class="clay-pill w-8 h-8 flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95 relative" title="Cart">
+            <a href="#/cart" class="clay-pill ${isWinter ? 'hidden md:flex' : 'flex'} w-8 h-8 items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95 relative" title="Cart">
                 <span class="material-symbols-outlined text-base">shopping_cart</span>
-                <span id="desktop-header-cart-count" class="global-cart-count-badge absolute -top-1 -right-1 bg-emerald text-white text-[9px] font-black min-w-[16px] h-[16px] px-1 rounded-full flex items-center justify-center shadow-xs hidden border border-white dark:border-slate-900">0</span>
+                <span id="desktop-header-cart-count" class="global-cart-count-badge absolute -top-1 -right-1 bg-rose-500 text-white text-[9px] font-black min-w-[16px] h-[16px] px-1 rounded-full flex items-center justify-center shadow-xs hidden border border-white dark:border-slate-900">0</span>
             </a>
 
             <!-- Profile Shortcut -->
-            <a href="#/settings" class="clay-pill w-8 h-8 flex items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95" title="Settings">
+            <a href="#/settings" class="clay-pill ${isWinter ? 'hidden md:flex' : 'flex'} w-8 h-8 items-center justify-center text-slate-700 dark:text-slate-300 hover:text-emerald transition-transform active:scale-95" title="Settings">
                 <span class="material-symbols-outlined text-base">account_circle</span>
             </a>
         </div>
+
+        ${isWinter ? `
+        <!-- Mobile Quick Menu Popover Drawer (Non-intrusive, accessible on mobile header menu tap) -->
+        <div id="wl-mobile-drawer" class="hidden md:hidden absolute top-full left-0 mt-2 w-64 rounded-2xl p-3 bg-sky-950/95 border border-sky-200/45 shadow-2xl backdrop-blur-2xl z-50 space-y-2 text-white">
+            <button type="button" onclick="window.openAddressModal(); document.getElementById('wl-mobile-drawer')?.classList.add('hidden');" class="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">
+                <span class="flex items-center gap-2"><span class="material-symbols-outlined text-sm text-sky-300">location_on</span><span>Hostel: ${address}</span></span>
+                <span class="text-sky-300 text-[10px]">Change</span>
+            </button>
+            <button type="button" onclick="window.toggleTheme();" class="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">
+                <span class="flex items-center gap-2"><span class="material-symbols-outlined text-sm text-sky-300">contrast</span><span>Toggle Light / Dark</span></span>
+            </button>
+            <button type="button" onclick="window.showInstallPrompt(); document.getElementById('wl-mobile-drawer')?.classList.add('hidden');" class="btn-install-app w-full flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">
+                <span class="material-symbols-outlined text-sm text-sky-300">install_mobile</span><span>Install App</span>
+            </button>
+            <div class="grid grid-cols-3 gap-1.5 pt-1 border-t border-sky-200/20 text-[10px] font-bold text-center">
+                <a href="#/categories" class="py-1.5 rounded-lg bg-white/10">Categories</a>
+                <a href="#/orders" class="py-1.5 rounded-lg bg-white/10">Orders</a>
+                <a href="#/settings" class="py-1.5 rounded-lg bg-white/10">Profile</a>
+            </div>
+        </div>` : ''}
     </header>
 
+    ${isWinter ? `
+    <!-- Winterland Desktop Horizontal Category Bar (Matches Reference Screen Directly Below Header) -->
+    <div class="hidden md:block max-w-7xl mx-auto px-6 lg:px-10 pt-2.5">
+        <nav id="winterland-top-catbar" class="winterland-catbar rounded-2xl px-4 py-1.5 flex items-center justify-around gap-2">
+            <button type="button" class="wl-cat-tab active px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer" data-wl-cat="all">
+                <span class="material-symbols-outlined text-base">grid_view</span>
+                <span>All</span>
+            </button>
+            <button type="button" class="wl-cat-tab px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer" data-wl-cat="lpq-food">
+                <span class="material-symbols-outlined text-base">ramen_dining</span>
+                <span>Instant Food</span>
+            </button>
+            <button type="button" class="wl-cat-tab px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer" data-wl-cat="snacks">
+                <span class="material-symbols-outlined text-base">cookie</span>
+                <span>Snacks</span>
+            </button>
+            <button type="button" class="wl-cat-tab px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer" data-wl-cat="drinks">
+                <span class="material-symbols-outlined text-base">local_cafe</span>
+                <span>Beverages</span>
+            </button>
+            <button type="button" class="wl-cat-tab px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer" data-wl-cat="others">
+                <span class="material-symbols-outlined text-base">shopping_bag</span>
+                <span>Essentials</span>
+            </button>
+            <button type="button" class="wl-cat-tab px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer" data-wl-cat="offers">
+                <span class="material-symbols-outlined text-base">percent</span>
+                <span>Offers</span>
+            </button>
+        </nav>
+    </div>` : ''}
+
     <!-- Main Content Container -->
-    <main class="pt-4 sm:pt-5 px-2.5 sm:px-6 lg:px-10 max-w-7xl mx-auto space-y-5 sm:space-y-6">
+    <main class="${isWinter ? 'pt-0 md:pt-4 space-y-2.5 sm:space-y-5' : 'pt-3 sm:pt-4 space-y-4 sm:space-y-5'} px-2.5 sm:px-6 lg:px-10 max-w-7xl mx-auto">
+        ${isWinter ? `
+        ${window.renderWinterlandHeroHTML(address, { deliveryTime: liveDeliveryEta, handlingFee: liveHandlingFee })}
+
+        <!-- Store Closed / Reopening Notice Sits Cleanly Below Hero Under Winterland -->
+        <div id="store-closed-banner-slot" class="hidden"></div>` : `
         <!-- Store Closed / Reopening Hero Alert Slot -->
-        <div id="store-closed-banner-slot" class="hidden"></div>
+        <div id="store-closed-banner-slot" class="hidden"></div>`}
 
-        <!-- ============================================================
-             NEXT-GEN PROMOTIONAL BANNER CAROUSEL (SWIPEABLE & AUTO-SLIDING)
-             ============================================================ -->
-        <section class="hero-carousel-container relative overflow-hidden w-full rounded-3xl" id="hero-banner-carousel" style="position: relative; overflow: hidden; width: 100%; border-radius: 1.5rem; user-select: none; box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.12), 0 4px 12px -2px rgba(0, 0, 0, 0.06); touch-action: pan-y pinch-zoom;">
-            <!-- Left & Right Arrow Navigation (Visible on laptop / desktop hover, hidden on mobile) -->
-            <button type="button" class="hero-carousel-arrow hero-carousel-prev hidden sm:flex" id="carousel-prev-btn" aria-label="Previous Slide">
-                <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"></path></svg>
-            </button>
-            <button type="button" class="hero-carousel-arrow hero-carousel-next hidden sm:flex" id="carousel-next-btn" aria-label="Next Slide">
-                <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
-            </button>
+        ${isWinter ? `
 
-            <!-- Carousel Slides Track (Strict horizontal flex-row) -->
-            <div class="hero-carousel-track flex flex-row flex-nowrap w-full" id="carousel-track" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100% !important; transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1) !important; will-change: transform !important;">
-                ${carouselSlidesHTML}
-            </div>
-
-            <!-- Bottom Pagination Dots -->
-            <div class="hero-carousel-dots" id="carousel-dots">
-                ${carouselDotsHTML}
-            </div>
+        <!-- Mobile Quick-Access Category Row (4 Frosted Tiles Matching Reference Left Frame) -->
+        <section id="winterland-mobile-cats" class="md:hidden grid grid-cols-4 gap-2 pt-0.5">
+            ${mobileQuickCats.map(mc => `
+            <button type="button" class="wl-cat-tab wl-mobile-cat-tile rounded-2xl px-1.5 py-2 flex flex-col items-center justify-center gap-1 cursor-pointer" data-wl-cat="${mc.id}">
+                <div class="w-11 h-11 rounded-xl flex items-center justify-center overflow-hidden">
+                    <img src="${mc.wlImg || window.safeClientImageUrl(mc.catObj?.img, '/icon-192.png')}" alt="${mc.label}" class="w-10 h-10 object-contain drop-shadow-sm" onerror="this.onerror=null; this.src='/icon-192.png';">
+                </div>
+                <span class="text-[10.5px] font-extrabold text-[#0b2247] leading-tight truncate w-full text-center">${mc.label}</span>
+            </button>`).join('')}
         </section>
 
-        <!-- Bento Highlights Row (Flat ₹0 & Discreet Packaging) -->
-        <section class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-            <div class="bento-tile p-4 sm:p-5 flex items-center justify-between gap-3" style="background: radial-gradient(circle at 10% 50%, rgba(245, 158, 11, 0.18), transparent 70%), var(--glass-bg);">
-                <div class="space-y-1">
-                    <span class="liquid-badge text-[9px] font-black px-2 py-0.5">CAMPUS PERK</span>
-                    <h3 class="text-sm font-black text-slate-900 dark:text-white tracking-tight">Zero Delivery Fees Forever</h3>
-                    <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Free 3-minute delivery to any room.</p>
-                </div>
-                <div class="w-10 h-10 rounded-2xl clay-card text-amber-500 flex items-center justify-center shrink-0 shadow-xs">
-                    <span class="material-symbols-outlined text-xl">local_shipping</span>
-                </div>
-            </div>
-            <div class="bento-tile p-4 sm:p-5 flex items-center justify-between gap-3" style="background: radial-gradient(circle at 90% 50%, rgba(6, 182, 212, 0.18), transparent 70%), var(--glass-bg);">
-                <div class="space-y-1">
-                    <span class="clay-pill px-2.5 py-0.5 text-[9px] font-bold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 border border-cyan-500/25">100% PRIVATE</span>
-                    <h3 class="text-sm font-black text-slate-900 dark:text-white tracking-tight">Discreet Opaque Packaging</h3>
-                    <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Sealed bags for complete privacy.</p>
-                </div>
-                <div class="w-10 h-10 rounded-2xl clay-card text-cyan-500 flex items-center justify-center shrink-0 shadow-xs">
-                    <span class="material-symbols-outlined text-xl">shield</span>
-                </div>
-            </div>
-        </section>
-
-        <!-- High-Visibility In-Feed Install Card (Blinkit/Zepto PWA Style) -->
-        <section class="btn-install-app p-4 sm:p-5 rounded-3xl border-2 border-emerald-500/40 dark:border-emerald-500/30 bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-emerald-600/15 dark:from-emerald-950/40 dark:to-teal-950/30 backdrop-blur-xl shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 transition-all cursor-pointer select-none" onclick="window.showInstallPrompt()">
-            <div class="flex items-center gap-3.5 min-w-0">
-                <div class="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30 shrink-0">
-                    <svg class="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
-                </div>
-                <div class="space-y-0.5 min-w-0">
-                    <div class="flex items-center gap-2">
-                        <h3 class="text-sm sm:text-base font-black text-slate-900 dark:text-white tracking-tight">Install LPUQuick Real App</h3>
-                        <span class="liquid-badge text-[9px] font-black px-2 py-0.5 bg-emerald-500 text-white">⚡ APK & WebAPK</span>
-                    </div>
-                    <p class="text-xs text-slate-600 dark:text-slate-300 font-medium leading-relaxed">
-                        Download official Android APK or 1-Tap install to your phone's App Drawer for lightning-fast 3-min delivery & live hostel tracking.
-                    </p>
-                </div>
-            </div>
-            <div class="w-full sm:w-auto flex items-center justify-end shrink-0">
-                <button type="button" onclick="event.stopPropagation(); window.showInstallPrompt()" class="w-full sm:w-auto clay-btn clay-btn-primary px-4 py-2 sm:py-2.5 rounded-xl font-black text-xs text-white shadow-md active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer transition-all">
-                    <svg class="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                    <span>Get Real App</span>
+        <!-- Winter Specials Showcase Tray (6 Cards in 1 Row Desktop / 3 Cards Mobile + Live Real Data) -->
+        ${winterSpecialCardsHTML ? `
+        <section id="winterland-specials-section" class="winterland-specials-tray rounded-3xl p-2.5 sm:p-4 md:p-5 space-y-2 sm:space-y-3">
+            <div class="flex items-center justify-between gap-2 px-0.5">
+                <h2 class="text-[13.5px] sm:text-xl font-black text-slate-900 tracking-tight flex items-center gap-1 whitespace-nowrap">
+                    <span>LpuQuick Winter Specials</span>
+                    <span>❄️</span>
+                </h2>
+                <button type="button" class="text-[11px] sm:text-sm font-black text-sky-900 hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer home-shelf-link" data-target-cat="${hasFoodProducts ? 'lpq-food' : 'all'}">
+                    <span>View All</span>
+                    <span class="material-symbols-outlined text-sm">chevron_right</span>
                 </button>
             </div>
-        </section>
+            <div id="winterland-specials-grid" class="flex overflow-x-auto no-scrollbar snap-x gap-2 sm:gap-3 md:grid md:grid-cols-3 lg:grid-cols-6">
+                ${winterSpecialCardsHTML}
+            </div>
+            <div id="wl-specials-dots" class="flex md:hidden items-center justify-center gap-1.5 pt-0.5">
+                <span class="w-2 h-2 rounded-full bg-sky-600 transition-all" data-wl-dot="0"></span>
+                <span class="w-1.5 h-1.5 rounded-full bg-sky-900/30 transition-all" data-wl-dot="1"></span>
+                <span class="w-1.5 h-1.5 rounded-full bg-sky-900/30 transition-all" data-wl-dot="2"></span>
+                <span class="w-1.5 h-1.5 rounded-full bg-sky-900/30 transition-all" data-wl-dot="3"></span>
+            </div>
+        </section>` : ''}
 
+        <!-- Explore Winter Favourites Banner -->
+        ${typeof window.renderWinterlandExploreBannerHTML === 'function' ? window.renderWinterlandExploreBannerHTML() : ''}
+        ` : ''}
+
+        ${isWinter ? '' : promoCarouselBentoInstallHTML}
+
+        ${isWinter ? '' : `
                 <!-- Grand Happy Diwali Festive Showcase Banner (Visual Match to Reference Screen 2) -->
         <section class="w-full pt-1" id="diwali-grand-hero-section">
             <div id="diwali-grand-hero-banner" class="diwali-grand-banner relative w-full overflow-hidden rounded-3xl p-3 sm:p-5 my-1 text-center select-none shadow-2xl border border-amber-500/40">
@@ -1203,26 +1413,34 @@ window.pages.home = async function () {
                     </div>
                 </div>
             </div>
-        </section>
+        </section>`}
 
         <!-- Mobile Search Capsule (Relocated to sit directly on top of Filters & Sort) -->
-        <section class="md:hidden relative w-full pt-1 z-30" id="mobile-search-container">
-            <div class="relative flex items-center">
-                <button type="button" 
-                        id="btn-mobile-search" 
-                        class="absolute left-3 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center text-slate-400 hover:text-emerald-500 transition-colors cursor-pointer active:scale-90 z-10"
-                        title="Search Catalog">
-                    <span class="material-symbols-outlined text-lg">search</span>
-                </button>
-                <input class="w-full pl-10 pr-10 py-2.5 rounded-2xl border border-[var(--glass-border)] bg-slate-100/70 dark:bg-slate-800/70 backdrop-blur-md text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 shadow-xs font-medium" 
-                       placeholder="Search snacks, drinks, magiee, chips..." 
-                       type="text" 
-                       id="mobile-search" 
-                       autocomplete="off">
-                <button type="button" 
-                        id="btn-clear-mobile-search" 
-                        class="hidden absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center text-xs font-bold transition-all cursor-pointer active:scale-90 z-10"
-                        title="Clear search">✕</button>
+        <section class="md:hidden relative w-full pt-0.5 z-30" id="mobile-search-container">
+            <div class="flex items-center gap-2">
+                ${isWinter ? `
+                <button type="button" id="btn-mobile-address" onclick="window.openAddressModal()" class="winterland-mobile-loc-chip clay-pill px-2.5 py-2.5 rounded-2xl text-[11px] font-black flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 shadow-xs" title="Change Hostel">
+                    <span class="material-symbols-outlined text-sm text-sky-600">location_on</span>
+                    <span class="max-w-[74px] truncate">${address}</span>
+                    <span class="material-symbols-outlined text-xs text-sky-600">expand_more</span>
+                </button>` : ''}
+                <div class="relative flex-1 flex items-center min-w-0">
+                    <button type="button" 
+                            id="btn-mobile-search" 
+                            class="absolute left-3 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center text-slate-400 hover:text-emerald-500 transition-colors cursor-pointer active:scale-90 z-10"
+                            title="Search Catalog">
+                        <span class="material-symbols-outlined text-lg">search</span>
+                    </button>
+                    <input class="w-full pl-10 pr-9 py-2.5 rounded-2xl border border-[var(--glass-border)] bg-slate-100/70 dark:bg-slate-800/70 backdrop-blur-md text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 shadow-xs font-medium" 
+                           placeholder="${isWinter ? 'Search for snacks, pasta, coffee...' : 'Search snacks, drinks, magiee, chips...'}" 
+                           type="text" 
+                           id="mobile-search" 
+                           autocomplete="off">
+                    <button type="button" 
+                            id="btn-clear-mobile-search" 
+                            class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center text-xs font-bold transition-all cursor-pointer active:scale-90 z-10"
+                            title="Clear search">✕</button>
+                </div>
             </div>
             <div id="mobile-search-dropdown" class="hidden absolute top-full mt-2 left-0 w-full rounded-2xl shadow-2xl z-50 max-h-80 overflow-y-auto p-2 border border-[var(--glass-border)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl"></div>
         </section>
@@ -1342,17 +1560,32 @@ window.pages.home = async function () {
                         </button>
                     </div>
 
-                    <!-- Category Promo Banner (Cadbury Brownie Style) -->
+                    <!-- Category Promo Banner (Cadbury Brownie / Winterland Frosted Style) -->
                     <div class="category-promo-banner rounded-2xl p-3 sm:p-4 text-white relative overflow-hidden flex items-center justify-between shadow-md" 
                          id="category-promo-banner" 
                          style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #064e3b 100%);">
+                        ${isWinter ? `
+                        <svg class="winterland-promo-pines" viewBox="0 0 800 140" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                            <g fill="#123a72" opacity="0.55">
+                                <path d="M290 140 L315 72 L340 140 Z"/><path d="M335 140 L368 48 L401 140 Z"/><path d="M392 140 L418 78 L444 140 Z"/>
+                                <path d="M450 140 L482 54 L514 140 Z"/><path d="M510 140 L538 74 L566 140 Z"/>
+                            </g>
+                            <g fill="#f0f9ff" opacity="0.88">
+                                <path d="M353 86 L368 48 L383 86 L375 82 L368 90 L360 82 Z"/>
+                                <path d="M468 90 L482 54 L496 90 L489 86 L482 94 L475 86 Z"/>
+                                <circle cx="310" cy="36" r="2"/><circle cx="425" cy="24" r="1.8"/><circle cx="535" cy="32" r="2.2"/>
+                                <circle cx="615" cy="28" r="1.5"/><circle cx="245" cy="28" r="1.6"/>
+                            </g>
+                            <path d="M0 124 Q 200 108, 400 124 T 800 118 L800 140 L0 140 Z" fill="#dbeafe" opacity="0.32"/>
+                        </svg>
+                        ` : ''}
                         <div class="space-y-1 z-10 max-w-[65%]">
                             <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/15 backdrop-blur-md text-[9px] font-black tracking-wider uppercase">
-                                <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-                                <span id="promo-badge-text">🪔 DIWALI SPECIAL</span>
+                                <span class="w-1.5 h-1.5 rounded-full ${isWinter ? 'bg-sky-300' : 'bg-amber-400'} animate-pulse"></span>
+                                <span id="promo-badge-text">${isWinter ? '❄️ LpuQuick Winter Specials' : '🪔 DIWALI SPECIAL'}</span>
                             </div>
-                            <h3 class="text-sm sm:text-base font-black tracking-tight text-white" id="promo-title">Diwali Sweets & Fresh Snacks</h3>
-                            <p class="text-[11px] sm:text-xs text-amber-200/90 line-clamp-1 font-medium" id="promo-subtitle">Celebrate with hot cooked maggie & festive treats in 8 mins.</p>
+                            <h3 class="text-sm sm:text-base font-black tracking-tight text-white" id="promo-title">${isWinter ? 'Explore Winter Favourites' : 'Diwali Sweets & Fresh Snacks'}</h3>
+                            <p class="text-[11px] sm:text-xs ${isWinter ? 'text-sky-100/95' : 'text-amber-200/90'} line-clamp-1 font-medium" id="promo-subtitle">${isWinter ? 'Cold Nights. Hot Bites. Quick Delivery across your campus.' : 'Celebrate with hot cooked maggie & festive treats in 8 mins.'}</p>
                             <div class="pt-1">
                                 <a href="#home-main-products-grid" class="inline-block px-3.5 py-1 rounded-full bg-white text-slate-900 text-[11px] sm:text-xs font-black hover:bg-slate-100 transition-transform active:scale-95 shadow-xs cursor-pointer" id="promo-shop-now-btn">
                                     Shop now
@@ -1361,7 +1594,7 @@ window.pages.home = async function () {
                         </div>
                         <div class="relative w-24 h-18 sm:w-32 sm:h-22 shrink-0 flex items-center justify-center">
                                                         <img src="https://images.unsplash.com/photo-1542838132-92c53300491e?w=320&auto=format&fit=crop&q=80" alt="Featured" loading="lazy" decoding="async" class="max-h-full max-w-full object-contain drop-shadow-xl" id="promo-image">
-                            <!-- Glowing Diya on Rangoli Base (Exact Visual Match to Screen 2) -->
+                            ${isWinter ? '' : `<!-- Glowing Diya on Rangoli Base (Exact Visual Match to Screen 2) -->
                             <div class="absolute -bottom-1 -left-2 sm:-left-3 z-20 pointer-events-none drop-shadow-[0_0_12px_rgba(245,158,11,0.95)]">
                                 <svg viewBox="0 0 36 36" class="w-8 h-8 sm:w-10 sm:h-10">
                                     <ellipse cx="18" cy="27" rx="14" ry="4" fill="url(#baseRangoliGrad)" opacity="0.85"/>
@@ -1371,12 +1604,12 @@ window.pages.home = async function () {
                                     <path class="diya-flame-flicker" d="M18 5 C16 9, 14 11.5, 15.5 14.5 C16.5 16.5, 19.5 16.5, 20.5 14.5 C22 11.5, 20 9, 18 5 Z" fill="url(#diyaFlameGrad)"/>
                                     <ellipse class="diya-flame-core" cx="18" cy="14" rx="1.5" ry="2.5" fill="#ffffff" opacity="0.95"/>
                                 </svg>
-                            </div>
+                            </div>`}
                         </div>
                     </div>
 
-                    <!-- Highlighted LPU Quick Food (Maggi / Cooked Food Section at top of All Section) -->
-                    <div id="home-highlighted-food-section" class="category-food-highlight rounded-2xl p-3 sm:p-4 border-2 border-amber-500/40 bg-gradient-to-br from-amber-500/15 via-orange-500/10 to-emerald-950/20 dark:from-amber-950/40 dark:via-orange-950/30 dark:to-slate-900/40 backdrop-blur-xl shadow-lg space-y-3 transition-all ${hasFoodProducts ? '' : 'hidden'}">
+                    <!-- Highlighted LPU Quick Food (Shown directly when non-Winterland; Winterland uses Winter Specials tray above) -->
+                    <div id="home-highlighted-food-section" class="category-food-highlight rounded-2xl p-3 sm:p-4 border-2 border-amber-500/40 bg-gradient-to-br from-amber-500/15 via-orange-500/10 to-emerald-950/20 dark:from-amber-950/40 dark:via-orange-950/30 dark:to-slate-900/40 backdrop-blur-xl shadow-lg space-y-3 transition-all ${hasFoodProducts && !isWinter ? '' : 'hidden'}">
                         <div class="flex items-center justify-between gap-2">
                             <div class="flex items-center gap-2.5 min-w-0">
                                 <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center text-base sm:text-lg shadow-md shrink-0">
@@ -1557,6 +1790,8 @@ window.pages.home = async function () {
             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-x-3 gap-y-3.5 sm:gap-x-3.5 sm:gap-y-4">${snackCards}</div>
         </section>
         ` : ''}
+
+        ${isWinter ? promoCarouselBentoInstallHTML + mobileSmartBannerHTML : ''}
     </main>
 
     ${typeof window.renderBottomNav === 'function' ? window.renderBottomNav('home') : `
@@ -1599,7 +1834,9 @@ window.pageInits.home = function () {
     let currentSearchQuery = '';
 
     let isVegOnly = false;
+    let isOffersOnly = false;
     let currentSort = 'relevance';
+    const isWinterRuntime = Boolean(typeof window !== 'undefined' && typeof window.isWinterlandThemeActive === 'function' && window.isWinterlandThemeActive());
 
     function applyFilters() {
         if (!mainGrid) return;
@@ -1613,13 +1850,17 @@ window.pageInits.home = function () {
             const cardCat = card.dataset.category;
             const title = (card.querySelector('h3')?.textContent || '').toLowerCase();
             const isVeg = card.dataset.veg === '1';
+            const hasDiscount = card.dataset.discount === '1';
 
             // If user typed a search query, search across ALL categories in store
-            const matchesCategory = (!query && currentCategory !== 'all') ? (cardCat === currentCategory) : (currentCategory === 'all' ? (cardCat !== 'lpq-food') : true);
+            const matchesCategory = (!query && currentCategory !== 'all')
+                ? (currentCategory === 'beverages' ? (cardCat === 'drinks' || cardCat === 'juices') : (cardCat === currentCategory))
+                : (currentCategory === 'all' ? (cardCat !== 'lpq-food') : true);
             const matchesSearch = (!query || title.includes(query) || (cardCat && cardCat.includes(query)));
             const matchesVeg = (!isVegOnly || isVeg);
+            const matchesOffers = (!isOffersOnly || hasDiscount);
 
-            if (matchesCategory && matchesSearch && matchesVeg) {
+            if (matchesCategory && matchesSearch && matchesVeg && matchesOffers) {
                 card.classList.remove('hidden');
                 card.style.removeProperty('display');
                 visibleCount++;
@@ -1705,7 +1946,9 @@ window.pageInits.home = function () {
         const emptyDesc = document.getElementById('empty-state-desc');
         const catBadge = document.getElementById('active-cat-count-badge');
         const activeCatBadge = document.getElementById('active-category-badge');
-        const catObj = STORE_CATEGORIES.find(c => c.id === currentCategory) || STORE_CATEGORIES[0];
+        const catObj = currentCategory === 'beverages'
+            ? { ...(STORE_CATEGORIES.find(c => c.id === 'drinks') || STORE_CATEGORIES[0]), id: 'beverages', name: 'Beverages & Juices', emoji: '🥤' }
+            : (STORE_CATEGORIES.find(c => c.id === currentCategory) || STORE_CATEGORIES[0]);
 
         // Update active category title & subtitle with live search state
         const titleEl = document.getElementById('active-category-title');
@@ -1759,7 +2002,7 @@ window.pageInits.home = function () {
         // Toggle highlighted food section at top of 'all'
         const foodHighlightSec = document.getElementById('home-highlighted-food-section');
         if (foodHighlightSec) {
-            if (currentCategory === 'all' && !query) {
+            if (!isWinterRuntime && currentCategory === 'all' && !query && !isOffersOnly) {
                 foodHighlightSec.classList.remove('hidden');
                 foodHighlightSec.style.removeProperty('display');
             } else {
@@ -1768,10 +2011,10 @@ window.pageInits.home = function () {
             }
         }
 
-        // Toggle secondary shelves: only visible when 'all' and no search/veg filter
+        // Toggle secondary shelves: only visible when 'all' and no search/veg/offers filter
         const shelves = document.querySelectorAll('.category-secondary-shelf');
         shelves.forEach(s => {
-            if (currentCategory === 'all' && !query && !isVegOnly) {
+            if (currentCategory === 'all' && !query && !isVegOnly && !isOffersOnly) {
                 s.classList.remove('hidden');
                 s.style.removeProperty('display');
             } else {
@@ -1781,32 +2024,51 @@ window.pageInits.home = function () {
         });
     }
 
-    function selectCategory(catId) {
-        currentCategory = catId;
+    function selectCategory(catId, opts = {}) {
+        const scrollToCatalog = Boolean(opts.scrollToCatalog);
+        const visualWlCat = opts.visualWlCat || catId;
+        if (catId === 'offers') {
+            isOffersOnly = true;
+            currentCategory = 'all';
+        } else {
+            isOffersOnly = false;
+            currentCategory = catId;
+        }
 
-        // Update active class on vertical category rail & compatibility aliases
+        document.querySelectorAll('.wl-cat-tab').forEach(tab => {
+            tab.classList.toggle('active', tab.dataset.wlCat === visualWlCat);
+        });
+
+        // Update active class on vertical category rail & compatibility aliases (horizontal rail scroll only so vertical page scroll never glitches)
         document.querySelectorAll('.category-rail-item, .category-sidebar-item, .category-mobile-pill').forEach(item => {
-            if (item.dataset.catId === catId) {
+            if (item.dataset.catId === currentCategory && !isOffersOnly) {
                 item.classList.add('active');
-                try {
-                    item.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                } catch (e) { }
+                const hRail = item.closest('.vertical-category-rail');
+                if (hRail && hRail.scrollWidth > hRail.clientWidth) {
+                    try {
+                        hRail.scrollTo({ left: Math.max(0, item.offsetLeft - 16), behavior: 'smooth' });
+                    } catch (e) { }
+                }
             } else {
                 item.classList.remove('active');
             }
         });
 
         // Update active category header
-        const catObj = STORE_CATEGORIES.find(c => c.id === catId) || STORE_CATEGORIES[0];
+        const catObj = currentCategory === 'beverages'
+            ? { ...(STORE_CATEGORIES.find(c => c.id === 'drinks') || STORE_CATEGORIES[0]), id: 'beverages', name: 'Beverages & Juices', emoji: '🥤' }
+            : (STORE_CATEGORIES.find(c => c.id === currentCategory) || STORE_CATEGORIES[0]);
         const emojiEl = document.getElementById('active-category-emoji');
         const titleEl = document.getElementById('active-category-title');
         const subtitleEl = document.getElementById('active-category-subtitle');
-        if (emojiEl) emojiEl.textContent = catObj.emoji;
-        if (titleEl) titleEl.textContent = catObj.id === 'all' ? 'All Products' : (catObj.id === 'lpq-food' ? "LPU Quick Food" : catObj.name);
+        if (emojiEl) emojiEl.textContent = isOffersOnly ? '🏷️' : catObj.emoji;
+        if (titleEl) titleEl.textContent = isOffersOnly ? 'Winter Offers & Deals' : (catObj.id === 'all' ? 'All Products' : (catObj.id === 'lpq-food' ? "LPU Quick Food" : catObj.name));
         if (subtitleEl) {
-            subtitleEl.textContent = catObj.id === 'all'
-                ? `Showing all available products in ${getHomeHostelDisplayName()} Campus Hub`
-                : `Showing ${catObj.name} in ${getHomeHostelDisplayName()} Campus Hub`;
+            subtitleEl.textContent = isOffersOnly
+                ? `Showing discounted products in ${getHomeHostelDisplayName()} Campus Hub`
+                : (catObj.id === 'all'
+                    ? `Showing all snacks & essentials in ${getHomeHostelDisplayName()} Campus Hub`
+                    : `Showing ${catObj.name} in ${getHomeHostelDisplayName()} Campus Hub`);
         }
 
         // Update Promo Banner (Cadbury Brownie Style)
@@ -1815,11 +2077,19 @@ window.pageInits.home = function () {
         const promoSubtitle = document.getElementById('promo-subtitle');
         const promoBadge = document.getElementById('promo-badge-text');
         const promoImg = document.getElementById('promo-image');
+        const isWinterPromo = Boolean(typeof window !== 'undefined' && typeof window.isWinterlandThemeActive === 'function' && window.isWinterlandThemeActive());
         if (catObj?.banner) {
-            if (promoBanner) promoBanner.style.background = catObj.banner.bg;
-            if (promoTitle) promoTitle.textContent = catObj.banner.title;
-            if (promoSubtitle) promoSubtitle.textContent = catObj.banner.subtitle;
-            if (promoBadge) promoBadge.textContent = catObj.banner.tag;
+            if (isWinterPromo && catObj.id === 'all') {
+                if (promoBanner) promoBanner.style.background = 'linear-gradient(135deg, #071e46 0%, #0e3b75 55%, #1d5ca8 100%)';
+                if (promoTitle) promoTitle.textContent = 'Explore Winter Favourites';
+                if (promoSubtitle) promoSubtitle.textContent = 'Cold Nights. Hot Bites. Quick Delivery across your campus.';
+                if (promoBadge) promoBadge.textContent = '❄️ LpuQuick Winter Specials';
+            } else {
+                if (promoBanner) promoBanner.style.background = catObj.banner.bg;
+                if (promoTitle) promoTitle.textContent = catObj.banner.title;
+                if (promoSubtitle) promoSubtitle.textContent = catObj.banner.subtitle;
+                if (promoBadge) promoBadge.textContent = catObj.banner.tag;
+            }
             if (promoImg) {
                 promoImg.src = catObj.banner.img;
                 promoImg.alt = catObj.banner.title;
@@ -1828,24 +2098,88 @@ window.pageInits.home = function () {
 
         applyFilters();
 
-        // On mobile, scroll to catalog section if user tapped category
+        // Scroll cleanly to #shop-catalog-section when requested or on mobile category tap
         const catalogSec = document.getElementById('shop-catalog-section');
-        if (catalogSec && window.innerWidth < 1024) {
+        if (catalogSec && (scrollToCatalog || window.innerWidth < 1024)) {
             const rect = catalogSec.getBoundingClientRect();
-            if (rect.top < 0 || rect.top > 300) {
-                window.scrollTo({ top: window.scrollY + rect.top - 65, behavior: 'smooth' });
+            if (scrollToCatalog || rect.top < 0 || rect.top > 300) {
+                window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 64), behavior: 'smooth' });
             }
         }
     }
     window.selectHomeCategory = selectCategory;
 
-    // Bind category click on vertical category rail & aliases
+    // Bind category click on vertical category rail, horizontal top bar & mobile tiles
     document.querySelectorAll('.category-rail-item, .category-sidebar-item, .category-mobile-pill').forEach(btn => {
         btn.onclick = () => {
             const catId = btn.dataset.catId;
             if (catId) selectCategory(catId);
         };
     });
+    document.querySelectorAll('.wl-cat-tab').forEach(tab => {
+        tab.onclick = () => {
+            const catId = tab.dataset.wlCat;
+            if (!catId) return;
+            // Tapping Winterland "Snacks" displays the full All-store catalog (all categories except LPU Quick Instant Food) and scrolls to #shop-catalog-section
+            // Tapping "Beverages" includes both Drinks & Juices
+            const resolvedCat = catId === 'snacks' ? 'all' : (catId === 'drinks' ? 'beverages' : catId);
+            const visualTab = catId === 'snacks' && tab.closest('#winterland-top-catbar') ? 'all' : catId;
+            selectCategory(resolvedCat, { scrollToCatalog: catId !== 'all', visualWlCat: visualTab });
+        };
+    });
+
+    // Bind mobile Winterland drawer & live checkout handling fee display
+    if (isWinterRuntime) {
+        const dockNav = document.querySelector('nav.liquid-dock-pill');
+        if (dockNav && dockNav.parentElement && !dockNav.parentElement.id) {
+            dockNav.parentElement.id = 'global-bottom-nav-dock';
+        }
+    }
+    const wlMenuBtn = document.getElementById('btn-wl-mobile-menu');
+    const wlDrawer = document.getElementById('wl-mobile-drawer');
+    if (wlMenuBtn && wlDrawer) {
+        wlMenuBtn.onclick = (e) => {
+            e.stopPropagation();
+            wlDrawer.classList.toggle('hidden');
+        };
+        document.addEventListener('click', (e) => {
+            if (!wlDrawer.classList.contains('hidden') && !wlDrawer.contains(e.target) && e.target !== wlMenuBtn) {
+                wlDrawer.classList.add('hidden');
+            }
+        });
+    }
+
+    const wlSpecGrid = document.getElementById('winterland-specials-grid');
+    const wlSpecDots = document.querySelectorAll('#wl-specials-dots [data-wl-dot]');
+    if (wlSpecGrid && wlSpecDots.length >= 2) {
+        wlSpecGrid.addEventListener('scroll', () => {
+            const maxScroll = Math.max(1, wlSpecGrid.scrollWidth - wlSpecGrid.clientWidth);
+            const ratio = Math.min(1, Math.max(0, wlSpecGrid.scrollLeft / maxScroll));
+            const activeIdx = Math.round(ratio * (wlSpecDots.length - 1));
+            wlSpecDots.forEach((dot, i) => {
+                const isActive = i === activeIdx;
+                dot.classList.toggle('w-2', isActive);
+                dot.classList.toggle('h-2', isActive);
+                dot.classList.toggle('bg-sky-600', isActive);
+                dot.classList.toggle('w-1.5', !isActive);
+                dot.classList.toggle('h-1.5', !isActive);
+                dot.classList.toggle('bg-sky-900/30', !isActive);
+            });
+        }, { passive: true });
+    }
+
+    if (isWinterRuntime && typeof fetch === 'function') {
+        fetch('/api/checkout/settings').then(r => r.ok ? r.json() : null).then(res => {
+            if (res && res.success && res.settings) {
+                window.latestCheckoutSettings = res.settings;
+                try { localStorage.setItem('lpuquick_checkout_settings', JSON.stringify(res.settings)); } catch (e) { }
+                const feeEl = document.getElementById('wl-hero-handling-fee');
+                if (feeEl && res.settings.handling_fee !== undefined && res.settings.handling_fee !== null) {
+                    feeEl.textContent = `₹${Number(res.settings.handling_fee)}`;
+                }
+            }
+        }).catch(() => { });
+    }
 
     // Bind Veg Only Filter Chip
     const vegBtn = document.getElementById('catalog-veg-filter-btn');

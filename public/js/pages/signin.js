@@ -3,6 +3,7 @@ window.pages = window.pages || {};
 window.pageInits = window.pageInits || {};
 
 window.pages.signin = async function() {
+    const isWinter = Boolean(typeof window.isWinterlandThemeActive === 'function' && window.isWinterlandThemeActive());
     return `
 <div class="min-h-screen bg-background text-on-surface flex items-center justify-center py-10 px-4 relative overflow-hidden">
     <!-- Ambient Specular Glow Orbs -->
@@ -14,16 +15,21 @@ window.pages.signin = async function() {
         <!-- Brand Header -->
         <div class="text-center space-y-3">
             <a href="#/" class="inline-flex flex-col items-center justify-center gap-2 group">
-                <div class="glass-panel card-pedestal w-16 h-16 rounded-3xl flex items-center justify-center shadow-2xl group-hover:scale-105 active:scale-95 transition-transform relative overflow-hidden border border-[var(--glass-border)]">
-                    <img src="/logo.png" alt="LPUQuick" class="w-full h-full object-cover rounded-3xl">
+                <div class="relative winterland-logo-wrap">
+                    ${isWinter && typeof window.getWinterlandLogoCapSvg === 'function' ? window.getWinterlandLogoCapSvg('w-9 h-7') : ''}
+                    <div class="glass-panel card-pedestal w-16 h-16 rounded-3xl flex items-center justify-center shadow-2xl group-hover:scale-105 active:scale-95 transition-transform relative overflow-hidden border border-[var(--glass-border)]">
+                        <img src="/logo.png" alt="LPUQuick" class="w-full h-full object-cover rounded-3xl">
+                    </div>
                 </div>
                 <div class="text-center">
                     <span class="text-2xl font-black tracking-tight text-slate-900 dark:text-white">LPUQuick</span>
-                    <span class="block text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest mt-0.5">Campus Express Quick-Commerce</span>
+                    ${isWinter
+                        ? `<span class="block winterland-brand-sub text-xs font-bold mt-0.5">Winterland ❄️</span>`
+                        : `<span class="block text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest mt-0.5">Campus Express Quick-Commerce</span>`}
                 </div>
             </a>
             <p class="text-xs text-slate-500 dark:text-slate-400 font-semibold">
-                3-minute corridor delivery directly to your hostel room
+                ${isWinter ? 'Cold Nights. Hot Bites. Quick Delivery.' : '3-minute corridor delivery directly to your hostel room'}
             </p>
         </div>
 
