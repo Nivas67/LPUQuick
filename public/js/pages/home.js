@@ -984,7 +984,7 @@ window.pages.home = async function () {
         </div>
     </div>`;
 
-    const promoCarouselBentoInstallHTML = `
+    const promoCarouselHTML = `
         <!-- ============================================================
              NEXT-GEN PROMOTIONAL BANNER CAROUSEL (SWIPEABLE & AUTO-SLIDING)
              ============================================================ -->
@@ -1001,10 +1001,11 @@ window.pages.home = async function () {
             <div class="hero-carousel-dots" id="carousel-dots">
                 ${carouselDotsHTML}
             </div>
-        </section>
+        </section>`;
 
+    const bentoHighlightsHTML = `
         <!-- Bento Highlights Row (Flat ₹0 & Discreet Packaging) -->
-        <section class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+        <section class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4" id="home-bento-highlights">
             <div class="bento-tile p-4 sm:p-5 flex items-center justify-between gap-3" style="background: radial-gradient(circle at 10% 50%, ${isWinter ? 'rgba(14, 165, 233, 0.18)' : 'rgba(245, 158, 11, 0.18)'}, transparent 70%), var(--glass-bg);">
                 <div class="space-y-1">
                     <span class="liquid-badge text-[9px] font-black px-2 py-0.5">CAMPUS PERK</span>
@@ -1025,34 +1026,38 @@ window.pages.home = async function () {
                     <span class="material-symbols-outlined text-xl">shield</span>
                 </div>
             </div>
-        </section>
+        </section>`;
 
-        <!-- High-Visibility In-Feed Install Card (Blinkit/Zepto PWA Style) -->
-        <section class="btn-install-app p-4 sm:p-5 rounded-3xl border-2 ${isWinter ? 'border-sky-400/40 bg-gradient-to-r from-sky-900/85 via-blue-900/85 to-sky-950/90 text-white' : 'border-emerald-500/40 dark:border-emerald-500/30 bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-emerald-600/15 dark:from-emerald-950/40 dark:to-teal-950/30'} backdrop-blur-xl shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 transition-all cursor-pointer select-none" onclick="window.showInstallPrompt()">
-            <div class="flex items-center gap-3.5 min-w-0">
-                <div class="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl ${isWinter ? 'bg-sky-500 shadow-sky-500/30' : 'bg-emerald-500 shadow-emerald-500/30'} text-white flex items-center justify-center shadow-lg shrink-0">
-                    <svg class="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
-                </div>
-                <div class="space-y-0.5 min-w-0">
-                    <div class="flex items-center gap-2">
-                        <h3 class="text-sm sm:text-base font-black ${isWinter ? 'text-white' : 'text-slate-900 dark:text-white'} tracking-tight">Install LPUQuick Real App</h3>
-                        <span class="liquid-badge text-[9px] font-black px-2 py-0.5 ${isWinter ? 'bg-sky-500' : 'bg-emerald-500'} text-white">⚡ APK &amp; WebAPK</span>
+    const inFeedInstallCardHTML = `
+        <!-- Download Notification Style App Install Banner (Placed Near Top Above Product Catalog) -->
+        <section id="home-install-app-card" class="btn-install-app rounded-2xl border ${isWinter ? 'border-sky-300/55 text-white shadow-[0_10px_28px_-4px_rgba(2,18,46,0.55)]' : 'border-emerald-500/40 bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-emerald-600/15 dark:from-emerald-950/40 dark:to-teal-950/30'} backdrop-blur-xl px-3 py-2 flex items-center justify-between gap-2 transition-all cursor-pointer select-none" ${isWinter ? 'style="background: linear-gradient(135deg, rgba(6, 25, 62, 0.96) 0%, rgba(15, 52, 110, 0.94) 100%);"' : ''} onclick="window.showInstallPrompt()">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <img src="/logo.png" alt="LPUQuick" class="w-9 h-9 rounded-xl object-cover border ${isWinter ? 'border-sky-200/45' : 'border-emerald-500/30'} shadow-sm shrink-0">
+                <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-xs sm:text-sm font-black ${isWinter ? 'text-white' : 'text-slate-900 dark:text-white'} truncate">LPUQuick Real App</span>
+                        <span class="whitespace-nowrap shrink-0 text-[8.5px] font-black px-1.5 py-0.5 rounded-full ${isWinter ? 'bg-sky-500 text-white' : 'bg-emerald-500 text-white'}">APK</span>
                     </div>
-                    <p class="text-xs ${isWinter ? 'text-sky-100/90' : 'text-slate-600 dark:text-slate-300'} font-medium leading-relaxed">
-                        Download official Android APK or 1-Tap install to your phone's App Drawer for lightning-fast 3-min delivery &amp; live hostel tracking.
+                    <p class="text-[10px] sm:text-xs ${isWinter ? 'text-sky-200' : 'text-slate-600 dark:text-slate-300'} font-semibold truncate">
+                        ⚡ 1-Tap &amp; APK Download • Instant drop
                     </p>
                 </div>
             </div>
-            <div class="w-full sm:w-auto flex items-center justify-end shrink-0">
-                <button type="button" onclick="event.stopPropagation(); window.showInstallPrompt()" class="w-full sm:w-auto clay-btn clay-btn-primary px-4 py-2 sm:py-2.5 rounded-xl font-black text-xs text-white shadow-md active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer transition-all">
-                    <svg class="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                    <span>Get Real App</span>
+            <div class="flex items-center gap-1 shrink-0">
+                <button type="button" onclick="event.stopPropagation(); window.showInstallPrompt()" class="${isWinter ? 'bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500' : 'bg-emerald-600 hover:bg-emerald-500'} active:scale-95 text-white px-2.5 sm:px-3.5 py-1.5 rounded-full font-black text-[11px] shadow-md flex items-center gap-1 cursor-pointer transition-all">
+                    <svg class="w-3.5 h-3.5 text-white shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                    <span>Install</span>
+                </button>
+                <button type="button" onclick="event.stopPropagation(); document.getElementById('home-install-app-card')?.remove()" class="p-1 rounded-full ${isWinter ? 'text-sky-200 hover:text-white hover:bg-white/10' : 'text-slate-400 hover:text-slate-700'}" title="Dismiss" aria-label="Dismiss install banner">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>
             </div>
         </section>`;
 
+    const promoCarouselBentoInstallHTML = `${promoCarouselHTML}\n${bentoHighlightsHTML}\n${inFeedInstallCardHTML}`;
+
     return `
-<div class="min-h-screen pb-52 sm:pb-40 pb-[calc(13rem+env(safe-area-inset-bottom,24px))]">
+<div class="min-h-screen ${isWinter ? 'pb-28 sm:pb-24 pb-[calc(7.5rem+env(safe-area-inset-bottom,16px))]' : 'pb-52 sm:pb-40 pb-[calc(13rem+env(safe-area-inset-bottom,24px))]'}">
     ${isWinter ? '' : mobileSmartBannerHTML}
 
     ${isWinter ? '' : `
@@ -1321,6 +1326,10 @@ window.pages.home = async function () {
 
         <!-- Explore Winter Favourites Banner -->
         ${typeof window.renderWinterlandExploreBannerHTML === 'function' ? window.renderWinterlandExploreBannerHTML() : ''}
+
+        <!-- Download Notification App Bar & Advertisement Carousel (Placed Near Top Above Product Catalog) -->
+        ${inFeedInstallCardHTML}
+        ${promoCarouselHTML}
         ` : ''}
 
         ${isWinter ? '' : promoCarouselBentoInstallHTML}
@@ -1791,7 +1800,7 @@ window.pages.home = async function () {
         </section>
         ` : ''}
 
-        ${isWinter ? promoCarouselBentoInstallHTML + mobileSmartBannerHTML : ''}
+        ${isWinter ? bentoHighlightsHTML : ''}
     </main>
 
     ${typeof window.renderBottomNav === 'function' ? window.renderBottomNav('home') : `
