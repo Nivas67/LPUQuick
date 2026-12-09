@@ -1308,7 +1308,7 @@ window.pages.home = async function () {
                     <span>LpuQuick Winter Specials</span>
                     <span>❄️</span>
                 </h2>
-                <button type="button" class="text-[11px] sm:text-sm font-black text-sky-900 hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer home-shelf-link" data-target-cat="${hasFoodProducts ? 'lpq-food' : 'all'}">
+                <button type="button" class="text-[11px] sm:text-sm font-black text-sky-900 hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer home-shelf-link" data-target-cat="${(inStockFoodItems.length > 0 || (winterSpecialItems[0] && classifyProductCategory(winterSpecialItems[0]) === 'lpq-food')) ? 'lpq-food' : 'all'}">
                     <span>View All</span>
                     <span class="material-symbols-outlined text-sm">chevron_right</span>
                 </button>
@@ -2111,8 +2111,9 @@ window.pageInits.home = function () {
         const catalogSec = document.getElementById('shop-catalog-section');
         if (catalogSec && (scrollToCatalog || window.innerWidth < 1024)) {
             const rect = catalogSec.getBoundingClientRect();
+            const headerOffset = window.innerWidth >= 768 ? 78 : 68;
             if (scrollToCatalog || rect.top < 0 || rect.top > 300) {
-                window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 64), behavior: 'smooth' });
+                window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - headerOffset), behavior: 'smooth' });
             }
         }
     }
@@ -2267,12 +2268,24 @@ window.pageInits.home = function () {
         };
     }
 
-    // Shelf "See all" click triggers
+    // Shelf "View All" / "See all" click triggers — clear active search filter and scroll directly to that category's products
     document.querySelectorAll('.home-shelf-link').forEach(link => {
         link.onclick = (e) => {
             e.preventDefault();
             const cat = link.dataset.targetCat;
-            if (cat) selectCategory(cat);
+            if (!cat) return;
+            if (currentSearchQuery) {
+                currentSearchQuery = '';
+                const dSearch = document.getElementById('desktop-search');
+                const mSearch = document.getElementById('mobile-search');
+                const dClear = document.getElementById('btn-clear-desktop-search');
+                const mClear = document.getElementById('btn-clear-mobile-search');
+                if (dSearch) dSearch.value = '';
+                if (mSearch) mSearch.value = '';
+                if (dClear) dClear.classList.add('hidden');
+                if (mClear) mClear.classList.add('hidden');
+            }
+            selectCategory(cat, { scrollToCatalog: true });
         };
     });
 
