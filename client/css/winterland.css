@@ -450,12 +450,21 @@ html.theme-winterland .winterland-specials-tray {
 html.theme-winterland .wl-special-photo-box {
     background: radial-gradient(circle at 50% 45%, #ffffff 42%, #dbeafe 100%);
     border-bottom: 1px solid rgba(186, 230, 253, 0.78);
+    padding: 0 !important;
 }
 html.theme-winterland .wl-special-card[data-category="lpq-food"] .wl-special-photo-box {
     background: radial-gradient(circle at 50% 55%, #193e78 0%, #071936 100%);
 }
-html.theme-winterland .wl-special-card:not([data-category="lpq-food"]) .wl-special-photo-box img {
-    mix-blend-mode: multiply;
+html.theme-winterland .wl-special-photo-box img {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100% !important;
+    max-height: 100% !important;
+    object-fit: cover !important;
+    object-position: center !important;
+    margin: 0 !important;
+    display: block !important;
+    border-radius: inherit !important;
 }
 html.theme-winterland .wl-steam-overlay {
     position: absolute;

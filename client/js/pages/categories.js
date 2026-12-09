@@ -564,7 +564,7 @@ window.pageInits.categories = async function () {
             <div class="product-card-item product-detail-trigger rounded-2xl p-2.5 sm:p-3 flex flex-col justify-between cursor-pointer group bg-white/75 dark:bg-slate-900/70 border border-[var(--glass-border)] shadow-xs transition-all hover:shadow-md ${isOutOfStock ? 'opacity-75' : ''}" data-product-id="${safeProdId}" data-id="${safeProdId}" data-category="${safeCatId}" data-out-of-stock="${isOutOfStock}">
                 <div>
                     <!-- Image Pedestal Container -->
-                    <div class="card-pedestal h-32 sm:h-36 rounded-xl relative overflow-hidden flex items-center justify-center p-2 mb-2 bg-slate-100/60 dark:bg-slate-800/50 border border-[var(--glass-border)]">
+                    <div class="card-pedestal h-32 sm:h-36 rounded-xl relative overflow-hidden flex items-center justify-center p-0 mb-2 bg-slate-100/60 dark:bg-slate-800/50 border border-[var(--glass-border)]">
                         <!-- Top Badges Row -->
                         <div class="absolute top-2 left-2 z-10 flex flex-col gap-1">
                             ${discountPercent > 0 ? `
@@ -590,7 +590,7 @@ window.pageInits.categories = async function () {
                         </div>
 
                         <!-- Product Packshot Image -->
-                        <img class="object-contain w-full h-full group-hover:scale-105 transition-transform duration-300" 
+                        <img class="object-cover object-center w-full h-full group-hover:scale-105 transition-transform duration-300" 
                              src="${window.safeClientImageUrl(p.image_url, 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=300')}" 
                              alt="${window.escapeClientHtml(p.name)}" 
                              loading="lazy" 

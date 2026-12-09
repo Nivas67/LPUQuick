@@ -285,8 +285,8 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
              data-veg="${p.is_veg !== 0 ? '1' : '0'}"
              data-price="${p.price}">
             <div class="flex flex-col w-full">
-                <!-- 3D Recessed Pedestal with Packshot Display -->
-                <div class="card-pedestal h-[104px] sm:h-[118px] md:h-[136px] rounded-xl sm:rounded-2xl relative overflow-hidden flex items-center justify-center p-2 mb-1.5 sm:mb-2 border border-[var(--glass-border)] shrink-0">
+                <!-- 3D Recessed Pedestal with Edge-to-Edge Product Display -->
+                <div class="card-pedestal h-[104px] sm:h-[118px] md:h-[136px] rounded-xl sm:rounded-2xl relative overflow-hidden flex items-center justify-center p-0 mb-1.5 sm:mb-2 border border-[var(--glass-border)] shrink-0">
                     <!-- Veg indicator (🟢 green dot inside square) -->
                     <div class="absolute bottom-1 right-1 sm:bottom-1.5 sm:right-1.5 z-10 bg-white/95 dark:bg-slate-900/90 p-0.5 rounded-md shadow-xs border border-emerald-600/40">
                         <span class="w-3 h-3 sm:w-3.5 sm:h-3.5 border ${p.is_veg !== 0 ? 'border-emerald-600' : 'border-rose-600'} rounded-xs flex items-center justify-center p-[1px]">
@@ -330,7 +330,7 @@ function buildProductCardsHTML(items, isAboveFold = false, startIndex = 0) {
                         <span>8m</span>
                     </div>
 
-                    <img class="object-contain w-full h-full max-h-[88%] max-w-[88%] group-hover:scale-105 transition-transform duration-300 pointer-events-none" 
+                    <img class="object-cover object-center w-full h-full group-hover:scale-105 transition-transform duration-300 pointer-events-none" 
                          src="${window.safeClientImageUrl(p.image_url, '/icon-192.png')}" 
                          alt="${window.escapeClientHtml(p.name)}" 
                          width="140" 
@@ -426,9 +426,9 @@ function buildWinterSpecialCardsHTML(items) {
              data-initial-index="${idx}"
              data-veg="${p.is_veg !== 0 ? '1' : '0'}"
              data-price="${p.price}">
-            <div class="wl-special-photo-box relative h-24 sm:h-28 md:h-32 w-full flex items-center justify-center overflow-hidden ${isCookedFood ? 'p-0' : 'p-1.5'}">
+            <div class="wl-special-photo-box relative h-24 sm:h-28 md:h-32 w-full flex items-center justify-center overflow-hidden p-0">
                 ${topBadge}
-                <img class="${isCookedFood ? 'object-cover w-full h-full' : 'object-contain w-full h-full max-h-[92%] max-w-[92%]'} drop-shadow-lg transition-transform duration-300 group-hover:scale-105 pointer-events-none"
+                <img class="object-cover object-center w-full h-full transition-transform duration-300 group-hover:scale-105 pointer-events-none"
                      src="${window.safeClientImageUrl(p.image_url, '/icon-192.png')}"
                      alt="${safeName}"
                      loading="eager"
@@ -928,11 +928,11 @@ window.pages.home = async function () {
         return `
         <div class="flex-none w-40 sm:w-48 snap-start product-card-item p-3.5 product-detail-trigger cursor-pointer flex flex-col justify-between ${isOutOfStock ? 'opacity-75' : ''}" data-product-id="${window.escapeClientHtml(p.id)}" data-out-of-stock="${isOutOfStock}">
             <div>
-                <div class="card-pedestal h-28 sm:h-32 rounded-xl mb-2.5 relative overflow-hidden flex items-center justify-center p-2.5">
+                <div class="card-pedestal h-28 sm:h-32 rounded-xl mb-2.5 relative overflow-hidden flex items-center justify-center p-0">
                     <div class="stock-badge absolute top-2 left-2 z-10 text-[9px] font-bold px-2 py-0.5 rounded-full shadow-sm ${isOutOfStock ? 'bg-rose-600 text-white block' : 'hidden'}" data-id="${window.escapeClientHtml(p.id)}" style="${!isOutOfStock ? 'display: none;' : ''}">
                         ${isOutOfStock ? 'Out of Stock' : ''}
                     </div>
-                    <img class="object-contain w-full h-full" 
+                    <img class="object-cover object-center w-full h-full" 
                          src="${window.safeClientImageUrl(p.image_url, 'https://images.unsplash.com/photo-1568651316335-714a806283db?w=300&auto=format&q=75')}" 
                          alt="${window.escapeClientHtml(p.name)}" 
                          width="110" 

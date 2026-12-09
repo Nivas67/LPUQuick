@@ -1862,16 +1862,19 @@ body.is-installed-app [data-install-trigger] {
 .product-card-item .card-pedestal {
     width: 100% !important;
     box-sizing: border-box !important;
+    padding: 0 !important;
 }
 
 .product-card-item .card-pedestal img {
-    object-fit: contain !important;
+    object-fit: cover !important;
+    object-position: center !important;
     width: 100% !important;
     height: 100% !important;
-    max-width: 88% !important;
-    max-height: 88% !important;
-    margin: auto !important;
+    max-width: 100% !important;
+    max-height: 100% !important;
+    margin: 0 !important;
     display: block !important;
+    border-radius: inherit !important;
     backface-visibility: hidden !important;
     transform: translateZ(0) !important;
 }
@@ -2039,7 +2042,7 @@ nav.liquid-dock-pill {
         height: 104px !important;
         border-radius: 0.85rem !important;
         margin-bottom: 0.4rem !important;
-        padding: 0.35rem !important;
+        padding: 0 !important;
     }
 }
 
