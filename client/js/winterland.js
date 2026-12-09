@@ -125,7 +125,7 @@
         <section class="w-full" id="winterland-grand-hero-section">
             <div id="winterland-grand-hero-banner" class="winterland-grand-banner relative w-full overflow-hidden rounded-b-[28px] md:rounded-3xl md:p-8 select-none shadow-2xl">
                 <!-- Reference-Matched Scenic Backdrops (Mobile Portrait & Desktop Widescreen) -->
-                <img src="/img/wl-hero-mobile.jpg" alt="" aria-hidden="true" loading="eager" decoding="async" class="winterland-scene-img md:hidden absolute inset-0 w-full h-full object-cover object-bottom pointer-events-none select-none">
+                <img src="/img/wl-hero-mobile.jpg?v=20261209_wl12" alt="" aria-hidden="true" loading="eager" decoding="async" class="winterland-scene-img md:hidden absolute inset-0 w-full h-full object-cover object-bottom pointer-events-none select-none">
                 <img src="/img/wl-hero-desktop.jpg" alt="" aria-hidden="true" loading="eager" decoding="async" class="winterland-scene-img hidden md:block absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none">
                 <!-- Night-Sky Contrast Vignette & Icy Bottom Blend (Preserves Snowman, Cabin & Food Clarity) -->
                 <div class="winterland-hero-scrim absolute inset-0 pointer-events-none" aria-hidden="true"></div>
@@ -140,6 +140,18 @@
                     <span class="wl-hflake wl-hf6"></span>
                     <span class="wl-hflake wl-hf7">❄</span>
                     <span class="wl-hflake wl-hf8"></span>
+                    <span class="wl-hflake wl-hf9"></span>
+                    <span class="wl-hflake wl-hf10">❄</span>
+                    <span class="wl-hflake wl-hf11"></span>
+                    <span class="wl-hflake wl-hf12"></span>
+                    <span class="wl-hflake wl-hf13">❄</span>
+                    <span class="wl-hflake wl-hf14"></span>
+                    <span class="wl-hflake wl-hf15"></span>
+                    <span class="wl-hflake wl-hf16">❄</span>
+                    <span class="wl-hflake wl-hf17"></span>
+                    <span class="wl-hflake wl-hf18"></span>
+                    <span class="wl-hflake wl-hf19">❄</span>
+                    <span class="wl-hflake wl-hf20"></span>
                 </div>
 
                 <!-- Hero Lockup: Centered Upper Starry Sky Over Mountains & Snowman on Mobile + 3-Metric Bar on Desktop -->

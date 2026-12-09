@@ -154,7 +154,7 @@ html.theme-winterland .winterland-snow-field {
     inset: 0;
     pointer-events: none;
     overflow: hidden;
-    z-index: 5;
+    z-index: 35;
 }
 
 html.theme-winterland .wl-flake {
@@ -195,8 +195,26 @@ html.theme-winterland .wl-flake-crystal {
 .wl-f14 { left: 82%; opacity: 0.82; --wl-size: 12px; --wl-dur: 12s; --wl-delay: -3.5s; --wl-drift: -22px; }
 .wl-f15 { left: 88%; width: 5.5px; height: 5.5px; opacity: 0.84; --wl-dur: 13s; --wl-delay: -10s; --wl-drift: 15px; }
 .wl-f16 { left: 94%; width: 4px; height: 4px; opacity: 0.66; --wl-dur: 16.5s; --wl-delay: -4.5s; --wl-drift: -16px; }
-.wl-f17 { left: 49%; width: 5.5px; height: 5.5px; opacity: 0.76; --wl-dur: 14s; --wl-delay: -13s; --wl-drift: 19px; }
-.wl-f18 { left: 97%; opacity: 0.74; --wl-size: 11px; --wl-dur: 15s; --wl-delay: -7.5s; --wl-drift: -14px; }
+.wl-f17 { left: 49%; width: 5.5px; height: 5.5px; opacity: 0.78; --wl-dur: 14s; --wl-delay: -13s; --wl-drift: 19px; }
+.wl-f18 { left: 97%; opacity: 0.78; --wl-size: 11px; --wl-dur: 15s; --wl-delay: -7.5s; --wl-drift: -14px; }
+.wl-f19 { left: 2%;  width: 6px; height: 6px; opacity: 0.90; --wl-dur: 9.5s; --wl-delay: -4.2s; --wl-drift: 14px; }
+.wl-f20 { left: 7%;  opacity: 0.88; --wl-size: 14px; --wl-dur: 11.2s; --wl-delay: -7.1s; --wl-drift: -16px; }
+.wl-f21 { left: 12%; width: 5px; height: 5px; opacity: 0.85; --wl-dur: 12.8s; --wl-delay: -2.3s; --wl-drift: 20px; }
+.wl-f22 { left: 18%; width: 6.5px; height: 6.5px; opacity: 0.92; --wl-dur: 8.8s; --wl-delay: -5.6s; --wl-drift: -12px; }
+.wl-f23 { left: 24%; opacity: 0.86; --wl-size: 13px; --wl-dur: 10.6s; --wl-delay: -1.8s; --wl-drift: 18px; }
+.wl-f24 { left: 30%; width: 5px; height: 5px; opacity: 0.80; --wl-dur: 13.4s; --wl-delay: -8.9s; --wl-drift: -22px; }
+.wl-f25 { left: 35%; width: 7px; height: 7px; opacity: 0.94; --wl-dur: 9.2s; --wl-delay: -3.7s; --wl-drift: 15px; }
+.wl-f26 { left: 42%; width: 4.5px; height: 4.5px; opacity: 0.82; --wl-dur: 12.1s; --wl-delay: -6.2s; --wl-drift: -17px; }
+.wl-f27 { left: 47%; opacity: 0.90; --wl-size: 15px; --wl-dur: 11.4s; --wl-delay: -0.9s; --wl-drift: 21px; }
+.wl-f28 { left: 55%; width: 6px; height: 6px; opacity: 0.88; --wl-dur: 9.8s; --wl-delay: -9.4s; --wl-drift: -19px; }
+.wl-f29 { left: 61%; width: 4.5px; height: 4.5px; opacity: 0.84; --wl-dur: 14.2s; --wl-delay: -4.8s; --wl-drift: 14px; }
+.wl-f30 { left: 67%; opacity: 0.88; --wl-size: 13px; --wl-dur: 10.9s; --wl-delay: -7.8s; --wl-drift: -15px; }
+.wl-f31 { left: 73%; width: 6.5px; height: 6.5px; opacity: 0.92; --wl-dur: 9.1s; --wl-delay: -2.1s; --wl-drift: 23px; }
+.wl-f32 { left: 79%; width: 5px; height: 5px; opacity: 0.86; --wl-dur: 12.6s; --wl-delay: -10.5s; --wl-drift: -18px; }
+.wl-f33 { left: 85%; width: 6px; height: 6px; opacity: 0.90; --wl-dur: 10.3s; --wl-delay: -5.1s; --wl-drift: 16px; }
+.wl-f34 { left: 90%; opacity: 0.90; --wl-size: 14px; --wl-dur: 11.7s; --wl-delay: -1.4s; --wl-drift: -20px; }
+.wl-f35 { left: 95%; width: 5.5px; height: 5.5px; opacity: 0.85; --wl-dur: 9.6s; --wl-delay: -6.9s; --wl-drift: 12px; }
+.wl-f36 { left: 28%; width: 4px; height: 4px; opacity: 0.78; --wl-dur: 13.9s; --wl-delay: -11.8s; --wl-drift: -14px; }
 
 @keyframes winterlandSnowFall {
     0% { transform: translate3d(0, 0, 0) rotate(0deg); }
@@ -303,7 +321,21 @@ html.theme-winterland .winterland-grand-banner {
         0 20px 48px -8px rgba(2, 18, 46, 0.58),
         0 0 38px rgba(56, 189, 248, 0.36),
         inset 0 2px 3px rgba(255, 255, 255, 0.78) !important;
-    min-height: 205px;
+    min-height: 265px;
+}
+
+html.theme-winterland .winterland-grand-banner::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 22px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 390 24' preserveAspectRatio='none'%3E%3Cpath d='M0 10 Q42 1 88 12 T184 9 T288 13 T390 8 L390 24 L0 24 Z' fill='%23dbeafe' opacity='0.78'/%3E%3Cpath d='M0 14 Q54 6 112 15 T224 12 T332 16 T390 12 L390 24 L0 24 Z' fill='%23ffffff' opacity='0.94'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    pointer-events: none;
+    z-index: 4;
 }
 
 html.theme-winterland .winterland-scene-svg,
@@ -351,26 +383,42 @@ html.theme-winterland .wl-hflake {
 }
 html.theme-winterland .wl-hf2,
 html.theme-winterland .wl-hf4,
-html.theme-winterland .wl-hf7 {
+html.theme-winterland .wl-hf7,
+html.theme-winterland .wl-hf10,
+html.theme-winterland .wl-hf13,
+html.theme-winterland .wl-hf16,
+html.theme-winterland .wl-hf19 {
     width: auto;
     height: auto;
     background: transparent;
     box-shadow: none;
 }
-.wl-hf1 { left: 10%; --wl-hdur: 6.5s; --wl-hdelay: -1s; }
-.wl-hf2 { left: 22%; --wl-hdur: 8s;   --wl-hdelay: -3s; }
-.wl-hf3 { left: 36%; --wl-hdur: 7.2s; --wl-hdelay: -5s; }
-.wl-hf4 { left: 48%; --wl-hdur: 8.5s; --wl-hdelay: -2s; }
-.wl-hf5 { left: 62%; --wl-hdur: 6.8s; --wl-hdelay: -4s; }
-.wl-hf6 { left: 74%; --wl-hdur: 7.6s; --wl-hdelay: -1.5s; }
-.wl-hf7 { left: 84%; --wl-hdur: 8.2s; --wl-hdelay: -6s; }
-.wl-hf8 { left: 92%; --wl-hdur: 6.4s; --wl-hdelay: -3.5s; }
+.wl-hf1  { left: 5%;  width: 5px; height: 5px; --wl-hdur: 6.5s; --wl-hdelay: -1s; }
+.wl-hf2  { left: 11%; --wl-hdur: 8s;   --wl-hdelay: -3s; }
+.wl-hf3  { left: 17%; width: 5.5px; height: 5.5px; --wl-hdur: 7.2s; --wl-hdelay: -5s; }
+.wl-hf4  { left: 23%; --wl-hdur: 8.5s; --wl-hdelay: -2s; }
+.wl-hf5  { left: 29%; --wl-hdur: 6.8s; --wl-hdelay: -4s; }
+.wl-hf6  { left: 34%; width: 6px; height: 6px; --wl-hdur: 7.6s; --wl-hdelay: -1.5s; }
+.wl-hf7  { left: 40%; --wl-hdur: 8.2s; --wl-hdelay: -6s; }
+.wl-hf8  { left: 46%; width: 5px; height: 5px; --wl-hdur: 6.4s; --wl-hdelay: -3.5s; }
+.wl-hf9  { left: 52%; width: 6px; height: 6px; --wl-hdur: 7.0s; --wl-hdelay: -2.2s; }
+.wl-hf10 { left: 58%; --wl-hdur: 8.4s; --wl-hdelay: -4.8s; }
+.wl-hf11 { left: 64%; --wl-hdur: 6.2s; --wl-hdelay: -0.9s; }
+.wl-hf12 { left: 69%; width: 5.5px; height: 5.5px; --wl-hdur: 7.9s; --wl-hdelay: -5.4s; }
+.wl-hf13 { left: 74%; --wl-hdur: 8.7s; --wl-hdelay: -1.7s; }
+.wl-hf14 { left: 79%; width: 6.5px; height: 6.5px; --wl-hdur: 6.7s; --wl-hdelay: -3.9s; }
+.wl-hf15 { left: 83%; --wl-hdur: 7.3s; --wl-hdelay: -6.1s; }
+.wl-hf16 { left: 87%; --wl-hdur: 8.1s; --wl-hdelay: -2.8s; }
+.wl-hf17 { left: 91%; width: 5px; height: 5px; --wl-hdur: 6.6s; --wl-hdelay: -4.5s; }
+.wl-hf18 { left: 95%; width: 6px; height: 6px; --wl-hdur: 7.5s; --wl-hdelay: -1.2s; }
+.wl-hf19 { left: 3%;  --wl-hdur: 8.6s; --wl-hdelay: -5.7s; }
+.wl-hf20 { left: 54%; width: 4.5px; height: 4.5px; --wl-hdur: 6.9s; --wl-hdelay: -3.1s; }
 
 @keyframes winterlandHeroSnow {
     0% { transform: translate3d(0, 0, 0); opacity: 0; }
-    15% { opacity: 0.95; }
-    85% { opacity: 0.88; }
-    100% { transform: translate3d(16px, 280px, 0); opacity: 0; }
+    12% { opacity: 0.96; }
+    88% { opacity: 0.92; }
+    100% { transform: translate3d(18px, 410px, 0); opacity: 0; }
 }
 
 /* ============================================================
@@ -872,17 +920,17 @@ html.theme-winterland #btn-notify-store-open .material-symbols-outlined {
     }
 
     html.theme-winterland .winterland-grand-banner {
-        min-height: 298px !important;
+        min-height: 360px !important;
         border-top: none !important;
         border-left: none !important;
         border-right: none !important;
-        border-bottom: 2px solid rgba(255, 255, 255, 0.88) !important;
-        border-radius: 0 0 26px 26px !important;
-        box-shadow: 0 12px 28px -6px rgba(14, 116, 184, 0.30) !important;
+        border-bottom: 2px solid rgba(255, 255, 255, 0.92) !important;
+        border-radius: 0 0 28px 28px !important;
+        box-shadow: 0 14px 32px -6px rgba(14, 116, 184, 0.34) !important;
     }
     html.theme-winterland .wl-hero-lockup {
         padding-top: 66px !important;
-        padding-bottom: 128px !important;
+        padding-bottom: 184px !important;
     }
     html.theme-winterland .winterland-grand-banner::before {
         display: none !important;
@@ -943,19 +991,6 @@ html.theme-winterland #btn-notify-store-open .material-symbols-outlined {
     }
     html.theme-winterland #category-rail-container .category-rail-label {
         color: #f0f9ff !important;
-    }
-}
-
-@media (max-width: 768px), (pointer: coarse) {
-    html.theme-winterland .wl-f2,
-    html.theme-winterland .wl-f4,
-    html.theme-winterland .wl-f6,
-    html.theme-winterland .wl-f9,
-    html.theme-winterland .wl-f11,
-    html.theme-winterland .wl-f13,
-    html.theme-winterland .wl-f16,
-    html.theme-winterland .wl-f17 {
-        display: none;
     }
 }
 
