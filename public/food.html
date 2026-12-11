@@ -408,7 +408,8 @@
                 return;
             }
             try {
-                const res = await fetch('/api/food/orders', {
+                const ordersUrl = manual ? '/api/food/orders?force=true' : '/api/food/orders';
+                const res = await fetch(ordersUrl, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
                 if (res.status === 401 || res.status === 403) {
@@ -870,9 +871,32 @@
             }
         }
 
+        let kitchenSupabaseSubscribed = false;
+        let kitchenWsConnected = false;
+        let kitchenPollTimer = null;
+        const KITCHEN_POLL_REALTIME_MS = 30000;
+        const KITCHEN_POLL_FALLBACK_MS = 6000;
         let kitchenRtFailures = 0;
         let kitchenRtRecoveryTimer = null;
         let kitchenRtRecoveryCycles = 0;
+
+        function hasHealthyKitchenRealtime() {
+            return Boolean(kitchenSupabaseSubscribed || kitchenWsConnected);
+        }
+
+        function scheduleNextKitchenPoll() {
+            if (kitchenPollTimer) clearTimeout(kitchenPollTimer);
+            const delay = hasHealthyKitchenRealtime() ? KITCHEN_POLL_REALTIME_MS : KITCHEN_POLL_FALLBACK_MS;
+            kitchenPollTimer = setTimeout(async () => {
+                if (typeof document === 'undefined' || !document.hidden) {
+                    await loadKitchenOrders(false);
+                    if (activeTab === 'menu' && !hasHealthyKitchenRealtime()) {
+                        await loadKitchenMenu(false);
+                    }
+                }
+                scheduleNextKitchenPoll();
+            }, delay);
+        }
 
         function scheduleKitchenRealtimeRecovery() {
             if (kitchenRtRecoveryTimer || typeof setTimeout !== 'function') return;
@@ -896,6 +920,15 @@
                 try {
                     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
                     wsConnection = new WebSocket(`${proto}//${location.host}/ws/admin?token=${encodeURIComponent(token)}`);
+                    wsConnection.onopen = () => {
+                        const wasDown = !hasHealthyKitchenRealtime();
+                        kitchenWsConnected = true;
+                        scheduleNextKitchenPoll();
+                        if (wasDown) {
+                            loadKitchenOrders(false);
+                            if (activeTab === 'menu') loadKitchenMenu(false);
+                        }
+                    };
                     wsConnection.onmessage = (evt) => {
                         try {
                             const pkt = JSON.parse(evt.data);
@@ -917,7 +950,11 @@
                             }
                         } catch (e) {}
                     };
-                    wsConnection.onclose = () => { wsConnection = null; };
+                    wsConnection.onclose = () => {
+                        wsConnection = null;
+                        kitchenWsConnected = false;
+                        scheduleNextKitchenPoll();
+                    };
                 } catch (e) {}
             }
 
@@ -949,14 +986,29 @@
                         });
                         supabaseRtChannel.subscribe((status) => {
                             if (status === 'SUBSCRIBED') {
+                                const wasDown = !kitchenSupabaseSubscribed;
+                                kitchenSupabaseSubscribed = true;
                                 kitchenRtFailures = 0;
                                 kitchenRtRecoveryCycles = 0;
                                 if (kitchenRtRecoveryTimer) {
                                     clearTimeout(kitchenRtRecoveryTimer);
                                     kitchenRtRecoveryTimer = null;
                                 }
+                                scheduleNextKitchenPoll();
+                                if (wasDown) {
+                                    // Missed-event catch-up immediately after (re)subscribing
+                                    loadKitchenOrders(false);
+                                    if (activeTab === 'menu') loadKitchenMenu(false);
+                                }
                             } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                                const hadSub = kitchenSupabaseSubscribed;
+                                kitchenSupabaseSubscribed = false;
                                 kitchenRtFailures++;
+                                // Immediately restore 6s fallback polling on any Realtime drop
+                                scheduleNextKitchenPoll();
+                                if (hadSub) {
+                                    loadKitchenOrders(false);
+                                }
                                 if (kitchenRtFailures >= 3 && supabaseRtChannel) {
                                     const deadCh = supabaseRtChannel;
                                     supabaseRtChannel = null;
@@ -972,6 +1024,11 @@
         }
 
         bootstrapCookSession();
+        window.addEventListener('offline', () => {
+            kitchenSupabaseSubscribed = false;
+            kitchenWsConnected = false;
+            scheduleNextKitchenPoll();
+        });
         window.addEventListener('online', () => {
             kitchenRtFailures = 0;
             kitchenRtRecoveryCycles = 0;
@@ -979,6 +1036,7 @@
             connectKitchenRealtime();
             loadKitchenOrders(false);
             if (activeTab === 'menu') loadKitchenMenu(false);
+            scheduleNextKitchenPoll();
         });
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) {
@@ -988,13 +1046,10 @@
                 }
                 loadKitchenOrders(false);
                 if (activeTab === 'menu') loadKitchenMenu(false);
+                scheduleNextKitchenPoll();
             }
         });
-        setInterval(() => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            loadKitchenOrders(false);
-            if (activeTab === 'menu' && !supabaseRtChannel) loadKitchenMenu(false);
-        }, 6000);
+        scheduleNextKitchenPoll();
     </script>
 </body>
 </html>

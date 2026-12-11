@@ -14,6 +14,10 @@ if (!process.env.VERCEL) {
 
 let memoryNotifs = [];
 let lastMtime = 0;
+let notifsHydrationPromise = null;
+const _deletedNotifIds = new Set();
+
+const _normNotifId = (v) => String(v || '').replace(/^#/, '').replace(/^order_/i, '').trim().toLowerCase();
 
 async function hydrateNotificationsFromCloud() {
     try {
@@ -27,14 +31,28 @@ async function hydrateNotificationsFromCloud() {
         if (!error && data && data.message) {
             const parsed = JSON.parse(data.message);
             if (Array.isArray(parsed) && parsed.length > 0) {
-                const byId = new Map(parsed.filter(n => n && n.id).map(n => [n.id, n]));
-                memoryNotifs.forEach(n => { if (n && n.id) byId.set(n.id, n); });
+                const byId = new Map(
+                    parsed
+                        .filter(n => n && n.id && !_deletedNotifIds.has(_normNotifId(n.id)) && !_deletedNotifIds.has(_normNotifId(n.order_id)))
+                        .map(n => [n.id, n])
+                );
+                memoryNotifs.forEach(n => {
+                    if (n && n.id && !_deletedNotifIds.has(_normNotifId(n.id)) && !_deletedNotifIds.has(_normNotifId(n.order_id))) {
+                        byId.set(n.id, n);
+                    }
+                });
                 memoryNotifs = Array.from(byId.values()).slice(0, 150);
             }
         }
     } catch (e) {}
 }
-const notifsHydrationPromise = hydrateNotificationsFromCloud().catch(() => {});
+
+function ensureNotifsHydrated() {
+    if (!notifsHydrationPromise) {
+        notifsHydrationPromise = hydrateNotificationsFromCloud().catch(() => {});
+    }
+    return notifsHydrationPromise;
+}
 
 function loadNotifications() {
     try {
@@ -56,7 +74,7 @@ function loadNotifications() {
 loadNotifications();
 
 function persistNotifications() {
-    notifsHydrationPromise.then(() => {
+    ensureNotifsHydrated().then(() => {
         try {
             const supabase = getSupabaseClient();
             if (supabase) {
@@ -82,6 +100,10 @@ function persistNotifications() {
 }
 
 class AdminNotificationService {
+    async ensureReady() {
+        await ensureNotifsHydrated();
+    }
+
     saveOrderNotification(order, items = []) {
         if (!order || !order.id) return null;
         loadNotifications();
@@ -209,6 +231,7 @@ class AdminNotificationService {
         loadNotifications();
         const norm = (v) => String(v || '').replace(/^#/, '').replace(/^order_/i, '').trim().toLowerCase();
         const target = norm(orderId);
+        if (target) _deletedNotifIds.add(target);
         const before = memoryNotifs.length;
         memoryNotifs = memoryNotifs.filter(n => norm(n.order_id) !== target && norm(n.id) !== target);
         if (memoryNotifs.length !== before) {

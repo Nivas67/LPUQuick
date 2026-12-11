@@ -77,6 +77,8 @@ let _cachedConfig = null;
 let _lastConfigSync = 0;
 let _cachedFoodMeta = null;
 let _lastMetaSync = 0;
+let _lastMetaUpdatedAt = null;
+let _lastMetaFullFetchAt = 0;
 let _activeMetaWrites = 0;
 let _inFlightMetaSync = null;
 let _cachedCookAvailability = null;
@@ -508,7 +510,11 @@ function loadFoodMeta() {
 }
 
 async function syncFoodMetaFromCloud(force = false) {
-    if (!force && _cachedFoodMeta && (Date.now() - _lastMetaSync < 6000)) {
+    if (!_cachedFoodMeta) {
+        _lastMetaUpdatedAt = null;
+        _lastMetaFullFetchAt = 0;
+    }
+    if (!force && _cachedFoodMeta && (Date.now() - _lastMetaSync < 1000)) {
         return _cachedFoodMeta;
     }
     if (_inFlightMetaSync && _activeMetaWrites === 0) {
@@ -518,6 +524,33 @@ async function syncFoodMetaFromCloud(force = false) {
         try {
             const supabase = getSupabaseClient();
             if (supabase) {
+                if (_cachedFoodMeta && _lastMetaUpdatedAt && _activeMetaWrites === 0 && (Date.now() - _lastMetaFullFetchAt < 120000)) {
+                    try {
+                        const { data: verRow, error: verErr } = await supabase
+                            .from('app_availability')
+                            .select('updated_at')
+                            .eq('id', 'food_orders_registry')
+                            .maybeSingle();
+
+                        if (!verErr && verRow) {
+                            if (verRow.message) {
+                                const parsed = JSON.parse(verRow.message);
+                                if (parsed && typeof parsed === 'object') {
+                                    if (_activeMetaWrites === 0) _cachedFoodMeta = { ...parsed };
+                                    _lastMetaUpdatedAt = verRow.updated_at || _lastMetaUpdatedAt;
+                                    _lastMetaFullFetchAt = Date.now();
+                                    _lastMetaSync = Date.now();
+                                    return { ...parsed };
+                                }
+                            }
+                            if (verRow.updated_at && verRow.updated_at === _lastMetaUpdatedAt) {
+                                _lastMetaSync = Date.now();
+                                return { ..._cachedFoodMeta };
+                            }
+                        }
+                    } catch (verCheckErr) { }
+                }
+
                 const { data, error } = await supabase
                     .from('app_availability')
                     .select('message, updated_at')
@@ -532,6 +565,8 @@ async function syncFoodMetaFromCloud(force = false) {
                             if (_activeMetaWrites === 0) {
                                 _cachedFoodMeta = { ...parsed };
                             }
+                            _lastMetaUpdatedAt = data.updated_at || null;
+                            _lastMetaFullFetchAt = Date.now();
                             _lastMetaSync = Date.now();
                             return { ...parsed };
                         }
@@ -540,6 +575,8 @@ async function syncFoodMetaFromCloud(force = false) {
                         if (_activeMetaWrites === 0) {
                             _cachedFoodMeta = diskSeed;
                         }
+                        _lastMetaUpdatedAt = null;
+                        _lastMetaFullFetchAt = Date.now();
                         _lastMetaSync = Date.now();
                         return diskSeed;
                     }
@@ -618,7 +655,11 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
                     merged = { ...localMetaSnapshot };
                 }
 
-                const nowIso = new Date().toISOString();
+                const prevMs = Math.max(
+                    row?.updated_at ? (new Date(row.updated_at).getTime() || 0) : 0,
+                    _lastMetaUpdatedAt ? (new Date(_lastMetaUpdatedAt).getTime() || 0) : 0
+                );
+                const nowIso = new Date(Math.max(Date.now(), prevMs + 1)).toISOString();
                 if (row) {
                     let query = supabase
                         .from('app_availability')
@@ -628,9 +669,11 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
                     if (row.updated_at && attempt < MAX_RETRIES - 1) {
                         query = query.eq('updated_at', row.updated_at);
                     }
-                    const { data: updated, error: updErr } = await query.select('id').maybeSingle();
+                    const { data: updated, error: updErr } = await query.select('id, updated_at').maybeSingle();
                     if (!updErr && updated) {
                         _cachedFoodMeta = merged;
+                        _lastMetaUpdatedAt = updated.updated_at || nowIso;
+                        _lastMetaFullFetchAt = Date.now();
                         _lastMetaSync = Date.now();
                         savedToCloud = true;
                         break;
@@ -645,6 +688,8 @@ async function saveFoodMeta(meta, touchedOrderKeys = null) {
                     }]);
                     if (!insErr) {
                         _cachedFoodMeta = merged;
+                        _lastMetaUpdatedAt = nowIso;
+                        _lastMetaFullFetchAt = Date.now();
                         _lastMetaSync = Date.now();
                         savedToCloud = true;
                         break;

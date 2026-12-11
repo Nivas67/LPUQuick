@@ -154,8 +154,15 @@ window.logoutUser = function () {
     if (window.api && typeof window.api.logout === 'function') {
         window.api.logout().catch(() => { });
     }
+    const prevImgUrl = window.__cachedProducts?.get(data.productId)?.image_url || '';
     if (window.api && typeof window.api.clearProductsCache === 'function') {
         window.api.clearProductsCache();
+    }
+    const nextImgUrl = data.replaced_image_url || data.product?.image_url || '';
+    const imgReplaced = Boolean(data.image_replaced || data.product?.image_replaced || (nextImgUrl && prevImgUrl && nextImgUrl !== prevImgUrl));
+    if (imgReplaced && window.api && typeof window.api.invalidateMediaUrl === 'function') {
+        if (nextImgUrl) window.api.invalidateMediaUrl(nextImgUrl);
+        if (prevImgUrl && prevImgUrl !== nextImgUrl) window.api.invalidateMediaUrl(prevImgUrl);
     }
     try {
         localStorage.removeItem('lpuquick_user');
@@ -274,6 +281,7 @@ window.getEffectiveUserId = function () {
     if (!guestId) {
         guestId = 'guest_' + Math.random().toString(36).substring(2, 10);
         localStorage.setItem('lpuquick_guest_cart_id', guestId);
+        try { localStorage.setItem('lpuquick_guest_cart_empty', guestId); } catch (e) { }
     }
     return guestId;
 };
@@ -384,15 +392,26 @@ window.applyAuthenticatedGooglePayload = async function (res) {
         localStorage.setItem('lpuquick_token', res.token);
     }
     localStorage.setItem('lpuquick_last_active', Date.now().toString());
+    const prevImgUrl = window.__cachedProducts?.get(data.productId)?.image_url || '';
     if (window.api && typeof window.api.clearProductsCache === 'function') {
         window.api.clearProductsCache();
+    }
+    const nextImgUrl = data.replaced_image_url || data.product?.image_url || '';
+    const imgReplaced = Boolean(data.image_replaced || data.product?.image_replaced || (nextImgUrl && prevImgUrl && nextImgUrl !== prevImgUrl));
+    if (imgReplaced && window.api && typeof window.api.invalidateMediaUrl === 'function') {
+        if (nextImgUrl) window.api.invalidateMediaUrl(nextImgUrl);
+        if (prevImgUrl && prevImgUrl !== nextImgUrl) window.api.invalidateMediaUrl(prevImgUrl);
     }
     if (typeof window.refreshUserActivity === 'function') window.refreshUserActivity();
 
     const guestId = localStorage.getItem('lpuquick_guest_cart_id');
     if (guestId && guestId !== res.user.id && typeof window.api?.mergeCart === 'function') {
-        await window.api.mergeCart(guestId, res.user.id).catch(() => { });
+        const isKnownEmptyGuest = localStorage.getItem('lpuquick_guest_cart_empty') === guestId && Object.keys(window.cartState || {}).length === 0;
+        if (!isKnownEmptyGuest) {
+            await window.api.mergeCart(guestId, res.user.id).catch(() => { });
+        }
         localStorage.removeItem('lpuquick_guest_cart_id');
+        localStorage.removeItem('lpuquick_guest_cart_empty');
     }
 
     const hId = localStorage.getItem('lpuquick_hostel_id');
@@ -3699,9 +3718,17 @@ function dispatchClientRealtimeEvent(data) {
     }
     // 7. Live Promotional Banner Carousel Updates from Admin
     else if (data.type === 'ADVERTISEMENTS_UPDATED') {
-        if (window.api?.clearMediaCache) window.api.clearMediaCache();
-        if (window.api?.clearHomeCache) window.api.clearHomeCache();
         const banners = data.posters || data.banners;
+        if (window.api?.invalidateMediaUrl) {
+            try {
+                const prevBanners = JSON.parse(localStorage.getItem('lpuquick_active_banners') || '[]') || [];
+                prevBanners.forEach(b => b?.image_url && window.api.invalidateMediaUrl(b.image_url));
+            } catch (e) { }
+            if (Array.isArray(banners)) {
+                banners.forEach(b => b?.image_url && window.api.invalidateMediaUrl(b.image_url));
+            }
+        }
+        if (window.api?.clearHomeCache) window.api.clearHomeCache();
         try {
             if (Array.isArray(banners)) {
                 localStorage.setItem('lpuquick_active_banners', JSON.stringify(banners));
@@ -4165,8 +4192,15 @@ function handleLiveCatalogChange(data) {
         }
     }
 
+    const prevImgUrl = window.__cachedProducts?.get(data.productId)?.image_url || '';
     if (window.api && typeof window.api.clearProductsCache === 'function') {
         window.api.clearProductsCache();
+    }
+    const nextImgUrl = data.replaced_image_url || data.product?.image_url || '';
+    const imgReplaced = Boolean(data.image_replaced || data.product?.image_replaced || (nextImgUrl && prevImgUrl && nextImgUrl !== prevImgUrl));
+    if (imgReplaced && window.api && typeof window.api.invalidateMediaUrl === 'function') {
+        if (nextImgUrl) window.api.invalidateMediaUrl(nextImgUrl);
+        if (prevImgUrl && prevImgUrl !== nextImgUrl) window.api.invalidateMediaUrl(prevImgUrl);
     }
 
     const modalEl = document.getElementById('product-modal');

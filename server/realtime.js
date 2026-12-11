@@ -801,6 +801,7 @@ function hashUserId(uid) {
                         size: product.size,
                         unit: product.unit,
                         image_url: img,
+                        image_replaced: Boolean(product.image_replaced || product.imageReplaced),
                         stock_left: product.stock_left,
                         in_stock: product.in_stock,
                         version: product.version,
@@ -816,6 +817,8 @@ function hashUserId(uid) {
                     productId,
                     action,
                     hostel_id: hostelId || null,
+                    image_replaced: Boolean(product?.image_replaced || product?.imageReplaced),
+                    replaced_image_url: product?.replaced_image_url || summary?.image_url || null,
                     product: summary,
                     timestamp: new Date().toISOString()
                 });

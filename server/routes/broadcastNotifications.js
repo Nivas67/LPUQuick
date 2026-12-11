@@ -8,11 +8,18 @@ const { validateBase64Image, sanitizeFileName, sanitizeSafeImageUrl, sanitizeSaf
 // All endpoints in this router STRICTLY REQUIRE SUPER ADMIN (OWNER) ROLE
 router.use(requireAdmin);
 router.use(requireRole('owner'));
+router.use(async (req, res, next) => {
+    try {
+        await broadcastService.ensureReady();
+    } catch (e) { }
+    next();
+});
 
 // GET /api/admin/broadcast-notifications
 // Fetch all campaigns and subscriber statistics
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
     try {
+        await pushService.ensureReady();
         const campaigns = broadcastService.getAllCampaigns();
         const stats = broadcastService.getSubscriberStats();
         res.json({
@@ -27,8 +34,9 @@ router.get('/', (req, res) => {
 });
 
 // GET /api/admin/broadcast-notifications/stats
-router.get('/stats', (req, res) => {
+router.get('/stats', async (req, res) => {
     try {
+        await pushService.ensureReady();
         const stats = broadcastService.getSubscriberStats();
         res.json({ success: true, stats });
     } catch (err) {

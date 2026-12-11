@@ -4,7 +4,7 @@ const { requireAdmin, requireRole } = require('../middleware/adminAuth');
 const supabaseDb = require('../db/supabaseDb');
 const { getSupabaseClient } = require('../supabase');
 const cache = require('../cache');
-const { setRiderStatus } = require('../services/riderAvailability');
+const { setRiderStatus, ensureReady: ensureRiderAvailabilityReady } = require('../services/riderAvailability');
 const foodOrderService = require('../services/foodOrderService');
 const { broadcastInventoryUpdate, broadcastHostelInventorySync, broadcastCatalogUpdate, flushRealtimeBroadcasts } = require('../realtime');
 
@@ -47,10 +47,11 @@ function broadcastSiblingFoodInventory(productId, stockLeft, inStock, targetHost
     }
 }
 
-async function buildEnrichedCooksList(reqAdmin, foodMetaOverride = null) {
+async function buildEnrichedCooksList(reqAdmin, foodMetaOverride = null, { force = false } = {}) {
+    await ensureRiderAvailabilityReady();
     const [, foodMeta, allStaff] = await Promise.all([
-        foodOrderService.syncCookAvailabilityFromCloud(true),
-        foodMetaOverride ? Promise.resolve(foodMetaOverride) : foodOrderService.syncFoodMetaFromCloud(true),
+        foodOrderService.syncCookAvailabilityFromCloud(force),
+        foodMetaOverride ? Promise.resolve(foodMetaOverride) : foodOrderService.syncFoodMetaFromCloud(force),
         supabaseDb.staff.getAllStaff()
     ]);
     const isOwner = Boolean(reqAdmin?.is_owner || (reqAdmin?.roles || []).includes('owner'));
@@ -147,10 +148,10 @@ async function buildEnrichedCooksList(reqAdmin, foodMetaOverride = null) {
     return cooks;
 }
 
-async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
+async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}, { force = false } = {}) {
     const [foodMeta, orderNotes] = await Promise.all([
-        foodOrderService.syncFoodMetaFromCloud(true),
-        (typeof supabaseDb.orders?.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+        foodOrderService.syncFoodMetaFromCloud(force),
+        (typeof supabaseDb.orders?.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(force) : Promise.resolve({})).catch(() => ({}))
     ]);
     const supabase = getSupabaseClient();
     const isOwner = Boolean(reqAdmin?.is_owner || (reqAdmin?.roles || []).includes('owner'));
@@ -160,15 +161,26 @@ async function loadMergedFoodOrdersForAdmin(reqAdmin, queryFilters = {}) {
     let recentOrders = [];
     let sqlOrdersLoaded = false;
     if (supabase) {
+        const foodOrderSlimSelect = 'id, user_id, customer_name, customer_phone, customer_email, delivery_address, hostel_id, status, food_status, cook_id, cook_name, cook_acceptance_status, cook_accepted_at, cook_rejected_by, cook_rejection_reason, cook_rejected_at, rejected_cooks, cook_assigned_at, cooking_started_at, ready_at, completed_at, cancelled_at, prep_time_minutes, special_instructions, recommendations, status_history, is_food_order, subtotal, delivery_fee, platform_fee, tax, total, payment_method, payment_status, refund_amount, rider_name, created_at, order_items(id, order_id, product_id, quantity, unit_price, products(id, name, category, subcategory, tags, prep_time_minutes, image_url, price))';
         try {
             const { data, error } = await supabase
                 .from('orders')
-                .select('*, order_items(*, products(*))')
+                .select(foodOrderSlimSelect)
                 .order('created_at', { ascending: false })
                 .limit(500);
             if (!error && Array.isArray(data)) {
                 recentOrders = data;
                 sqlOrdersLoaded = true;
+            } else {
+                const retry = await supabase
+                    .from('orders')
+                    .select('*, order_items(*, products(*))')
+                    .order('created_at', { ascending: false })
+                    .limit(500);
+                if (!retry.error && Array.isArray(retry.data)) {
+                    recentOrders = retry.data;
+                    sqlOrdersLoaded = true;
+                }
             }
         } catch (e) {
             try {
@@ -525,7 +537,7 @@ router.get('/cooks', requireAdmin, requireRole('owner', 'store_manager', 'cook',
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
         res.setHeader('Pragma', 'no-cache');
         res.setHeader('Expires', '0');
-        const cooks = await buildEnrichedCooksList(req.admin);
+        const cooks = await buildEnrichedCooksList(req.admin, null, { force: true });
         res.json({ success: true, cooks });
     } catch (err) {
         console.error('[Food Cooks Fetch Error]:', err);
@@ -831,7 +843,7 @@ router.get('/orders', requireAdmin, requireRole('owner', 'store_manager', 'cook'
             status: req.query.status,
             date: req.query.date,
             search: req.query.search
-        });
+        }, { force: true });
 
         res.json({ success: true, orders });
     } catch (err) {

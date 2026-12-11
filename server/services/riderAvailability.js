@@ -8,9 +8,18 @@ const TMP_AVAILABILITY_FILE = path.join(os.tmpdir(), 'lpuquick_rider_availabilit
 
 // In-memory cache for speed + Supabase persistence across serverless invocations
 let availabilityCache = null;
+let riderHydrationPromise = null;
+const _dirtyOverrides = new Map();
+
+function ensureRiderHydrated() {
+    if (!riderHydrationPromise) {
+        riderHydrationPromise = hydrateFromCloud().catch(() => {});
+    }
+    return riderHydrationPromise;
+}
 
 function syncCacheToCloud() {
-    riderHydrationPromise.then(() => {
+    ensureRiderHydrated().then(() => {
         try {
             const supabase = getSupabaseClient();
             if (!supabase || !availabilityCache) return;
@@ -37,12 +46,12 @@ async function hydrateFromCloud() {
         if (!error && data && data.message) {
             const parsed = JSON.parse(data.message);
             if (parsed && typeof parsed === 'object') {
-                availabilityCache = { ...parsed, ...(availabilityCache || {}) };
+                const dirty = Object.fromEntries(_dirtyOverrides.entries());
+                availabilityCache = { ...parsed, ...(availabilityCache || {}), ...dirty };
             }
         }
     } catch (e) {}
 }
-const riderHydrationPromise = hydrateFromCloud().catch(() => {});
 
 function loadCache() {
     try {
@@ -98,6 +107,7 @@ function saveCache() {
 function getRiderStatus(riderId) {
     if (!riderId) return 'Active';
     if (!availabilityCache) loadCache();
+    ensureRiderHydrated();
     const entry = availabilityCache[riderId];
     if (entry && entry.status === 'Offline') {
         return 'Offline';
@@ -129,6 +139,7 @@ function setRiderStatus(riderId, status) {
         updated_at: new Date().toISOString()
     };
     availabilityCache[riderId] = entry;
+    _dirtyOverrides.set(riderId, entry);
     saveCache();
     return { riderId, ...entry };
 }
@@ -139,10 +150,16 @@ function setRiderStatus(riderId, status) {
  */
 function getAllRiderStatuses() {
     if (!availabilityCache) loadCache();
+    ensureRiderHydrated();
     return { ...availabilityCache };
 }
 
+async function ensureReady() {
+    await ensureRiderHydrated();
+}
+
 module.exports = {
+    ensureReady,
     getRiderStatus,
     isRiderOnline,
     setRiderStatus,

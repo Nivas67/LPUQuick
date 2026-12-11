@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const webpush = require('web-push');
-const { isRiderOnline } = require('../services/riderAvailability');
+const { isRiderOnline, ensureReady: ensureRiderAvailabilityReady } = require('../services/riderAvailability');
 const { getSupabaseClient } = require('../supabase');
 
 // Directory paths
@@ -79,10 +79,16 @@ try {
     subscriptions = [];
 }
 
-const subscriptionsHydrationPromise = hydrateSubscriptionsFromCloud().catch(() => { });
+let subscriptionsHydrationPromise = null;
+function ensureSubscriptionsHydrated() {
+    if (!subscriptionsHydrationPromise) {
+        subscriptionsHydrationPromise = hydrateSubscriptionsFromCloud().catch(() => { });
+    }
+    return subscriptionsHydrationPromise;
+}
 
 function syncSubscriptionsToCloud() {
-    subscriptionsHydrationPromise.then(() => {
+    ensureSubscriptionsHydrated().then(() => {
         try {
             const supabase = getSupabaseClient();
             if (!supabase) return;
@@ -154,7 +160,7 @@ function isValidPushEndpoint(endpoint) {
 
 class PushNotificationService {
     async ensureReady() {
-        await subscriptionsHydrationPromise;
+        await ensureSubscriptionsHydrated();
     }
 
     isValidEndpoint(endpoint) {
@@ -240,6 +246,7 @@ class PushNotificationService {
     }
 
     async broadcastToAudience({ targetHostel = 'all', payload }) {
+        await this.ensureReady();
         const cleanTarget = (targetHostel || 'all').toUpperCase().replace(/[\s-]/g, '');
         const targets = subscriptions.filter(s => {
             if (cleanTarget === 'ALL') return true;
@@ -311,6 +318,7 @@ class PushNotificationService {
     }
 
     async sendToAdmin(adminId, payload) {
+        await this.ensureReady();
         const targets = subscriptions.filter(s => s.adminId === adminId);
         if (targets.length === 0) return { delivered: 0, total: 0 };
 
@@ -323,6 +331,7 @@ class PushNotificationService {
     }
 
     async sendToRoles(roles, payload) {
+        await Promise.all([this.ensureReady(), ensureRiderAvailabilityReady()]);
         const targetRoles = Array.isArray(roles) ? roles : [roles];
         const isNewOrder = payload?.data?.action === 'new_order';
         const targets = subscriptions.filter(s => {
@@ -346,6 +355,7 @@ class PushNotificationService {
     }
 
     async broadcastAll(payload) {
+        await this.ensureReady();
         if (subscriptions.length === 0) return { delivered: 0, total: 0 };
 
         let delivered = 0;
@@ -360,6 +370,7 @@ class PushNotificationService {
 
     async notifyNewOrder(order) {
         if (!order || !order.id) return { delivered: 0, total: 0 };
+        await this.ensureReady();
         const orderShortId = (order.id || '').replace('order_', '').slice(0, 8).toUpperCase();
         const rawHostel = order.hostel_id || (order.delivery_address && (order.delivery_address.match(/\[(BH|GH)[-\s]?(\d+)\]/i) || order.delivery_address.match(/(BH|GH)[-\s]?(\d+)/i))?.[0]) || 'BH-13';
         const normHostel = String(rawHostel).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -426,6 +437,7 @@ class PushNotificationService {
     }
 
     async notifyOrderClaimed(orderId, adminName, excludeAdminId = null, hostelId = null) {
+        await this.ensureReady();
         const orderShortId = (orderId || '').replace('order_', '').slice(0, 8).toUpperCase();
         const payload = {
             title: `✅ Order #${orderShortId} Accepted`,
@@ -464,6 +476,7 @@ class PushNotificationService {
     }
 
     async notifyTransferRequest(transfer) {
+        await Promise.all([this.ensureReady(), ensureRiderAvailabilityReady()]);
         if (!isRiderOnline(transfer.toId)) {
             console.log(`[Push] Suppressed transfer alert: Recipient ${transfer.toId} is OFFLINE.`);
             return { delivered: 0, total: 0 };
@@ -492,6 +505,7 @@ class PushNotificationService {
     }
 
     async notifyTransferResolved(orderId, resolvedByName, accepted, originalSenderId) {
+        await this.ensureReady();
         const orderShortId = (orderId || '').replace('order_', '').slice(0, 8).toUpperCase();
         const payload = {
             title: accepted ? `✅ Transfer Accepted!` : `❌ Transfer Declined`,

@@ -19,13 +19,16 @@ router.get('/vapid-public-key', (req, res) => {
 });
 
 // POST /api/notifications/subscribe
-router.post('/subscribe', requireAdmin, (req, res) => {
+router.post('/subscribe', requireAdmin, async (req, res) => {
     const { subscription } = req.body || {};
     if (!subscription || !pushService.isValidEndpoint(subscription.endpoint)) {
         return res.status(400).json({ success: false, error: 'Valid HTTPS push subscription endpoint required' });
     }
 
     try {
+        if (typeof pushService.ensureReady === 'function') {
+            await pushService.ensureReady();
+        }
         const assignedHostels = Array.isArray(req.admin?.assigned_hostels) && req.admin.assigned_hostels.length > 0
             ? req.admin.assigned_hostels
             : (req.admin?.assigned_hostel_id ? [req.admin.assigned_hostel_id] : []);
@@ -68,31 +71,31 @@ router.post('/customer-subscribe', async (req, res) => {
             }
             verifiedUserId = actor.userId;
         } else if (actor.guestId) {
-                if (userId && String(userId) !== actor.guestId) {
-                    return res.status(403).json({ success: false, code: 'FORBIDDEN_GUEST_SCOPE', error: 'Access denied.' });
-                }
-                verifiedUserId = actor.guestId;
-            } else {
-                verifiedUserId = actor.userId;
+            if (userId && String(userId) !== actor.guestId) {
+                return res.status(403).json({ success: false, code: 'FORBIDDEN_GUEST_SCOPE', error: 'Access denied.' });
             }
-
-            if (typeof pushService.ensureReady === 'function') {
-                await pushService.ensureReady();
-            }
-            const ok = pushService.saveCustomerSubscription(subscription, {
-                userId: verifiedUserId,
-                userName: actor?.name || userName,
-                hostelId
-            });
-            if (!ok) {
-                return res.status(403).json({ success: false, error: 'Cannot register push subscription for this endpoint.' });
-            }
-            res.json({ success: true, message: 'Customer device registered for live alerts' });
-        } catch (err) {
-            console.error('[Customer Subscribe Error]:', err.message);
-            res.status(500).json({ success: false, error: 'Failed to register customer device.' });
+            verifiedUserId = actor.guestId;
+        } else {
+            verifiedUserId = actor.userId;
         }
-    });
+
+        if (typeof pushService.ensureReady === 'function') {
+            await pushService.ensureReady();
+        }
+        const ok = pushService.saveCustomerSubscription(subscription, {
+            userId: verifiedUserId,
+            userName: actor?.name || userName,
+            hostelId
+        });
+        if (!ok) {
+            return res.status(403).json({ success: false, error: 'Cannot register push subscription for this endpoint.' });
+        }
+        res.json({ success: true, message: 'Customer device registered for live alerts' });
+    } catch (err) {
+        console.error('[Customer Subscribe Error]:', err.message);
+        res.status(500).json({ success: false, error: 'Failed to register customer device.' });
+    }
+});
 
 const _clickTrackCooldown = new Map();
 // POST /api/notifications/track-click
@@ -135,13 +138,16 @@ router.get('/customer-feed', async (req, res) => {
 });
 
 // POST /api/notifications/unsubscribe
-router.post('/unsubscribe', requireAdmin, (req, res) => {
+router.post('/unsubscribe', requireAdmin, async (req, res) => {
     const { endpoint } = req.body || {};
     if (!endpoint) {
         return res.status(400).json({ success: false, error: 'Endpoint is required' });
     }
 
     try {
+        if (typeof pushService.ensureReady === 'function') {
+            await pushService.ensureReady();
+        }
         const existingSub = pushService.getSubscriptionByEndpoint(endpoint);
         if (existingSub && !req.admin.is_owner && existingSub.adminId && existingSub.adminId !== req.admin.id) {
             return res.status(403).json({ success: false, error: 'Access denied: Cannot remove another administrator subscription.' });

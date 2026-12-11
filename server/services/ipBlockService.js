@@ -165,13 +165,26 @@ async function persistToDatabase() {
     }
 }
 
-// Initial bootstrap
+let _syncPromise = null;
+
+// Initial local disk fallback load (cloud sync runs lazily via ensureSynced before request processing)
 loadLocalBackup();
-syncFromDatabase().catch(() => {});
 
 const ipBlockService = {
     extractClientIp,
     normalizeIp,
+
+    async ensureSynced() {
+        if (_lastSyncTime > 0 && (Date.now() - _lastSyncTime <= SYNC_INTERVAL_MS)) {
+            return;
+        }
+        if (!_syncPromise) {
+            _syncPromise = syncFromDatabase().finally(() => {
+                _syncPromise = null;
+            });
+        }
+        return _syncPromise;
+    },
 
     /**
      * Check if an IP address is blocked

@@ -3,16 +3,36 @@ const CACHE_NAME = 'lpuquick-pwa-v41-cart-sync';
 const API_CACHE_NAME = 'lpuquick-api-cache-v5-lock-enforce';
 const MEDIA_CACHE_NAME = 'lpuquick-media-v1';
 const MAX_MEDIA_CACHE_ENTRIES = 150;
-const MEDIA_CACHE_TTL_MS = 5 * 60 * 1000;
+const MEDIA_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 let forceReloadMediaUntil = 0;
+const forceReloadUrlsUntil = new Map();
 
-function isFreshMediaEntry(cachedResponse) {
+function normalizeMediaUrlKey(rawUrl) {
+    if (!rawUrl) return '';
+    try {
+        const parsed = new URL(String(rawUrl), self.location.origin);
+        return `${parsed.origin}${parsed.pathname}`;
+    } catch (e) {
+        return String(rawUrl).split('?')[0];
+    }
+}
+
+function getUrlBypassDeadline(rawUrl) {
+    if (!rawUrl) return 0;
+    const exact = forceReloadUrlsUntil.get(String(rawUrl)) || 0;
+    const norm = forceReloadUrlsUntil.get(normalizeMediaUrlKey(rawUrl)) || 0;
+    return Math.max(exact, norm);
+}
+
+function isFreshMediaEntry(cachedResponse, requestUrl = '') {
     if (!cachedResponse) return false;
-    if (Date.now() <= forceReloadMediaUntil) return false;
+    const now = Date.now();
+    if (now <= forceReloadMediaUntil) return false;
+    if (requestUrl && now <= getUrlBypassDeadline(requestUrl)) return false;
     const stamped = Number(cachedResponse.headers?.get('x-sw-cached-at') || 0);
     const headerDate = stamped || Date.parse(cachedResponse.headers?.get('date') || '') || 0;
     if (!headerDate) return false;
-    return (Date.now() - headerDate) < MEDIA_CACHE_TTL_MS;
+    return (now - headerDate) < MEDIA_CACHE_TTL_MS;
 }
 
 async function stampMediaResponse(res) {
@@ -37,9 +57,21 @@ self.addEventListener('message', (event) => {
         const cleanup = caches.delete(MEDIA_CACHE_NAME).catch(() => {});
         if (event.waitUntil) event.waitUntil(cleanup);
     } else if (data.type === 'CLEAR_MEDIA_URL' && data.url) {
-        forceReloadMediaUntil = Date.now() + 30000;
+        const targetRaw = String(data.url);
+        const targetNorm = normalizeMediaUrlKey(targetRaw);
+        const deadline = Date.now() + 30000;
+        forceReloadUrlsUntil.set(targetRaw, deadline);
+        if (targetNorm) forceReloadUrlsUntil.set(targetNorm, deadline);
         const cleanup = caches.open(MEDIA_CACHE_NAME)
-            .then((cache) => cache.delete(data.url))
+            .then(async (cache) => {
+                await cache.delete(targetRaw).catch(() => {});
+                const keys = await cache.keys().catch(() => []);
+                for (const req of keys) {
+                    if (req && req.url && (req.url === targetRaw || (targetNorm && normalizeMediaUrlKey(req.url) === targetNorm))) {
+                        await cache.delete(req).catch(() => {});
+                    }
+                }
+            })
             .catch(() => {});
         if (event.waitUntil) event.waitUntil(cleanup);
     }
@@ -225,9 +257,10 @@ self.addEventListener('fetch', (event) => {
     if (targetMediaCache === MEDIA_CACHE_NAME) {
         event.respondWith(
             caches.open(MEDIA_CACHE_NAME).then(async (cache) => {
-                const bypassReload = Date.now() <= forceReloadMediaUntil;
+                const now = Date.now();
+                const bypassReload = now <= forceReloadMediaUntil || now <= getUrlBypassDeadline(event.request.url);
                 const cachedResponse = await cache.match(event.request);
-                if (!bypassReload && isFreshMediaEntry(cachedResponse)) {
+                if (!bypassReload && isFreshMediaEntry(cachedResponse, event.request.url)) {
                     return cachedResponse;
                 }
 

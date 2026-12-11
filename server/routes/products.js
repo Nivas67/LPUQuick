@@ -312,6 +312,37 @@ function invalidateAllProductCaches() {
     cache.clearByPrefix('inventory:');
 }
 
+async function recordMediaUpdateUrl(url) {
+    if (!url || typeof url !== 'string' || url.startsWith('data:')) return;
+    try {
+        const { getSupabaseClient } = require('../supabase');
+        const supabase = getSupabaseClient();
+        if (!supabase) return;
+        const { data: row } = await supabase
+            .from('app_availability')
+            .select('message')
+            .eq('id', 'banners_data')
+            .maybeSingle();
+        let parsed = { banners: [], settings: { autoplay_delay: 4500, autoplay_enabled: true }, media_updates: [] };
+        if (row && row.message) {
+            try {
+                const raw = JSON.parse(row.message);
+                if (raw && typeof raw === 'object') parsed = raw;
+            } catch (e) { }
+        }
+        const list = Array.isArray(parsed.media_updates) ? parsed.media_updates.filter(m => m && m.url && m.url !== url) : [];
+        list.push({ url, ts: Date.now() });
+        parsed.media_updates = list.slice(-25);
+        await supabase.from('app_availability').upsert([{
+            id: 'banners_data',
+            is_locked: false,
+            lock_type: 'BANNERS_CONFIG',
+            message: JSON.stringify(parsed),
+            updated_at: new Date().toISOString()
+        }]);
+    } catch (e) { }
+}
+
 function broadcastSiblingInventory(productId, stockLeft, inStock, targetHostel) {
     if (typeof broadcastHostelInventorySync === 'function') {
         broadcastHostelInventorySync(productId, stockLeft, inStock, targetHostel);
@@ -985,6 +1016,7 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                             delete catalogUpdates.origin_hostel;
                             delete catalogUpdates.is_campus_baseline;
                             delete catalogUpdates.sync_assigned_hostels;
+                            delete catalogUpdates.image_replaced;
                             if (parsedUpdateHostels !== undefined) {
                                 catalogUpdates.assigned_hostels = parsedUpdateHostels;
                             }
@@ -1036,6 +1068,11 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                             }
 
                             // Handle & validate image URL or base64 upload (only after auth & conflict checks pass!)
+                            const imageWasReplacedInput = Boolean(
+                                updateData.image_replaced === true ||
+                                updateData.image_replaced === 'true' ||
+                                (catalogUpdates.image_url !== undefined && String(catalogUpdates.image_url).trim() !== '')
+                            );
                             if (catalogUpdates.image_url !== undefined && String(catalogUpdates.image_url).trim() !== '') {
                                 const safeImg = sanitizeSafeImageUrl(catalogUpdates.image_url);
                                 if (!safeImg) {
@@ -1049,6 +1086,10 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                                     ? await uploadBase64ToSupabaseStorage(safeImg, `prod_${id}`)
                                     : safeImg;
                             }
+
+                            const replacedImageUrl = imageWasReplacedInput
+                                ? (catalogUpdates.image_url || existing.image_url || null)
+                                : null;
 
                             const canMutateCatalog = isOwner || isCustomForThisHostel;
                             if (canMutateCatalog && Object.keys(catalogUpdates).length > 0) {
@@ -1081,6 +1122,9 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                                 }
                             }
 
+                            if (replacedImageUrl) {
+                                await recordMediaUpdateUrl(replacedImageUrl);
+                            }
                             invalidateAllProductCaches();
                             const fresh = await supabaseDb.products.getById(id, targetHostel, true);
 
@@ -1117,7 +1161,12 @@ async function uploadBase64ToSupabaseStorage(base64Data, preferredName = null) {
                                 }
                             }
                             if (typeof broadcastCatalogUpdate === 'function') {
-                                broadcastCatalogUpdate(id, isOwner && existing.is_campus_baseline ? 'ALL' : targetHostel, 'update', fresh);
+                                const broadcastProductPayload = {
+                                    ...(fresh || {}),
+                                    image_replaced: Boolean(replacedImageUrl),
+                                    replaced_image_url: replacedImageUrl || null
+                                };
+                                broadcastCatalogUpdate(id, isOwner && existing.is_campus_baseline ? 'ALL' : targetHostel, 'update', broadcastProductPayload);
                             }
                             if (typeof flushRealtimeBroadcasts === 'function') {
                                 await flushRealtimeBroadcasts(800);

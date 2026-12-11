@@ -5762,6 +5762,7 @@ async function handleProductSubmit(e) {
         const id = document.getElementById('form-product-id').value;
         const stockVal = Number(document.getElementById('form-product-stock').value) || 0;
         let imageUrl = document.getElementById('form-product-image').value.trim();
+        let didUploadImage = false;
 
         // If a photo was selected as a local file (base64 Data URL), upload it to Supabase Storage first
         if (imageUrl.startsWith('data:image/')) {
@@ -5779,6 +5780,7 @@ async function handleProductSubmit(e) {
                 if (uploadRes.ok && uploadData.success && uploadData.image_url) {
                     imageUrl = uploadData.image_url;
                     document.getElementById('form-product-image').value = imageUrl;
+                    didUploadImage = true;
                     setProductImageUploadState('success');
                 } else {
                     setProductImageUploadState('error');
@@ -5858,7 +5860,7 @@ async function handleProductSubmit(e) {
                 if (currentPrice !== init.price) { payload.price = currentPrice; hasFieldChanges = true; }
                 if (currentMrp !== init.mrp) { payload.mrp = currentMrp; hasFieldChanges = true; }
                 if (currentDesc !== String(init.description || '').trim()) { payload.description = currentDesc; hasFieldChanges = true; }
-                if (imageUrl && imageUrl !== (init.image_url || '')) { payload.image_url = imageUrl; hasFieldChanges = true; }
+                if (imageUrl && (imageUrl !== (init.image_url || '') || didUploadImage)) { payload.image_url = imageUrl; payload.image_replaced = true; hasFieldChanges = true; }
                 if (currentCost !== initCost) { payload.cost_price = currentCost; hasFieldChanges = true; }
                 if (prepVal !== initPrep) { payload.prep_time_minutes = prepVal; hasFieldChanges = true; }
                 if (isFoodHostelsActive && nextAssignedStr !== initAssignedStr) {

@@ -8,7 +8,7 @@ const _supabaseMod = require('../supabase');
 const getSupabaseClient = (...args) => _supabaseMod.getSupabaseClient(...args);
 const requireAdmin = require('../middleware/adminAuth');
 const { requireRole, verifyAdminToken, resolveAdminRoles } = require('../middleware/adminAuth');
-const { getRiderStatus, isRiderOnline, setRiderStatus, getAllRiderStatuses } = require('../services/riderAvailability');
+const { getRiderStatus, isRiderOnline, setRiderStatus, getAllRiderStatuses, ensureReady: ensureRiderAvailabilityReady } = require('../services/riderAvailability');
 const pushService = require('../notifications/pushService');
 const cache = require('../cache');
 const financialEngine = require('../utils/financialEngine');
@@ -925,7 +925,7 @@ router.get('/admin/customers', requireAdmin, requireRole('owner', 'store_manager
                 if (allowedHostels.length === 0) {
                     enrichedCustomers = [];
                 } else {
-                    const orders = await supabaseDb.orders.getAllOrders().catch(() => []);
+                    const orders = await supabaseDb.orders.getAllOrders({ includeItems: false }).catch(() => []);
                     const allowedCustomerIds = new Set();
                     for (const o of (orders || [])) {
                         if (canAdminAccessOrder(req.admin, o) && o.user_id) {
@@ -989,9 +989,10 @@ router.get('/admin/detail/:orderId', requireAdmin, requireRole('owner', 'store_m
         let foodMetaRecord = null;
         let orderNotes = {};
         try {
+            const forceNotes = req.query.force === 'true';
             const [foodMeta, notes] = await Promise.all([
-                foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
-                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+                foodOrderService.syncFoodMetaFromCloud(forceNotes).catch(() => ({})),
+                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(forceNotes) : Promise.resolve({})).catch(() => ({}))
             ]);
             foodMetaRecord = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
             orderNotes = notes || {};
@@ -1295,7 +1296,7 @@ router.get('/admin/metrics', requireAdmin, requireRole('owner', 'store_manager',
         const cookOnly = isCookOnlyOrdersCaller(req.admin);
         const scopeKey = isOwner ? 'OWNER' : (cookOnly ? `COOK:${req.admin.id}` : (getScopedHostelsForOrdersAdmin(req.admin).sort().join(',') || 'NONE'));
         const payload = await cache.wrap(`orders:admin:metrics:${scopeKey}`, async () => {
-            const orders = (await supabaseDb.orders.getAllOrders() || []).filter(o => canAdminAccessOrder(req.admin, o));
+            const orders = (await supabaseDb.orders.getAllOrders({ includeItems: false }) || []).filter(o => canAdminAccessOrder(req.admin, o));
             const deliveredOrders = orders.filter(o => financialEngine.isDelivered(o.status));
             const activeOrders = orders.filter(o => financialEngine.isPending(o.status)).length;
 
@@ -1330,6 +1331,7 @@ router.get('/admin/delivery-staff', requireAdmin, requireRole('owner', 'store_ma
         const scopeKey = isOwner ? 'OWNER' : `${isManager ? 'MGR' : 'STAFF'}:${allowedHostels.sort().join(',') || 'NONE'}`;
 
         const payload = await cache.wrap(`orders:admin:delivery-staff:${scopeKey}`, async () => {
+            await ensureRiderAvailabilityReady();
             const supabase = getSupabaseClient();
 
             // Run staff query and active orders load query concurrently in parallel
@@ -1451,6 +1453,7 @@ router.post('/delivery-pricing-config', requireAdmin, requireRole('owner'), asyn
 // GET /api/orders/delivery-duty-status (Check current rider duty status - Admin/Delivery Staff only)
 router.get('/delivery-duty-status', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     try {
+        await ensureRiderAvailabilityReady();
         const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
         const requestedId = req.query.riderId ? String(req.query.riderId).trim() : null;
         const targetId = (requestedId && isOwner) ? requestedId : req.admin.id;
@@ -1470,6 +1473,7 @@ router.get('/delivery-duty-status', requireAdmin, requireRole('owner', 'store_ma
 // POST /api/orders/delivery-duty-status (Toggle Active / Offline duty availability)
 router.post('/delivery-duty-status', requireAdmin, requireRole('owner', 'store_manager', 'delivery_person'), async (req, res) => {
     try {
+        await ensureRiderAvailabilityReady();
         const adminId = req.admin.id;
         const adminName = req.admin.name || 'Delivery Rider';
         const isOwner = Boolean(req.admin?.is_owner || (req.admin?.roles || []).includes('owner'));
@@ -1620,6 +1624,7 @@ router.get('/delivery-earnings', requireAdmin, requireRole('owner', 'store_manag
         const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
         // 1. Load Staff and Build Delivery Partner Map
+        await ensureRiderAvailabilityReady();
         let staffList = [];
         try {
             staffList = await supabaseDb.staff.getAllStaff();
@@ -2242,6 +2247,7 @@ router.post('/:orderId/claim', requireAdmin, requireRole('delivery_person'), asy
     const adminId = req.admin.id;
     const adminName = req.admin.name || 'Delivery Rider';
 
+    await ensureRiderAvailabilityReady();
     if (!isRiderOnline(adminId)) {
         return res.status(400).json({
             success: false,
@@ -2405,6 +2411,7 @@ router.post('/:orderId/transfer/request', requireAdmin, requireRole('owner', 'st
         }
     }
 
+    await ensureRiderAvailabilityReady();
     const resolvedTargetName = toUser.name || 'Delivery Partner';
     if (!isRiderOnline(toAdminId)) {
         return res.status(400).json({
@@ -2526,6 +2533,7 @@ router.post('/:orderId/transfer/respond', requireAdmin, requireRole('owner', 'st
             return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Only the intended transfer recipient may respond.' });
         }
 
+        await ensureRiderAvailabilityReady();
         if (accept && !isRiderOnline(adminId)) {
             return res.status(400).json({
                 success: false,
@@ -2619,6 +2627,7 @@ router.post('/:orderId/transfer/direct', requireAdmin, requireRole('owner', 'sto
             }
         }
 
+        await ensureRiderAvailabilityReady();
         if (!isRiderOnline(targetAdminId)) {
             return res.status(400).json({
                 success: false,
@@ -2717,9 +2726,10 @@ router.get('/', requireAdmin, requireRole('owner', 'store_manager', 'delivery_pe
     try {
         const orders = await supabaseDb.orders.getAllOrders();
         const foodOrderService = require('../services/foodOrderService');
+        const forceNotes = req.query.force === 'true';
         const [foodMeta, orderNotes] = await Promise.all([
-            foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
-            (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+            foodOrderService.syncFoodMetaFromCloud(forceNotes).catch(() => ({})),
+            (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(forceNotes) : Promise.resolve({})).catch(() => ({}))
         ]);
         const cookOnly = isCookOnlyOrdersCaller(req.admin);
         const scopedOrders = (orders || []).filter(o => {
@@ -2820,9 +2830,10 @@ router.get('/detail/:orderId', async (req, res) => {
         let meta = null;
         let orderNotes = {};
         try {
+            const forceNotes = req.query.force === 'true';
             const [foodMeta, notes] = await Promise.all([
-                foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
-                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+                foodOrderService.syncFoodMetaFromCloud(forceNotes).catch(() => ({})),
+                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(forceNotes) : Promise.resolve({})).catch(() => ({}))
             ]);
             meta = (foodMeta && (foodMeta[order.id] || foodMeta[order.id?.replace(/^order_/, '')])) || null;
             orderNotes = notes || {};
@@ -2876,9 +2887,19 @@ router.get('/:userId', async (req, res) => {
         }
         const uniqueOrders = Array.from(uniqueMap.values());
         const foodOrderService = require('../services/foodOrderService');
+        const forceFresh = req.query.force === 'true';
+        const anyMaybeFood = uniqueOrders.some(o =>
+            o.is_food_order === true ||
+            Boolean(o.food_status || o.cook_id) ||
+            (Array.isArray(o.items) && o.items.some(it => foodOrderService.isFoodProduct(it))) ||
+            (o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food"))
+        );
+        const needsNotesLookup = uniqueOrders.some(o => !o.special_instructions && !o.recommendations);
         const [foodMeta, orderNotes] = await Promise.all([
-            foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
-            (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+            anyMaybeFood ? foodOrderService.syncFoodMetaFromCloud(forceFresh).catch(() => ({})) : Promise.resolve({}),
+            needsNotesLookup && typeof supabaseDb.orders.loadOrderNotesCloud === 'function'
+                ? supabaseDb.orders.loadOrderNotesCloud(forceFresh).catch(() => ({}))
+                : Promise.resolve({})
         ]);
         const enrichOrder = o => {
             const meta = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
@@ -2940,9 +2961,19 @@ router.get('/:userId/active', async (req, res) => {
             if (fullOrder) {
                 const meta = fullOrder.delivery_assignment || supabaseDb.orders.parseDeliveryMeta(fullOrder.rider_name);
                 const foodOrderService = require('../services/foodOrderService');
+                const maybeFood = Boolean(
+                    fullOrder.is_food_order === true ||
+                    fullOrder.food_status ||
+                    fullOrder.cook_id ||
+                    (Array.isArray(fullOrder.items) && fullOrder.items.some(it => foodOrderService.isFoodProduct(it))) ||
+                    (fullOrder.delivery_address && fullOrder.delivery_address.toLowerCase().includes("quick's instant food"))
+                );
+                const needsNotes = !fullOrder.special_instructions && !fullOrder.recommendations;
                 const [foodMeta, orderNotes] = await Promise.all([
-                    foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
-                    (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+                    maybeFood ? foodOrderService.syncFoodMetaFromCloud(false).catch(() => ({})) : Promise.resolve({}),
+                    needsNotes && typeof supabaseDb.orders.loadOrderNotesCloud === 'function'
+                        ? supabaseDb.orders.loadOrderNotesCloud(false).catch(() => ({}))
+                        : Promise.resolve({})
                 ]);
                 const fm = (foodMeta && (foodMeta[o.id] || foodMeta[o.id?.replace(/^order_/, '')])) || null;
                 const hasFoodItems = Boolean(fm && Array.isArray(fm.food_items) && fm.food_items.length > 0);
@@ -2966,9 +2997,10 @@ router.get('/:userId/active', async (req, res) => {
             }
             const meta = supabaseDb.orders.parseDeliveryMeta(o.rider_name);
             const foodOrderService = require('../services/foodOrderService');
+            const maybeFoodFallback = Boolean(o.is_food_order === true || (o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));
             const [foodMeta, orderNotes] = await Promise.all([
-                foodOrderService.syncFoodMetaFromCloud(true).catch(() => ({})),
-                (typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(true) : Promise.resolve({})).catch(() => ({}))
+                maybeFoodFallback ? foodOrderService.syncFoodMetaFromCloud(false).catch(() => ({})) : Promise.resolve({}),
+                typeof supabaseDb.orders.loadOrderNotesCloud === 'function' ? supabaseDb.orders.loadOrderNotesCloud(false).catch(() => ({})) : Promise.resolve({})
             ]);
             const hasFoodItems = Boolean(foodMeta && foodMeta[o.id] && Array.isArray(foodMeta[o.id].food_items) && foodMeta[o.id].food_items.length > 0);
             const isFood = Boolean(hasFoodItems || (o.is_food_order === true && o.delivery_address && o.delivery_address.toLowerCase().includes("quick's instant food")));

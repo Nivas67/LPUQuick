@@ -28,7 +28,7 @@ function orderMatchesHostelSet(order, hostelSet) {
     return Boolean(norm && hostelSet.has(norm));
 }
 const { broadcastClientLockUpdate, broadcastUserBlocked, broadcastUserUnblocked, broadcastAdvertisementsUpdate, broadcastHostelStatusChanged } = require('../realtime');
-const { getRiderStatus, isRiderOnline, setRiderStatus } = require('../services/riderAvailability');
+const { getRiderStatus, isRiderOnline, setRiderStatus, ensureReady: ensureRiderAvailabilityReady } = require('../services/riderAvailability');
 const cache = require('../cache');
 const checkoutSettingsService = require('../services/checkoutSettingsService');
 const financialEngine = require('../utils/financialEngine');
@@ -45,6 +45,7 @@ router.use(requireAdmin);
 // GET /api/admin/notifications
     router.get('/notifications', requireRole('owner', 'store_manager', 'cook', 'delivery_person', 'inventory_manager'), async (req, res) => {
         try {
+            await adminNotificationService.ensureReady();
             const notifs = adminNotificationService.getNotificationsForAdmin(req.admin);
             const unreadCount = notifs.filter(n => !n.read).length;
             res.json({
@@ -62,6 +63,7 @@ router.use(requireAdmin);
     // POST /api/admin/notifications/mark-read
     router.post('/notifications/mark-read', requireRole('owner', 'store_manager', 'cook', 'delivery_person', 'inventory_manager'), async (req, res) => {
             try {
+                await adminNotificationService.ensureReady();
                 const { order_id, id, all } = req.body || {};
                 const adminId = req.admin?.id;
                 if (all === true) {
@@ -668,7 +670,7 @@ router.use(requireAdmin);
                     .filter(c => !['admin', 'owner', 'partner'].includes(String(c.role || '').toLowerCase()));
                 if (!req.admin.is_owner) {
                     const myHostels = getCallerHostelSet(req.admin);
-                    const allOrders = myHostels.size > 0 ? await supabaseDb.orders.getAllOrders() : [];
+                    const allOrders = myHostels.size > 0 ? await supabaseDb.orders.getAllOrders({ includeItems: false }) : [];
                     const allowedUserIds = new Set(
                         (allOrders || []).filter(o => orderMatchesHostelSet(o, myHostels)).map(o => o.user_id).filter(Boolean)
                     );
@@ -883,7 +885,7 @@ router.use(requireAdmin);
                 let list = await supabaseDb.blacklist.getAll();
                 if (!req.admin.is_owner) {
                     const myHostels = getCallerHostelSet(req.admin);
-                    const allOrders = myHostels.size > 0 ? await supabaseDb.orders.getAllOrders() : [];
+                    const allOrders = myHostels.size > 0 ? await supabaseDb.orders.getAllOrders({ includeItems: false }) : [];
                     const allowedUserIds = new Set(
                         (allOrders || []).filter(o => orderMatchesHostelSet(o, myHostels)).map(o => o.user_id).filter(Boolean)
                     );
@@ -1013,9 +1015,10 @@ router.use(requireAdmin);
                 const isOwner = Boolean(req.admin && req.admin.is_owner);
                 const assignedHostelId = req.admin?.assigned_hostel_id || null;
 
+                await ensureRiderAvailabilityReady();
                 const staffList = await supabaseDb.staff.getAllStaff();
                 const hostels = await supabaseDb.hostels.getAll({ includeInactive: true });
-                const orders = await supabaseDb.orders.getAllOrders();
+                const orders = await supabaseDb.orders.getAllOrders({ includeItems: false });
 
                 const todayStr = new Date().toISOString().slice(0, 10);
                 const hostelMap = new Map();
@@ -1122,6 +1125,7 @@ router.use(requireAdmin);
         // GET /api/admin/staff (List all admin team members)
         router.get('/staff', requireRole('owner'), async (req, res) => {
             try {
+                await ensureRiderAvailabilityReady();
                 const staff = await supabaseDb.staff.getAllStaff();
                 const enrichedStaff = (staff || []).map(s => {
                     const riderDuty = getRiderStatus(s.id);
@@ -1159,6 +1163,7 @@ router.use(requireAdmin);
                 });
 
                 if (created && created.id) {
+                    await ensureRiderAvailabilityReady();
                     const shouldBeOnDuty = is_on_duty === true || duty_status === 'ON_DUTY' || status === 'Active';
                     setRiderStatus(created.id, shouldBeOnDuty ? 'Active' : 'Offline');
                 }
@@ -1182,6 +1187,7 @@ router.use(requireAdmin);
             try {
                 const updated = await supabaseDb.staff.updateStaff(id, req.body);
                 if (req.body.is_on_duty !== undefined || req.body.duty_status !== undefined || req.body.status !== undefined) {
+                    await ensureRiderAvailabilityReady();
                     const shouldBeOnDuty = req.body.is_on_duty === true || req.body.duty_status === 'ON_DUTY' || req.body.status === 'Active';
                     setRiderStatus(id, shouldBeOnDuty ? 'Active' : 'Offline');
                 }
@@ -1200,6 +1206,7 @@ router.use(requireAdmin);
         // PUT /api/admin/employees/:id/duty-status (Toggle On Duty / Off Duty for employee - Owner Only)
         router.put('/employees/:id/duty-status', requireRole('owner'), async (req, res) => {
             try {
+                await ensureRiderAvailabilityReady();
                 const { id } = req.params;
                 const isOnDuty = req.body.is_on_duty === true || req.body.duty_status === 'ON_DUTY' || req.body.status === 'Active';
                 const newStatus = isOnDuty ? 'Active' : 'Offline';
@@ -1227,6 +1234,7 @@ router.use(requireAdmin);
         // POST /api/admin/employees/:id/duty-status (Also accept POST)
         router.post('/employees/:id/duty-status', requireRole('owner'), async (req, res) => {
             try {
+                await ensureRiderAvailabilityReady();
                 const { id } = req.params;
                 const isOnDuty = req.body.is_on_duty === true || req.body.duty_status === 'ON_DUTY' || req.body.status === 'Active';
                 const newStatus = isOnDuty ? 'Active' : 'Offline';
@@ -1548,6 +1556,14 @@ async function loadAdminBannersData(forceRefresh = false) {
 
                     // Keep sorted by display order
                     data.banners.sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
+
+                    const savedMediaUrl = (typeof image_url === 'string' && image_url.trim()) ? image_url.trim() : '';
+                    if (savedMediaUrl && !savedMediaUrl.startsWith('data:')) {
+                        const existingUpdates = Array.isArray(data.media_updates) ? data.media_updates.filter(m => m && m.url && m.url !== savedMediaUrl) : [];
+                        existingUpdates.push({ url: savedMediaUrl, ts: Date.now() });
+                        data.media_updates = existingUpdates.slice(-25);
+                    }
+                    cache.invalidateProducts();
 
                     await saveAdminBannersData(data);
                     try { broadcastAdvertisementsUpdate(data.banners, data.settings); } catch (e) { }

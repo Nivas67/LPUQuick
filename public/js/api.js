@@ -31,20 +31,77 @@ function getCatalogSignature(items) {
 function checkCatalogMediaVersionBump(data) {
     if (!data || typeof window === 'undefined' || typeof localStorage === 'undefined') return;
     try {
-        const prodPart = Array.isArray(data.all_products)
-            ? data.all_products.map(p => `${p.id}:${p.version || 1}:${p.image_url || ''}:${p.updated_at || ''}`).join('|')
-            : '';
-        const bannerPart = Array.isArray(data.banners)
-            ? data.banners.map(b => `${b.id}:${b.image_url || ''}:${b.updated_at || ''}:${b.is_active}`).join('|')
-            : '';
-        if (!prodPart && !bannerPart) return;
-        const nextSig = `${prodPart}#${bannerPart}`;
-        const prevSig = localStorage.getItem('lpuquick_media_sig');
-        if (prevSig && prevSig !== nextSig && typeof api?.clearMediaCache === 'function') {
-            api.clearMediaCache();
+        // Selective URL invalidation ONLY when actual image_url changes, banner updates, or server flags same-URL image replacement
+        const invalidateUrl = (u) => {
+            if (u && typeof api?.invalidateMediaUrl === 'function') {
+                api.invalidateMediaUrl(u);
+            }
+        };
+
+        if (Array.isArray(data.all_products) && data.all_products.length > 0) {
+            let prevProdImgs = {};
+            try {
+                prevProdImgs = JSON.parse(localStorage.getItem('lpuquick_media_prod_imgs') || '{}') || {};
+            } catch (e) { prevProdImgs = {}; }
+            const nextProdImgs = {};
+            let prodImgChanged = false;
+            const hasPrevProdMap = Object.keys(prevProdImgs).length > 0;
+            for (const p of data.all_products) {
+                if (!p || !p.id) continue;
+                const nextUrl = String(p.image_url || '');
+                nextProdImgs[p.id] = nextUrl;
+                if (hasPrevProdMap && prevProdImgs[p.id] !== undefined && prevProdImgs[p.id] !== nextUrl) {
+                    prodImgChanged = true;
+                    invalidateUrl(prevProdImgs[p.id]);
+                    invalidateUrl(nextUrl);
+                }
+            }
+            if (!hasPrevProdMap || prodImgChanged || Object.keys(prevProdImgs).length !== Object.keys(nextProdImgs).length) {
+                try {
+                    const serialized = JSON.stringify(nextProdImgs);
+                    if (serialized.length <= 150000) localStorage.setItem('lpuquick_media_prod_imgs', serialized);
+                } catch (e) { }
+            }
         }
-        if (prevSig !== nextSig && nextSig.length <= 200000) {
-            localStorage.setItem('lpuquick_media_sig', nextSig);
+
+        if (Array.isArray(data.banners) && data.banners.length > 0) {
+            let prevBanners = {};
+            try {
+                prevBanners = JSON.parse(localStorage.getItem('lpuquick_media_banner_sigs') || '{}') || {};
+            } catch (e) { prevBanners = {}; }
+            const nextBanners = {};
+            let bannerChanged = false;
+            const hasPrevBannerMap = Object.keys(prevBanners).length > 0;
+            for (const b of data.banners) {
+                if (!b || !b.id) continue;
+                const sig = `${b.image_url || ''}|${b.updated_at || ''}`;
+                nextBanners[b.id] = sig;
+                if (hasPrevBannerMap && prevBanners[b.id] && prevBanners[b.id] !== sig) {
+                    bannerChanged = true;
+                    const oldUrl = prevBanners[b.id].split('|')[0];
+                    invalidateUrl(oldUrl);
+                    invalidateUrl(b.image_url);
+                }
+            }
+            if (!hasPrevBannerMap || bannerChanged || Object.keys(prevBanners).length !== Object.keys(nextBanners).length) {
+                try {
+                    localStorage.setItem('lpuquick_media_banner_sigs', JSON.stringify(nextBanners));
+                } catch (e) { }
+            }
+        }
+
+        if (Array.isArray(data.media_updates) && data.media_updates.length > 0) {
+            const seenTs = Number(localStorage.getItem('lpuquick_media_updates_ts') || 0);
+            let maxTs = seenTs;
+            for (const entry of data.media_updates) {
+                if (entry && entry.url && Number(entry.ts) > seenTs) {
+                    invalidateUrl(entry.url);
+                    if (Number(entry.ts) > maxTs) maxTs = Number(entry.ts);
+                }
+            }
+            if (maxTs > seenTs) {
+                try { localStorage.setItem('lpuquick_media_updates_ts', String(maxTs)); } catch (e) { }
+            }
         }
     } catch (e) { }
 }
@@ -130,6 +187,9 @@ window.setOptimisticCartQuantity = function(productId, targetQty, maxStock = 50,
 
     // 2. Synchronous Instant State & DOM update (0ms UI lag)
     if (clampedQty > 0) {
+        if (typeof localStorage !== 'undefined') {
+            try { localStorage.removeItem('lpuquick_guest_cart_empty'); } catch (e) { }
+        }
         window.cartState[productId] = {
             quantity: clampedQty,
             cart_id: window.cartState[productId]?.cart_id || window.__pendingCartSync[productId]?.cartId || `temp_${productId}`
@@ -834,6 +894,9 @@ const api = {
             cartMemoryCacheTime = Date.now();
             cartMemoryCacheKey = scopeKey;
             window.__lastCartHostel = hid;
+            if (data.items.length > 0 && typeof localStorage !== 'undefined') {
+                try { localStorage.removeItem('lpuquick_guest_cart_empty'); } catch (e) { }
+            }
             data.items.forEach(item => {
                 if (item.product_id && item.stock_left !== undefined && window.__cachedProducts && window.__cachedProducts.has(item.product_id)) {
                     const cp = window.__cachedProducts.get(item.product_id);
@@ -846,10 +909,29 @@ const api = {
         return data;
     },
     async getCart(userId, hostelId = null) {
+        const emptyCart = { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
+        if (!userId || userId === 'null' || userId === 'undefined') {
+            return emptyCart;
+        }
         const hid = hostelId || window.currentHostelId || localStorage.getItem('lpuquick_hostel_id') || 'BH-13';
         const scopeKey = `${userId || ''}::${hid}::${getCustomerAuthFingerprint()}`;
         const now = Date.now();
         const reqEpoch = cartCacheEpoch;
+
+        // Skip redundant GET /api/cart 401 calls for brand-new/empty anonymous guest sessions until an item is added
+        if (String(userId).startsWith('guest_') && typeof localStorage !== 'undefined') {
+            let markedEmpty = false;
+            try {
+                markedEmpty = localStorage.getItem('lpuquick_guest_cart_empty') === String(userId);
+            } catch (e) { }
+            const hasPendingAdd = window.__pendingCartSync && Object.values(window.__pendingCartSync).some(s => s && s.targetQty > 0);
+            if (markedEmpty && !hasPendingAdd) {
+                if (cartMemoryCache && cartMemoryCacheKey === scopeKey && Array.isArray(cartMemoryCache.items)) {
+                    return cartMemoryCache;
+                }
+                return emptyCart;
+            }
+        }
 
         const fetchLiveCart = () => {
             if (cartInFlight.has(scopeKey)) {
@@ -860,7 +942,12 @@ const api = {
                 headers: getCustomerAuthHeaders({ 'x-hostel-id': hid }),
                 credentials: 'same-origin'
             })
-                .then(res => (res.ok ? res.json() : null))
+                .then(res => {
+                    if (res.status === 401 && String(userId).startsWith('guest_') && typeof localStorage !== 'undefined') {
+                        try { localStorage.setItem('lpuquick_guest_cart_empty', String(userId)); } catch (e) { }
+                    }
+                    return res.ok ? res.json() : null;
+                })
                 .then(data => (data && Array.isArray(data.items) ? this._normalizeAndStoreCart(data, hid, scopeKey, reqEpoch) : null))
                 .catch(err => {
                     console.error('[getCart Error]', err);
@@ -887,7 +974,7 @@ const api = {
         if (cartMemoryCache && cartMemoryCacheKey === scopeKey && Array.isArray(cartMemoryCache.items)) {
             return cartMemoryCache;
         }
-        return { items: [], pricing: { subtotal: 0, delivery_fee: 0, platform_fee: 0, tax: 0, total: 0 } };
+        return emptyCart;
     },
     _setCartMemoryCache(result, userId, hid) {
         const uid = userId || (typeof window !== 'undefined' && typeof window.getEffectiveUserId === 'function' ? window.getEffectiveUserId() : (typeof window !== 'undefined' ? window.CURRENT_USER_ID : '')) || '';
@@ -898,6 +985,9 @@ const api = {
         cartMemoryCacheTime = Date.now();
         cartMemoryCacheKey = scopeKey;
         if (typeof window !== 'undefined') window.__lastCartHostel = hid;
+        if (result && Array.isArray(result.items) && result.items.length > 0 && typeof localStorage !== 'undefined') {
+            try { localStorage.removeItem('lpuquick_guest_cart_empty'); } catch (e) { }
+        }
         updateLocalCartState(result);
     },
     async setCartQuantity(userId, productId, quantity, hostelId = null) {
@@ -921,6 +1011,9 @@ const api = {
             throw err;
         }
         if (result && Array.isArray(result.items)) {
+            if (Number(quantity) > 0 && typeof localStorage !== 'undefined') {
+                try { localStorage.removeItem('lpuquick_guest_cart_empty'); } catch (e) { }
+            }
             this._setCartMemoryCache(result, uid, hid);
         }
         return result;
@@ -945,6 +1038,9 @@ const api = {
             throw err;
         }
         if (result && Array.isArray(result.items)) {
+            if (Number(quantity) > 0 && typeof localStorage !== 'undefined') {
+                try { localStorage.removeItem('lpuquick_guest_cart_empty'); } catch (e) { }
+            }
             this._setCartMemoryCache(result, userId, hid);
         }
         return result;
@@ -969,6 +1065,9 @@ const api = {
             throw err;
         }
         if (result && Array.isArray(result.items)) {
+            if (Number(quantity) > 0 && typeof localStorage !== 'undefined') {
+                try { localStorage.removeItem('lpuquick_guest_cart_empty'); } catch (e) { }
+            }
             this._setCartMemoryCache(result, userId, hid);
         }
         return result;
@@ -990,6 +1089,9 @@ const api = {
             throw new Error(result.error || 'Failed to remove item from cart');
         }
         if (result && Array.isArray(result.items)) {
+            if (Number(quantity) > 0 && typeof localStorage !== 'undefined') {
+                try { localStorage.removeItem('lpuquick_guest_cart_empty'); } catch (e) { }
+            }
             this._setCartMemoryCache(result, uid, hid);
         }
         return result;
@@ -1279,6 +1381,27 @@ const api = {
         }
     },
 
+    invalidateMediaUrl(url) {
+        if (!url || typeof url !== 'string' || url.startsWith('data:')) return;
+        const normTarget = String(url).split('?')[0];
+        if (typeof caches !== 'undefined' && caches.open) {
+            caches.open('lpuquick-media-v1').then(async (cache) => {
+                await cache.delete(url).catch(() => {});
+                const keys = await cache.keys().catch(() => []);
+                for (const req of keys) {
+                    if (req && req.url && (req.url === url || req.url.split('?')[0] === normTarget)) {
+                        await cache.delete(req).catch(() => {});
+                    }
+                }
+            }).catch(() => {});
+        }
+        try {
+            if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
+                navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_MEDIA_URL', url });
+            }
+        } catch (e) { }
+    },
+
     clearMediaCache() {
         if (typeof caches !== 'undefined' && caches.delete) {
             caches.delete('lpuquick-media-v1').catch(() => {});
@@ -1291,7 +1414,6 @@ const api = {
     },
 
     clearProductsCache() {
-        this.clearMediaCache();
         homeFeedCache = null;
         homeFeedCacheTime = 0;
         homeFeedCacheUserId = null;

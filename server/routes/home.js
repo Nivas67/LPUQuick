@@ -9,6 +9,13 @@ const BANNERS_FILE = path.join(__dirname, '..', 'data', 'banners.json');
 let _homeBannersMemoryCache = null;
 let _homeBannersLastFetch = 0;
 
+if (typeof cache?.on === 'function') {
+    cache.on('invalidateProducts', () => {
+        _homeBannersMemoryCache = null;
+        _homeBannersLastFetch = 0;
+    });
+}
+
 async function getActiveBannersData(forceRefresh = false) {
     const now = Date.now();
     if (!forceRefresh && _homeBannersMemoryCache && (now - _homeBannersLastFetch < 20000)) {
@@ -17,7 +24,8 @@ async function getActiveBannersData(forceRefresh = false) {
             .sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
         return {
             posters,
-            settings: _homeBannersMemoryCache.settings || { autoplay_delay: 4500, autoplay_enabled: true }
+            settings: _homeBannersMemoryCache.settings || { autoplay_delay: 4500, autoplay_enabled: true },
+            media_updates: Array.isArray(_homeBannersMemoryCache.media_updates) ? _homeBannersMemoryCache.media_updates : []
         };
     }
 
@@ -41,7 +49,8 @@ async function getActiveBannersData(forceRefresh = false) {
                         .sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
                     return {
                         posters,
-                        settings: parsed.settings || { autoplay_delay: 4500, autoplay_enabled: true }
+                        settings: parsed.settings || { autoplay_delay: 4500, autoplay_enabled: true },
+                        media_updates: Array.isArray(parsed.media_updates) ? parsed.media_updates : []
                     };
                 }
             }
@@ -61,12 +70,13 @@ async function getActiveBannersData(forceRefresh = false) {
                 .sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
             return {
                 posters,
-                settings: parsed.settings || { autoplay_delay: 4500, autoplay_enabled: true }
+                settings: parsed.settings || { autoplay_delay: 4500, autoplay_enabled: true },
+                media_updates: Array.isArray(parsed.media_updates) ? parsed.media_updates : []
             };
         }
     } catch (e) { }
 
-    return { posters: [], settings: { autoplay_delay: 4500, autoplay_enabled: true } };
+    return { posters: [], settings: { autoplay_delay: 4500, autoplay_enabled: true }, media_updates: [] };
 }
 
 // Time-based content mapping
@@ -237,7 +247,8 @@ res.json({
     buy_again: buyAgain,
     is_personalized_buy_again: isPersonalizedBuyAgain,
     banners: bannerData.posters,
-    banner_settings: bannerData.settings
+    banner_settings: bannerData.settings,
+    media_updates: bannerData.media_updates || []
 });
     } catch (err) {
     console.error('[Home Feed Error]:', err.message);
@@ -258,7 +269,7 @@ async function getUserPersonalizedBuyAgain(userId) {
             if (supabase) {
                 const { data: userOrders } = await supabase
                     .from('orders')
-                    .select('id, created_at, order_items(product_id, quantity, products(*))')
+                    .select('id, created_at, order_items(product_id, quantity, products(id, name, category, subcategory, tags, price, mrp, image_url, stock_left, in_stock, unit, size, prep_time_minutes, bestseller, is_new, hostel_id))')
                     .eq('user_id', userId)
                     .order('created_at', { ascending: false })
                     .limit(5);

@@ -43,29 +43,36 @@ function getAdminCandidateSecrets() {
 let _sessionRevocationEpoch = 1793903483486;
 let _epochLastFetched = 0;
 
-async function syncSessionRevocationEpoch() {
-    try {
-        const { getSupabaseClient } = require('../supabase');
-        const supabase = getSupabaseClient();
-        if (!supabase) return;
-        const { data, error } = await supabase
-            .from('app_availability')
-            .select('message')
-            .eq('id', 'admin_session_revocation_epoch')
-            .maybeSingle();
+let _epochSyncPromise = null;
 
-        if (!error && data && data.message) {
-            const parsed = parseInt(data.message, 10);
-            if (!isNaN(parsed) && parsed > _sessionRevocationEpoch) {
-                _sessionRevocationEpoch = parsed;
+async function syncSessionRevocationEpoch() {
+    if (_epochSyncPromise) return _epochSyncPromise;
+    _epochSyncPromise = (async () => {
+        try {
+            const { getSupabaseClient } = require('../supabase');
+            const supabase = getSupabaseClient();
+            if (!supabase) return;
+            const { data, error } = await supabase
+                .from('app_availability')
+                .select('message')
+                .eq('id', 'admin_session_revocation_epoch')
+                .maybeSingle();
+
+            if (!error && data && data.message) {
+                const parsed = parseInt(data.message, 10);
+                if (!isNaN(parsed) && parsed > _sessionRevocationEpoch) {
+                    _sessionRevocationEpoch = parsed;
+                }
             }
+            _epochLastFetched = Date.now();
+        } catch (e) {
+            console.warn('[SessionRevocationEpoch Sync Note]:', e.message);
+        } finally {
+            _epochSyncPromise = null;
         }
-        _epochLastFetched = Date.now();
-    } catch (e) {
-        console.warn('[SessionRevocationEpoch Sync Note]:', e.message);
-    }
+    })();
+    return _epochSyncPromise;
 }
-syncSessionRevocationEpoch().catch(() => { });
 
 function getSessionRevocationEpoch() {
     if (Date.now() - _epochLastFetched > 60000) {

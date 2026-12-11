@@ -85,24 +85,59 @@ const SEED_CAMPAIGNS = [
 ];
 
 let campaigns = [];
+let campaignsLoaded = false;
+let campaignsHydrationPromise = null;
 
 function loadCampaigns() {
+    if (campaignsLoaded) return;
+    campaignsLoaded = true;
     try {
         if (fs.existsSync(CAMPAIGNS_FILE)) {
             const data = fs.readFileSync(CAMPAIGNS_FILE, 'utf8');
-            campaigns = JSON.parse(data);
-        } else {
-            campaigns = [...SEED_CAMPAIGNS];
-            persistCampaigns();
+            const parsed = JSON.parse(data);
+            if (Array.isArray(parsed)) {
+                campaigns = parsed;
+                return;
+            }
         }
     } catch (e) {
         console.warn('[Broadcast Notification Service] Load warning:', e.message);
-        campaigns = [...SEED_CAMPAIGNS];
     }
+    campaigns = [...SEED_CAMPAIGNS];
+}
+
+function ensureCampaignsHydrated() {
+    if (!campaignsLoaded) loadCampaigns();
+    if (!campaignsHydrationPromise) {
+        campaignsHydrationPromise = (async function hydrateCampaignsFromCloud() {
+            try {
+                const supabase = getSupabaseClient();
+                if (!supabase) return;
+                const { data, error } = await supabase
+                    .from('app_availability')
+                    .select('message')
+                    .eq('id', 'broadcast_campaigns_registry')
+                    .maybeSingle();
+                if (!error && data && data.message) {
+                    const parsed = JSON.parse(data.message);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        const byId = new Map(parsed.filter(c => c && c.id).map(c => [c.id, c]));
+                        campaigns.forEach(c => {
+                            if (c && c.id && !String(c.id).startsWith('camp_seed_')) {
+                                byId.set(c.id, c);
+                            }
+                        });
+                        campaigns = Array.from(byId.values());
+                    }
+                }
+            } catch (e) {}
+        })();
+    }
+    return campaignsHydrationPromise;
 }
 
 function persistCampaigns() {
-    campaignsHydrationPromise.then(() => {
+    ensureCampaignsHydrated().then(() => {
         try {
             const supabase = getSupabaseClient();
             if (supabase) {
@@ -133,38 +168,13 @@ function persistCampaigns() {
     }
 }
 
-loadCampaigns();
-
-const campaignsHydrationPromise = (async function hydrateCampaignsFromCloud() {
-    try {
-        const supabase = getSupabaseClient();
-        if (!supabase) return;
-        const { data, error } = await supabase
-            .from('app_availability')
-            .select('message')
-            .eq('id', 'broadcast_campaigns_registry')
-            .maybeSingle();
-        if (!error && data && data.message) {
-            const parsed = JSON.parse(data.message);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-                const byId = new Map(parsed.filter(c => c && c.id).map(c => [c.id, c]));
-                campaigns.forEach(c => {
-                    if (c && c.id && !String(c.id).startsWith('camp_seed_')) {
-                        byId.set(c.id, c);
-                    }
-                });
-                campaigns = Array.from(byId.values());
-            }
-        }
-    } catch (e) {}
-})();
-
 class BroadcastNotificationService {
     async ensureReady() {
-        await campaignsHydrationPromise;
+        await ensureCampaignsHydrated();
     }
 
     getAllCampaigns() {
+        if (!campaignsLoaded) loadCampaigns();
         if (process.env.VERCEL) { this.checkDueCampaigns().catch(() => {}); }
         return campaigns.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     }
